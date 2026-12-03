@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 760" width="800" height="760">
+  <defs>
+    <linearGradient id="cupGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFDF5"/>
+      <stop offset="55%" stop-color="#E7F3B5"/>
+      <stop offset="76%" stop-color="#FCEAD2"/>
+      <stop offset="88%" stop-color="#9B2D1F"/>
+      <stop offset="100%" stop-color="#6B1D14"/>
+    </linearGradient>
+    <linearGradient id="iceGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F7FF"/>
+      <stop offset="50%" stop-color="#7FD3F7"/>
+      <stop offset="100%" stop-color="#3B9AD9"/>
+    </linearGradient>
+    <linearGradient id="splashGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#DDF6FF" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#6CC4EE" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Water splashes bottom -->
+  <path d="M40 650 Q90 610 155 630 Q210 615 245 660 Q280 695 215 708 Q145 720 85 705 Q20 690 40 650 Z" fill="url(#splashGrad)" stroke="#3B8AC4" stroke-width="4"/>
+  <path d="M565 565 Q650 535 710 580 Q765 620 735 670 Q695 715 615 700 Q540 685 565 565 Z" fill="url(#splashGrad)" stroke="#3B8AC4" stroke-width="4"/>
+  <ellipse cx="755" cy="545" rx="22" ry="12" fill="url(#splashGrad)" stroke="#3B8AC4" stroke-width="3"/>
+  <ellipse cx="62" cy="605" rx="18" ry="10" fill="url(#splashGrad)" stroke="#3B8AC4" stroke-width="3"/>
+
+  <!-- Back Cup (slightly tilted right) -->
+  <g transform="translate(335, 165) rotate(8)">
+    <!-- Flying cendol droplets above back cup -->
+    <path d="M60 -25 Q72 -75 105 -88 Q92 -45 78 -18 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="4"/>
+    <path d="M125 -30 Q148 -78 182 -82 Q162 -40 142 -20 Z" fill="#A6D94C" stroke="#4D7A1E" stroke-width="4"/>
+    <path d="M180 -10 Q215 -52 246 -46 Q216 -12 195 2 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="4"/>
+    <ellipse cx="145" cy="-58" rx="14" ry="8" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+    <ellipse cx="82" cy="-55" rx="12" ry="7" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+
+    <!-- Back cup body -->
+    <path d="M18 35 L252 35 L220 420 Q212 455 135 455 Q58 455 50 420 Z" fill="url(#cupGrad)" stroke="#3B2314" stroke-width="6" stroke-linejoin="round"/>
+    <!-- Back cup rim -->
+    <rect x="8" y="18" width="254" height="22" rx="11" fill="#FFFDF5" stroke="#3B2314" stroke-width="6"/>
+    <!-- Cendol pieces inside back cup -->
+    <path d="M65 120 Q88 150 112 165 Q82 170 60 138 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3"/>
+    <path d="M150 95 Q178 122 204 128 Q176 142 145 112 Z" fill="#A6D94C" stroke="#4D7A1E" stroke-width="3"/>
+    <path d="M105 210 Q138 230 165 232 Q142 252 102 228 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3"/>
+    <path d="M175 180 Q198 208 215 220 Q188 225 168 195 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3"/>
+    <ellipse cx="128" cy="142" rx="14" ry="9" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+    <ellipse cx="190" cy="155" rx="12" ry="8" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+  </g>
+
+  <!-- Right Ice Cube -->
+  <g transform="translate(555, 425) rotate(18)">
+    <rect x="0" y="0" width="115" height="108" rx="22" fill="url(#iceGrad)" stroke="#2A6FA8" stroke-width="5"/>
+    <path d="M22 24 L82 24 L68 74 L18 68 Z" fill="#FFFFFF" opacity="0.45"/>
+    <circle cx="88" cy="80" r="10" fill="#FFFFFF" opacity="0.5"/>
+  </g>
+
+  <!-- Front Cup (Hero Es Cendol) -->
+  <g transform="translate(155, 110)">
+    <!-- Dome Lid -->
+    <path d="M22 185 C22 50, 298 50, 298 185 Z" fill="#FFFDF5" fill-opacity="0.88" stroke="#3B2314" stroke-width="6"/>
+    <!-- Cream & toppings inside dome -->
+    <path d="M46 180 Q95 95 160 110 Q225 95 274 180 Z" fill="#FFF7DF"/>
+    <path d="M105 135 Q132 105 156 102 Q140 135 115 148 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3.5"/>
+    <path d="M170 112 Q200 128 222 146 Q192 152 166 130 Z" fill="#A6D94C" stroke="#4D7A1E" stroke-width="3.5"/>
+    <path d="M135 168 Q166 142 195 144 Q178 172 146 178 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3.5"/>
+    <ellipse cx="145" cy="94" rx="15" ry="9" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+    <ellipse cx="205" cy="112" rx="14" ry="8" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+    <ellipse cx="96" cy="158" rx="13" ry="8" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+    <!-- Dome highlight -->
+    <path d="M62 128 Q85 78 138 72" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" opacity="0.85"/>
+
+    <!-- Cup Body -->
+    <path d="M26 202 L294 202 L256 518 C246 572, 74 572, 64 518 Z" fill="url(#cupGrad)" stroke="#3B2314" stroke-width="6" stroke-linejoin="round"/>
+    <!-- Coconut Milk Wave Layer -->
+    <path d="M56 445 Q102 405 145 438 Q188 402 225 435 Q250 418 265 442 L256 496 Q160 520 64 496 Z" fill="#FFFDF7" opacity="0.92"/>
+    <!-- Palm Sugar Layer Bottom -->
+    <path d="M64 494 Q160 518 256 494 L250 525 C238 568, 82 568, 70 525 Z" fill="#9E2A1E"/>
+    <path d="M72 522 C92 558, 228 558, 248 522 C232 544, 88 544, 72 522 Z" fill="#6E1911"/>
+
+    <!-- Cendol jelly droplets inside front cup -->
+    <path d="M68 265 Q98 295 126 312 Q92 318 64 282 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3.5"/>
+    <path d="M148 248 Q175 282 198 302 Q166 306 140 266 Z" fill="#A6D94C" stroke="#4D7A1E" stroke-width="3.5"/>
+    <path d="M210 268 Q236 298 258 312 Q226 320 202 284 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3.5"/>
+    <path d="M92 348 Q128 368 158 370 Q130 392 88 368 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3.5"/>
+    <path d="M175 335 Q206 362 232 374 Q202 384 168 354 Z" fill="#A6D94C" stroke="#4D7A1E" stroke-width="3.5"/>
+    <path d="M126 408 Q158 424 185 424 Q160 444 122 426 Z" fill="#8CC63F" stroke="#4D7A1E" stroke-width="3.5"/>
+    <ellipse cx="122" cy="272" rx="14" ry="9" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+    <ellipse cx="194" cy="252" rx="13" ry="8" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+    <ellipse cx="226" cy="348" rx="14" ry="9" fill="#FBB03B" stroke="#C67D15" stroke-width="3"/>
+
+    <!-- Cup Rim -->
+    <rect x="14" y="182" width="292" height="24" rx="12" fill="#FFFDF5" stroke="#3B2314" stroke-width="6"/>
+    <!-- Vertical Glass Gloss -->
+    <line x1="60" y1="235" x2="84" y2="495" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" opacity="0.55"/>
+  </g>
+
+  <!-- Left Ice Cube -->
+  <g transform="translate(88, 535) rotate(-10)">
+    <rect x="0" y="0" width="128" height="118" rx="24" fill="url(#iceGrad)" stroke="#2A6FA8" stroke-width="5"/>
+    <path d="M22 24 L94 20 L80 78 L18 72 Z" fill="#FFFFFF" opacity="0.48"/>
+    <circle cx="96" cy="86" r="11" fill="#FFFFFF" opacity="0.55"/>
+  </g>
+</svg>

@@ -1,0 +1,63 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { PageData } from '@/lib/types'
+import { animationSchedule } from '@/lib/animations'
+
+/** Slide-show position: forward plays the next click step, then the next page. */
+export function usePlayback(pages: PageData[], startIndex: number) {
+  const [pos, setPos] = useState({ index: startIndex, from: null as number | null, step: 0, key: 0 })
+  const index = Math.max(0, Math.min(pos.index, pages.length - 1))
+  const steps = useMemo(() => (pages[index] ? animationSchedule(pages[index]).steps : 0), [pages, index])
+
+  const goTo = useCallback((target: number) => {
+    setPos((p) => {
+      const next = Math.max(0, Math.min(target, pages.length - 1))
+      return next === p.index ? p : { index: next, from: next > p.index ? p.index : null, step: 0, key: p.key + 1 }
+    })
+  }, [pages.length])
+  const next = useCallback(() => {
+    if (pos.step < steps) setPos((p) => ({ ...p, step: p.step + 1 }))
+    else goTo(index + 1)
+  }, [pos.step, steps, goTo, index])
+  const prev = useCallback(() => {
+    if (pos.step > 0) setPos((p) => ({ ...p, step: p.step - 1 }))
+    else goTo(index - 1)
+  }, [pos.step, goTo, index])
+  const replay = useCallback(() => setPos((p) => ({ ...p, step: 0, key: p.key + 1 })), [])
+
+  const atEnd = index >= pages.length - 1 && pos.step >= steps
+  const atStart = index === 0 && pos.step === 0
+  /** props for <TransitionStage> */
+  const stage = {
+    from: pos.from !== null ? pages[pos.from] ?? null : null,
+    step: pos.step,
+    playKey: pos.key,
+    // going back shows the page at once, like any slide show
+    withTransition: pos.from !== null || pos.key === 0 || index === 0,
+  }
+  return { index, steps, step: pos.step, next, prev, goTo, replay, atEnd, atStart, stage }
+}
+
+/** next/prev on the usual slide-show keys */
+export function usePlaybackKeys(next: () => void, prev: () => void, close: () => void) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return close()
+      const target = e.target as HTMLElement | null
+      // typing in the speaker notes must not change the slide
+      if (target?.closest?.('textarea, input, select')) return
+      if (e.key === 'Enter' && target?.closest?.('button')) return
+      if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault()
+        next()
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault()
+        prev()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [next, prev, close])
+}
