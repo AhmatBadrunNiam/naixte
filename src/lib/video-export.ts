@@ -675,10 +675,11 @@ export function buildKonvaNode(
         isMaskShape(im.maskShape) && im.maskShape !== 'none'
           ? maskPolygon(im.maskShape, im.maskSides, im.maskInnerRatio)
           : null
+      const hasBorder = (im.borderWidth ?? 0) > 0 && Boolean(im.borderColor)
       const image = new Konva.Image({
-        id: maskPts ? undefined : im.id,
-        x: maskPts ? 0 : im.x,
-        y: maskPts ? 0 : im.y,
+        id: maskPts || hasBorder ? undefined : im.id,
+        x: maskPts || hasBorder ? 0 : im.x,
+        y: maskPts || hasBorder ? 0 : im.y,
         width: im.width,
         height: im.height,
         image: bitmap ?? undefined,
@@ -687,12 +688,26 @@ export function buildKonvaNode(
         scaleY: im.flipV ? -1 : 1,
         offsetX: im.flipH ? im.width : 0,
         offsetY: im.flipV ? im.height : 0,
-        rotation: maskPts ? 0 : im.rotation ?? 0,
+        rotation: maskPts || hasBorder ? 0 : im.rotation ?? 0,
       })
-      if (!maskPts) return image
+      if (!maskPts && !hasBorder) return image
       const group = new Konva.Group({ id: im.id, x: im.x, y: im.y, rotation: im.rotation ?? 0 })
-      group.clipFunc((ctx) => tracePts(ctx, maskPts, im.width, im.height))
+      if (maskPts) group.clipFunc((ctx) => tracePts(ctx, maskPts, im.width, im.height))
       group.add(image)
+      if (hasBorder) {
+        group.add(
+          new Konva.Rect({
+            x: 0,
+            y: 0,
+            width: im.width,
+            height: im.height,
+            cornerRadius: maskPts ? 0 : im.radius,
+            stroke: im.borderColor,
+            strokeWidth: im.borderWidth,
+            listening: false,
+          })
+        )
+      }
       return group
     }
     case 'plugin': {
@@ -1399,7 +1414,7 @@ export async function createRenderSession(
             },
             fillLinearGradientColorStops: [0, bg.from, 1, bg.to],
           })
-        : new Konva.Rect({ width: pw, height: pgh, fill: bg.color })
+        : new Konva.Rect({ width: pw, height: pgh, fill: bg.type === 'image' ? (bg.fallbackColor ?? '#FFFFFF') : bg.color })
     bgLayer.add(bgRect)
     bgForPage.set(index, bgRect)
     stage.add(bgLayer)

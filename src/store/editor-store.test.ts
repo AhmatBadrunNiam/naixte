@@ -10,7 +10,7 @@
 
 import { describe, expect, it, beforeEach } from 'vitest'
 import { useEditorStore } from '@/store/editor-store'
-import type { AnyElement, PageData } from '@/lib/types'
+import { createImageElement, createShapeElement, type AnyElement, type ImageElement, type PageData } from '@/lib/types'
 
 function makeText(id: string, text: string, x = 10, y = 10): AnyElement {
   return {
@@ -314,5 +314,87 @@ describe('autosave bookkeeping', () => {
     expect(useEditorStore.getState().pages).toBe(sent)
     store.markSaved(false)
     expect(useEditorStore.getState()).toMatchObject({ saving: false, dirty: false })
+  })
+})
+
+describe('universal replace-in-place (exact size, position & z-index)', () => {
+  beforeEach(() => seedTwoPages())
+
+  it('replaces an image with another image keeping exact geometry, mask, radius, flip, rotation, animation & z-index', () => {
+    const store = useEditorStore.getState()
+    const original = createImageElement('/old.png', 800, 400, {
+      id: 'img-spine',
+      x: 120,
+      y: 260,
+      width: 640,
+      height: 180,
+      rotation: 12,
+      opacity: 0.85,
+      radius: 16,
+      maskShape: 'pill',
+      flipH: true,
+      animation: { kind: 'fade', duration: 0.6, delay: 0.1, easing: 'easeOut' },
+    })
+    store.addElement(original)
+    const idxBefore = useEditorStore.getState().pages[0].elements.findIndex((e) => e.id === 'img-spine')
+
+    store.setReplacingElementId('img-spine')
+    // Adding via normal panel flow (addElement) automatically replaces in-place!
+    store.addElement(createImageElement('/new-spine.png', 1000, 500, { x: 0, y: 0, width: 300, height: 150 }))
+
+    const nextState = useEditorStore.getState()
+    const idxAfter = nextState.pages[0].elements.findIndex((e) => e.id === 'img-spine')
+    const replaced = nextState.pages[0].elements[idxAfter] as ImageElement
+    expect(idxAfter).toBe(idxBefore)
+    expect(nextState.replacingElementId).toBeNull()
+    expect(nextState.selectedIds).toEqual(['img-spine'])
+    expect(replaced).toMatchObject({
+      id: 'img-spine',
+      type: 'image',
+      src: '/new-spine.png',
+      naturalWidth: 1000,
+      naturalHeight: 500,
+      x: 120,
+      y: 260,
+      width: 640,
+      height: 180,
+      rotation: 12,
+      opacity: 0.85,
+      radius: 16,
+      maskShape: 'pill',
+      flipH: true,
+      animation: { kind: 'fade', duration: 0.6, delay: 0.1, easing: 'easeOut' },
+    })
+
+    // Undo restores the original image cleanly
+    nextState.undo()
+    const restored = useEditorStore.getState().pages[0].elements.find((e) => e.id === 'img-spine') as ImageElement
+    expect(restored.src).toBe('/old.png')
+  })
+
+  it('replaces an image with a shape keeping exact x, y, width, height & rotation', () => {
+    const store = useEditorStore.getState()
+    const original = createImageElement('/old.png', 400, 400, {
+      id: 'img-box',
+      x: 45,
+      y: 90,
+      width: 310,
+      height: 140,
+      rotation: -5,
+    })
+    store.addElement(original)
+    store.replaceElementInPlace('img-box', createShapeElement('rect', { x: 0, y: 0, width: 100, height: 100, fill: '#02C0CC' }))
+
+    const replaced = useEditorStore.getState().pages[0].elements.find((e) => e.id === 'img-box')
+    expect(replaced).toMatchObject({
+      id: 'img-box',
+      type: 'rect',
+      fill: '#02C0CC',
+      x: 45,
+      y: 90,
+      width: 310,
+      height: 140,
+      rotation: -5,
+    })
   })
 })

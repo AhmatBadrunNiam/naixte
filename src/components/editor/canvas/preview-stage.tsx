@@ -2,14 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type Konva from 'konva'
-import { Layer, Rect, Stage } from 'react-konva'
+import { Group, Image as KonvaImage, Layer, Rect, Stage } from 'react-konva'
 import type { AnyElement, AudioElement, PageData, VideoElement } from '@/lib/types'
 import { gradientProps, pageSize } from '@/lib/editor-utils'
-import { IDENTITY, animateElementAt, animationSchedule, isEmphasis, morphState } from '@/lib/animations'
+import { IDENTITY, animateElementAt, animationSchedule, hasContinuousMotion, isEmphasis, morphState } from '@/lib/animations'
 import { animationBox, applyAnimationState, type AnimationBox } from '@/lib/animation-node'
 import { beatEnvelopeAt, beatSourceOf } from '@/lib/media/beat-detect'
 import { playSfx } from '@/lib/sfx'
 import { PreviewElements } from './element-node'
+import { useLoadedImage } from './use-loaded-image'
 
 interface PreviewStageProps {
   page: PageData
@@ -71,10 +72,13 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
   const stageReady = scale > 0
 
   const bg = page.background
+  const bgImage = useLoadedImage(bg.type === 'image' ? bg.src : undefined)
   const bgProps =
     bg.type === 'gradient'
       ? gradientProps(bg.from, bg.to, bg.angle, pw, ph)
-      : { fill: bg.color }
+      : bg.type === 'image'
+        ? { fill: bg.fallbackColor ?? '#FFFFFF' }
+        : { fill: bg.color }
 
   // ── v0.5: element animation playback (rAF timeline over Konva nodes) ──
   // depend on the parts playback uses: typing speaker notes replaces `page`
@@ -141,7 +145,7 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
         let state = IDENTITY
         if (it && el.animation && !(reduceMotion && isEmphasis(el.animation.kind))) {
           state = animateElementAt({ ...el, animation: { ...el.animation, delay: it.start } }, t, { width: pw, height: ph })
-          if (stepStart !== undefined && (t < it.end || el.animation.kind === 'breathe') && !reduceMotion) active = true
+          if (stepStart !== undefined && (t < it.end || hasContinuousMotion(el.animation)) && !reduceMotion) active = true
         }
         // an element waiting for its own entrance stays hidden during the morph
         if (morphRaw < 1 && state.opacity > 0) state = morphState(el, morphFrom?.get(el.id), morphRaw)
@@ -326,6 +330,18 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
         <Stage width={size.w} height={size.h}>
           <Layer listening={false} x={offsetX} y={offsetY} scale={{ x: scale, y: scale }}>
             <Rect ref={bgRef} width={pw} height={ph} {...bgProps} />
+            {bg.type === 'image' && bgImage && (() => {
+              const iw = bgImage.naturalWidth || bgImage.width || pw
+              const ih = bgImage.naturalHeight || bgImage.height || ph
+              const s = Math.max(pw / iw, ph / ih)
+              const dw = iw * s
+              const dh = ih * s
+              return (
+                <Group clipX={0} clipY={0} clipWidth={pw} clipHeight={ph}>
+                  <KonvaImage image={bgImage} x={(pw - dw) / 2} y={(ph - dh) / 2} width={dw} height={dh} />
+                </Group>
+              )
+            })()}
           </Layer>
           <Layer
             ref={layerRef}

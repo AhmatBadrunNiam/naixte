@@ -6,6 +6,14 @@ import { FONTS } from '@/lib/fonts/catalog'
 import { TEMPLATES } from '@/lib/templates'
 import { fillTemplateFields } from '@/lib/templates/fields'
 import {
+  applyMotionPreset,
+  clearPageAnimations,
+  MOTION_PRESETS,
+  pageAnimationDuration,
+  sanitizeAnimation,
+  sanitizePageTransition,
+} from '@/lib/animations'
+import {
   createChartElement,
   createFrameElement,
   createGroupElement,
@@ -15,12 +23,15 @@ import {
   createShapeElement,
   createTableElement,
   createTextElement,
+  type AnimationSpeed,
+  type AnimationTrigger,
   type AnyElement,
   type Background,
   type ChartKind,
   type FrameShape,
   type GradientFill,
   type ImageElement,
+  type MotionPresetId,
   type PageData,
   type ShadowConfig,
   type TableCell,
@@ -78,6 +89,37 @@ import {
   buildWatermarkPatternSvgDataUrl,
   type ChipSpecInput,
 } from '@/naixte/showcase-widgets'
+import {
+  buildCertificateFrameElements,
+  buildFishboneDiagramElements,
+  buildSignatureBlockElements,
+  buildSketchCircleSvgDataUrl,
+  type CertificateFrameStyle,
+  type FishboneCategoryInput,
+} from '@/naixte/diagram-cert-widgets'
+import {
+  buildDiagramElements,
+  type DiagramKind,
+  type DiagramThemeId,
+} from '@/lib/diagrams'
+import {
+  applyBatchStyleToElement,
+  applyImageStyle,
+  buildQuickInsertElements,
+  computeTidyUpPatches,
+  extractDocumentColors,
+  filterLayersByQuery,
+  findOverlappingLayers,
+  findTextInPages,
+  QUICK_INSERT_ITEMS,
+  reorderElementsArray,
+  replaceColorInPages,
+  replaceTextInPages,
+  updateGroupChildInElements,
+  updatePageMeta,
+  type BatchStylePatch,
+  type QuickInsertPresetId,
+} from '@/lib/canva-power-ops'
 import {
   buildExecutiveLineChartElements,
   buildStyledTableElements,
@@ -861,6 +903,12 @@ export function buildNaixteTools(): NaixteToolDef[] {
           tags: { type: 'array', items: { type: 'string' } },
           width: { type: 'number', description: 'Canvas width px (default 1920)' },
           height: { type: 'number', description: 'Canvas height px (default 1080)' },
+          motion_preset: {
+            type: 'string',
+            enum: ['keynote-minimal', 'executive-crisp', 'kinetic-launch', 'editorial-glide', 'data-story', 'playful-spring'],
+            description: 'Optional 1-shot motion choreography preset applied to every slide (with KPI count-up, stagger & transitions).',
+          },
+          motion_speed: { type: 'string', enum: ['slow', 'medium', 'fast'], description: 'Optional motion speed (default medium)' },
           slides: {
             type: 'array',
             description: 'Ordered array of 1-30 slide specs',
@@ -1030,9 +1078,16 @@ export function buildNaixteTools(): NaixteToolDef[] {
         )
         const tags = Array.isArray(args.tags) ? args.tags.map((t) => String(t).trim()).filter(Boolean) : ['ppt', 'naixte-mcp']
 
+        const batchPreset = MOTION_PRESETS.some((m) => m.id === args.motion_preset)
+          ? (args.motion_preset as MotionPresetId)
+          : null
+        const batchSpeed: AnimationSpeed =
+          args.motion_speed === 'slow' || args.motion_speed === 'fast' ? args.motion_speed : 'medium'
+
         const pages: PageData[] = []
         for (let i = 0; i < rawSlides.length; i++) {
-          const page = await materializeSlide(rawSlides[i], brand, i + 1, rawSlides.length, width, height, auth.userId)
+          let page = await materializeSlide(rawSlides[i], brand, i + 1, rawSlides.length, width, height, auth.userId)
+          if (batchPreset) page = applyMotionPreset(page, batchPreset, width, height, { speed: batchSpeed })
           pages.push(page)
         }
 
@@ -1366,6 +1421,12 @@ export function buildNaixteTools(): NaixteToolDef[] {
                 if (typeof p.flipV === 'boolean') im.flipV = p.flipV
                 if (typeof p.maskShape === 'string') im.maskShape = p.maskShape
               }
+              if (p.animation === null) {
+                el.animation = undefined
+              } else if (p.animation && typeof p.animation === 'object') {
+                const san = sanitizeAnimation(p.animation)
+                if (san) el.animation = san
+              }
               applied++
             } else {
               warnings.push(`op[${oi}] update_element: element "${String(op.element_id || op.element_name || op.slot || '?')}" not found on slide ${slideIdx + 1}`)
@@ -1603,6 +1664,16 @@ export function buildNaixteTools(): NaixteToolDef[] {
             },
           },
           notes: { type: 'string' },
+          motion_preset: {
+            type: 'string',
+            enum: ['keynote-minimal', 'executive-crisp', 'kinetic-launch', 'editorial-glide', 'data-story', 'playful-spring'],
+            description: 'Optional 1-shot motion choreography preset for the composed slide(s).',
+          },
+          motion_speed: { type: 'string', enum: ['slow', 'medium', 'fast'] },
+          transition: {
+            type: 'object',
+            description: 'Optional slide transition: { kind, duration?, direction?, sfxId? }',
+          },
           save_as_template: {
             type: 'object',
             description: 'Optional: also save this creative poster as a reusable template in Supabase',
@@ -1638,6 +1709,11 @@ export function buildNaixteTools(): NaixteToolDef[] {
                     'device_mockup',
                     'slide_preview',
                     'masked_image',
+                    'fishbone',
+                    'diagram',
+                    'sketch_circle',
+                    'certificate_frame',
+                    'signature_block',
                     'frame',
                     'line',
                     'text',
@@ -1716,6 +1792,21 @@ export function buildNaixteTools(): NaixteToolDef[] {
                 fadeToColor: { type: 'object', description: 'For type:"masked_image": { color, direction?, start?, end? }' },
                 clipCircle: { type: 'object', description: 'For type:"masked_image": { cx, cy, r } circular mask in local element coords' },
                 excludeCircle: { type: 'object', description: 'For type:"masked_image": { cx, cy, r } inner circle cut-out for crescent arcs' },
+                fishEffect: { type: 'string', description: 'For type:"fishbone": main effect box label (alias: effect)' },
+                categories: {
+                  type: 'array',
+                  description: 'For type:"fishbone": [{ name, position?: top|bottom, causes: [{ text, rootCause?, highlight?, rcHighlight? }] }]',
+                  items: { type: 'object' },
+                },
+                diagramKind: { type: 'string', description: 'For type:"diagram": fishbone|timeline|hierarchy|cluster|sequence|comparison|causalChain|feedbackLoop|constellation|spectrum|tension|layers|decisionTree|radialHub|staircase' },
+                diagramTheme: { type: 'string', description: 'For type:"diagram": ishikawa|editorial|cleanBlue|executive|brand' },
+                frameStyle: { type: 'string', enum: ['corporate-wave', 'executive-gold', 'minimal-modern'], description: 'For type:"certificate_frame"' },
+                watermarkText: { type: 'string', description: 'For type:"certificate_frame": optional center brand watermark' },
+                watermarkSubtext: { type: 'string', description: 'For type:"certificate_frame": optional center brand sub-watermark' },
+                cityDate: { type: 'string', description: 'For type:"signature_block": e.g. "Makassar, 18 September 2026"' },
+                signerName: { type: 'string', description: 'For type:"signature_block": signer full name' },
+                signerTitle: { type: 'string', description: 'For type:"signature_block": signer role/title' },
+                signatureSrc: { type: 'string', description: 'For type:"signature_block": optional transparent signature PNG/SVG URL' },
                 points: {
                   type: 'array',
                   description: 'For type:"polygon_custom" (or type:"polygon"): custom vertex pairs [[x,y],...] (0..100 normalized or pixels) with uniform stroke width',
@@ -1999,6 +2090,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
           }
 
           for (const raw of rawEls) {
+          const beforeBuiltLen = built.length
           const t = String(raw.type || '')
           const baseName = typeof raw.name === 'string' ? raw.name : undefined
           const taggedName = raw.decorative === true
@@ -2015,7 +2107,87 @@ export function buildNaixteTools(): NaixteToolDef[] {
             shadow: parseShadow(raw.shadow),
           }
 
-          if (t === 'circular_stamp') {
+          if (t === 'fishbone' && Array.isArray(raw.categories)) {
+            const fishEffect =
+              (typeof raw.effect === 'string' && raw.effect.trim()) ||
+              (typeof raw.fishEffect === 'string' && raw.fishEffect.trim()) ||
+              'Main Effect'
+            const fishEls = buildFishboneDiagramElements({
+              effect: fishEffect,
+              spineTitle: typeof raw.spineTitle === 'string' ? raw.spineTitle : undefined,
+              x: common.x,
+              y: common.y,
+              width: raw.width ? common.width : width,
+              height: raw.height ? common.height : height,
+              effectColor: typeof raw.effectColor === 'string' ? raw.effectColor : undefined,
+              boneColor: typeof raw.boneColor === 'string' ? raw.boneColor : undefined,
+              categoryColor: typeof raw.categoryColor === 'string' ? raw.categoryColor : undefined,
+              spineColor: typeof raw.spineColor === 'string' ? raw.spineColor : undefined,
+              highlightColor: typeof raw.highlightColor === 'string' ? raw.highlightColor : undefined,
+              categories: raw.categories as FishboneCategoryInput[],
+            })
+            built.push(...fishEls)
+          } else if (t === 'diagram') {
+            const dKind = (typeof raw.diagramKind === 'string' ? raw.diagramKind.trim() : 'fishbone') as DiagramKind
+            const dTheme = (typeof raw.diagramTheme === 'string' ? raw.diagramTheme.trim() : 'executive') as DiagramThemeId
+            const diagEls = buildDiagramElements(dKind, {
+              pageWidth: raw.width ? common.width : width,
+              pageHeight: raw.height ? common.height : height,
+              themeId: dTheme,
+              ...(typeof raw.title === 'string' ? { title: raw.title } : {}),
+              ...(Array.isArray(raw.items) ? { items: raw.items.map(String) } : {}),
+            })
+            if (common.x || common.y) {
+              for (const de of diagEls) {
+                de.x += common.x
+                de.y += common.y
+              }
+            }
+            built.push(...diagEls)
+          } else if (t === 'sketch_circle') {
+            const scW = Math.max(40, common.width)
+            const scH = Math.max(24, common.height || 64)
+            const scUrl = buildSketchCircleSvgDataUrl({
+              width: scW,
+              height: scH,
+              color: typeof raw.color === 'string' ? raw.color : typeof raw.stroke === 'string' ? raw.stroke : '#DC2626',
+              strokeWidth: typeof raw.strokeWidth === 'number' ? raw.strokeWidth : 3,
+            })
+            built.push(
+              createImageElement(scUrl, scW, scH, {
+                ...common,
+                name: common.name?.startsWith('decor-') ? common.name : `decor-${common.name || 'sketch-circle'}`,
+                width: scW,
+                height: scH,
+              })
+            )
+          } else if (t === 'certificate_frame') {
+            const frameEls = buildCertificateFrameElements({
+              width: raw.width ? common.width : width,
+              height: raw.height ? common.height : height,
+              style: (['corporate-wave', 'executive-gold', 'minimal-modern'].includes(String(raw.frameStyle))
+                ? String(raw.frameStyle)
+                : 'corporate-wave') as CertificateFrameStyle,
+              primaryColor: typeof raw.primaryColor === 'string' ? raw.primaryColor : undefined,
+              accentColor: typeof raw.accentColor === 'string' ? raw.accentColor : undefined,
+              watermarkText: typeof raw.watermarkText === 'string' ? raw.watermarkText : undefined,
+              watermarkSubtext: typeof raw.watermarkSubtext === 'string' ? raw.watermarkSubtext : undefined,
+            })
+            built.push(...frameEls)
+          } else if (t === 'signature_block') {
+            const sigEls = buildSignatureBlockElements({
+              x: common.x,
+              y: common.y,
+              width: raw.width ? common.width : 380,
+              cityDate: typeof raw.cityDate === 'string' ? raw.cityDate : undefined,
+              signerName: typeof raw.signerName === 'string' ? raw.signerName : 'Nama Penandatangan',
+              signerTitle: typeof raw.signerTitle === 'string' ? raw.signerTitle : undefined,
+              signatureSrc: typeof raw.signatureSrc === 'string' ? raw.signatureSrc : undefined,
+              fontFamily: typeof raw.fontFamily === 'string' ? raw.fontFamily : 'EB Garamond',
+              color: typeof raw.color === 'string' ? raw.color : typeof raw.fill === 'string' ? raw.fill : '#111827',
+            })
+            built.push(...sigEls)
+          } else if (t === 'circular_stamp') {
             const stampSize = Math.max(80, Math.round(common.width || common.height || 260))
             const stampUrl = buildCircularStampSvgDataUrl({
               ringText: typeof raw.ringText === 'string' ? raw.ringText : '• PREMIUM DESIGN',
@@ -2977,6 +3149,14 @@ export function buildNaixteTools(): NaixteToolDef[] {
               })
             )
           }
+          if (raw.animation && typeof raw.animation === 'object') {
+            const elemAnim = sanitizeAnimation(raw.animation)
+            if (elemAnim) {
+              for (let bi = beforeBuiltLen; bi < built.length; bi++) {
+                built[bi].animation = { ...elemAnim }
+              }
+            }
+          }
         }
 
           // Optional top-layer cinema film grain texture (`pattern: { kind: "grain" }`)
@@ -3008,12 +3188,25 @@ export function buildNaixteTools(): NaixteToolDef[] {
               }
             }
           }
-          const slidePage = createPage(pageBg)
+          let slidePage = createPage(pageBg)
           slidePage.elements = built
           if (typeof slideSpec.notes === 'string' && slideSpec.notes.trim()) {
             slidePage.notes = slideSpec.notes.trim()
           }
-          totalElements += built.length
+          const slideMotionPreset =
+            (typeof slideSpec.motion_preset === 'string' && MOTION_PRESETS.some((m) => m.id === slideSpec.motion_preset)
+              ? (slideSpec.motion_preset as MotionPresetId)
+              : null) ??
+            (typeof args.motion_preset === 'string' && MOTION_PRESETS.some((m) => m.id === args.motion_preset)
+              ? (args.motion_preset as MotionPresetId)
+              : null)
+          if (slideMotionPreset) {
+            const sp: AnimationSpeed = args.motion_speed === 'slow' || args.motion_speed === 'fast' ? args.motion_speed : 'medium'
+            slidePage = applyMotionPreset(slidePage, slideMotionPreset, width, height, { speed: sp })
+          }
+          const slideTrans = sanitizePageTransition(slideSpec.transition ?? args.transition)
+          if (slideTrans) slidePage.transition = slideTrans
+          totalElements += slidePage.elements.length
           builtPages.push(slidePage)
         }
 
@@ -3506,8 +3699,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
           },
           design_type: {
             type: 'string',
-            enum: ['auto', 'presentation', 'poster', 'social'],
-            description: 'Canvas type for readability thresholds (auto detects portrait=poster, square=social, landscape=presentation)',
+            enum: ['auto', 'presentation', 'poster', 'social', 'diagram'],
+            description: 'Canvas type for readability thresholds (auto detects diagram, portrait=poster, square=social, landscape=presentation)',
           },
           include_svg: {
             type: 'boolean',
@@ -3979,12 +4172,29 @@ export function buildNaixteTools(): NaixteToolDef[] {
               'insert_slide_from',
               'delete_slides',
               'delete_deck',
+              'list_slides_grid',
+              'set_page_meta',
               'list_folders',
               'create_folder',
               'move_to_folder',
             ],
           },
           design_id: { type: 'string', description: 'Target deck ID (defaults to active worksheet when applicable)' },
+          slide_number: { type: 'number', description: 'For set_page_meta: 1-based slide index' },
+          page_title: { type: 'string', description: 'For set_page_meta: human-readable slide title (empty clears)' },
+          page_locked: { type: 'boolean', description: 'For set_page_meta: lock/unlock slide against accidental edits' },
+          page_meta: {
+            type: 'array',
+            description: 'For set_page_meta batch: [{ slide_number, title?, locked? }]',
+            items: {
+              type: 'object',
+              properties: {
+                slide_number: { type: 'number' },
+                title: { type: 'string' },
+                locked: { type: 'boolean' },
+              },
+            },
+          },
           new_name: { type: 'string', description: 'For copy or merge (new deck title)' },
           source_design_ids: {
             type: 'array',
@@ -4232,6 +4442,59 @@ export function buildNaixteTools(): NaixteToolDef[] {
             pages: pages as unknown as object,
           },
         })
+
+        if (action === 'list_slides_grid') {
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            title: design.name,
+            total_slides: pages.length,
+            slides: pages.map((p, i) => ({
+              slide: i + 1,
+              page_id: p.id,
+              title: p.title ?? null,
+              locked: p.locked === true,
+              elements: p.elements.length,
+              background: p.background.type === 'solid' ? p.background.color : p.background.type,
+              has_notes: Boolean(p.notes?.trim()),
+            })),
+          })
+        }
+
+        if (action === 'set_page_meta') {
+          let nextPages = pages
+          const batch = Array.isArray(args.page_meta)
+            ? (args.page_meta as Array<{ slide_number?: number; title?: string; locked?: boolean }>)
+            : [
+                {
+                  slide_number: typeof args.slide_number === 'number' ? args.slide_number : 1,
+                  title: typeof args.page_title === 'string' ? args.page_title : undefined,
+                  locked: typeof args.page_locked === 'boolean' ? args.page_locked : undefined,
+                },
+              ]
+          const updatedSlides: number[] = []
+          for (const item of batch) {
+            const idx = Math.floor(Number(item.slide_number ?? 0)) - 1
+            if (idx < 0 || idx >= nextPages.length) continue
+            nextPages = updatePageMeta(nextPages, idx, {
+              ...(item.title !== undefined ? { title: item.title } : {}),
+              ...(item.locked !== undefined ? { locked: item.locked } : {}),
+            })
+            updatedSlides.push(idx + 1)
+          }
+          if (!updatedSlides.length) return errText('No valid slide_number provided for set_page_meta')
+          await db.design.update({ where: { id: design.id }, data: { pages: nextPages as unknown as object } })
+          await emitLivePagesReplace(design.id, nextPages)
+          await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `Updated page meta on slide(s) ${updatedSlides.join(',')}`)
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            slides_updated: updatedSlides,
+            rollback_version_id: snap.id,
+          })
+        }
 
         if (action === 'reorder_slides') {
           const order = Array.isArray(args.order) ? args.order.map((n) => Math.floor(Number(n))) : []
@@ -5195,6 +5458,683 @@ export function buildNaixteTools(): NaixteToolDef[] {
             in_library: r.keepInLibrary,
             created_at: r.createdAt.toISOString(),
           })),
+        })
+      },
+    },
+
+    {
+      name: 'naixte_animate_deck',
+      description:
+        'Choreograph pro-grade motion & transitions across a NAIXTE deck or slide in 1 call (Paket P). Supports 6 1-shot Motion Presets (keynote-minimal, executive-crisp, kinetic-launch, editorial-glide, data-story, playful-spring), 32 element effects (incl. blur_in, scale_down, skew_slide, elastic_pop, swing_drop, curtain, count_up KPI, word_reveal, typewriter, float, ken_burns), multi-phase entrance + continuous loop, 17 page transitions (incl. morph, blur_dissolve, dolly_zoom, parallax_push, curtain, iris_diamond, cube_3d), click triggers, auto-stagger, and live SSE canvas sync with rollback snapshot.',
+      inputSchema: {
+        type: 'object',
+        required: ['design_id'],
+        properties: {
+          design_id: { type: 'string', description: 'Target design ID' },
+          slide_number: { type: 'number', description: 'Optional 1-based slide index (omit to apply across ALL slides)' },
+          slide_numbers: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Optional list of 1-based slide indices',
+          },
+          preset: {
+            type: 'string',
+            enum: ['keynote-minimal', 'executive-crisp', 'kinetic-launch', 'editorial-glide', 'data-story', 'playful-spring'],
+            description: '1-shot spatial & semantic motion choreography preset (auto KPI count_up, stagger & transition)',
+          },
+          speed: { type: 'string', enum: ['slow', 'medium', 'fast'], description: 'Preset pacing (default medium)' },
+          stagger_sec: { type: 'number', description: 'Optional override for per-element stagger interval in seconds (e.g. 0.08)' },
+          trigger: { type: 'string', enum: ['with', 'after', 'click'], description: 'Optional trigger mode for preset elements' },
+          with_loops: { type: 'boolean', description: 'Allow subtle continuous loops (float/ken_burns/pulse_glow) on hero accents (default true)' },
+          transition: {
+            type: 'object',
+            description: 'Optional page transition override: { kind, duration?, direction?, sfxId? } or null to clear',
+            properties: {
+              kind: {
+                type: 'string',
+                enum: [
+                  'none',
+                  'fade',
+                  'slide',
+                  'morph',
+                  'blur_dissolve',
+                  'dolly_zoom',
+                  'parallax_push',
+                  'curtain',
+                  'iris_diamond',
+                  'cube_3d',
+                  'cover',
+                  'uncover',
+                  'wipe',
+                  'split',
+                  'circle',
+                  'zoom',
+                  'flip',
+                ],
+              },
+              duration: { type: 'number' },
+              direction: { type: 'string', enum: ['left', 'right', 'up', 'down'] },
+              sfxId: { type: 'string' },
+            },
+          },
+          rules: {
+            type: 'array',
+            description:
+              'Optional fine-grained per-element rules applied AFTER preset (if any): [{ slide_number?, element_id?, element_name?, element_type?, match_all?, animation: { kind, duration?, delay?, easing?, direction?, trigger?, exit?, order?, sfxId?, loop?: { kind, duration?, intensity? } } | null }]',
+            items: {
+              type: 'object',
+              properties: {
+                slide_number: { type: 'number' },
+                element_id: { type: 'string' },
+                element_name: { type: 'string', description: 'Case-insensitive substring match against element name or text' },
+                element_type: { type: 'string' },
+                match_all: { type: 'boolean' },
+                stagger_sec: { type: 'number', description: 'Optional progressive delay step when a rule matches multiple elements' },
+                animation: { type: ['object', 'null'] },
+              },
+            },
+          },
+          clear: { type: 'boolean', description: 'If true, clears all animations & transitions on target slides first' },
+        },
+      },
+      handler: async (args, auth) => {
+        const designId = String(args.design_id || '').trim()
+        if (!designId) return errText('design_id is required')
+
+        const design = await loadOwnedDesign(designId, auth)
+        if (!design) return errText(`Design not found or access denied: ${designId}`)
+
+        const oldPages = (Array.isArray(design.pages) ? design.pages : []) as unknown as PageData[]
+        if (!oldPages.length) return errText('Design has no slides')
+
+        const nextPages: PageData[] = JSON.parse(JSON.stringify(oldPages))
+        const targetIndices = new Set<number>()
+        if (Array.isArray(args.slide_numbers) && args.slide_numbers.length) {
+          for (const n of args.slide_numbers) {
+            const idx = Math.round(Number(n)) - 1
+            if (idx >= 0 && idx < nextPages.length) targetIndices.add(idx)
+          }
+        } else if (args.slide_number !== undefined && args.slide_number !== null) {
+          const idx = Math.round(Number(args.slide_number)) - 1
+          if (idx >= 0 && idx < nextPages.length) targetIndices.add(idx)
+        } else {
+          for (let i = 0; i < nextPages.length; i++) targetIndices.add(i)
+        }
+        if (!targetIndices.size) return errText(`No valid slides matched (deck has ${nextPages.length} slides)`)
+
+        // Snapshot before mutating
+        const snap = await db.designVersion.create({
+          data: {
+            designId: design.id,
+            label: `Pre-Animate (${new Date().toISOString().slice(0, 16)})`,
+            name: design.name,
+            width: design.width,
+            height: design.height,
+            pages: oldPages as unknown as object,
+          },
+        })
+
+        const speed: AnimationSpeed = args.speed === 'slow' || args.speed === 'fast' ? args.speed : 'medium'
+        const trigger: AnimationTrigger | undefined =
+          args.trigger === 'click' || args.trigger === 'after' || args.trigger === 'with' ? args.trigger : undefined
+        const staggerSec = Number.isFinite(Number(args.stagger_sec)) ? Math.max(0, Number(args.stagger_sec)) : undefined
+        const withLoops = args.with_loops !== false
+        const presetId =
+          typeof args.preset === 'string' && MOTION_PRESETS.some((m) => m.id === args.preset)
+            ? (args.preset as MotionPresetId)
+            : null
+
+        for (const idx of targetIndices) {
+          let page = nextPages[idx]
+          if (args.clear === true) {
+            page = clearPageAnimations(page)
+          }
+          if (presetId) {
+            page = applyMotionPreset(page, presetId, page.width ?? design.width, page.height ?? design.height, {
+              speed,
+              trigger,
+              staggerSec,
+              withLoops,
+            })
+          }
+          if (args.transition === null) {
+            page = { ...page, transition: undefined }
+          } else if (args.transition && typeof args.transition === 'object') {
+            const tr = sanitizePageTransition(args.transition)
+            page = { ...page, transition: tr }
+          }
+          nextPages[idx] = page
+        }
+
+        let ruleMatches = 0
+        const warnings: string[] = []
+        const rawRules = Array.isArray(args.rules) ? (args.rules as Record<string, unknown>[]) : []
+        for (let ri = 0; ri < rawRules.length; ri++) {
+          const rule = rawRules[ri]
+          const ruleSlides =
+            rule.slide_number !== undefined
+              ? [Math.round(Number(rule.slide_number)) - 1].filter((i) => i >= 0 && i < nextPages.length)
+              : [...targetIndices]
+          const ruleStagger = Number.isFinite(Number(rule.stagger_sec)) ? Math.max(0, Number(rule.stagger_sec)) : 0
+          const sanAnim = rule.animation === null ? null : sanitizeAnimation(rule.animation)
+          if (rule.animation !== null && !sanAnim) {
+            warnings.push(`rule[${ri}]: invalid animation config`)
+            continue
+          }
+
+          let matchedThisRule = 0
+          for (const sIdx of ruleSlides) {
+            const page = nextPages[sIdx]
+            let hitIndex = 0
+            for (const el of page.elements) {
+              const idMatch = typeof rule.element_id === 'string' && el.id === rule.element_id
+              const nameQuery = typeof rule.element_name === 'string' ? rule.element_name.trim().toLowerCase() : ''
+              const nameMatch =
+                !!nameQuery &&
+                ((el.name ?? '').toLowerCase().includes(nameQuery) ||
+                  (el.type === 'text' && (el as TextElement).text.toLowerCase().includes(nameQuery)))
+              const typeMatch = typeof rule.element_type === 'string' && el.type === rule.element_type
+              const allMatch = rule.match_all === true
+
+              if (idMatch || nameMatch || typeMatch || allMatch) {
+                if (sanAnim === null) {
+                  el.animation = undefined
+                } else if (sanAnim) {
+                  el.animation = {
+                    ...sanAnim,
+                    delay: Number((sanAnim.delay + hitIndex * ruleStagger).toFixed(3)),
+                  }
+                }
+                hitIndex++
+                matchedThisRule++
+                ruleMatches++
+              }
+            }
+          }
+          if (matchedThisRule === 0) {
+            warnings.push(`rule[${ri}]: matched 0 elements`)
+          }
+        }
+
+        await db.design.update({
+          where: { id: design.id },
+          data: { pages: nextPages as unknown as object },
+        })
+        await emitLivePagesReplace(design.id, nextPages)
+
+        const slideSummary = [...targetIndices].sort((a, b) => a - b).map((idx) => {
+          const p = nextPages[idx]
+          const animatedCount = p.elements.filter((e) => e.animation && e.animation.kind !== 'none').length
+          const loopCount = p.elements.filter((e) => e.animation?.loop || (e.animation && ['float', 'breathe', 'pulse_glow', 'heartbeat', 'ken_burns', 'wiggle'].includes(e.animation.kind))).length
+          return {
+            slide: idx + 1,
+            animated_elements: animatedCount,
+            total_elements: p.elements.length,
+            looping_elements: loopCount,
+            transition: p.transition?.kind ?? 'none',
+            duration_sec: Number(pageAnimationDuration(p).toFixed(2)),
+          }
+        })
+
+        const summaryText = presetId
+          ? `Applied "${presetId}" (${speed}) to ${targetIndices.size} slide(s) + ${ruleMatches} custom rule(s)`
+          : `Updated motion on ${targetIndices.size} slide(s) (${ruleMatches} rule matches)`
+        await logAudit(auth, 'naixte_animate_deck', design.id, snap.id, summaryText)
+
+        return okJson({
+          ok: true,
+          design_id: design.id,
+          editor_url: `/design/${design.id}`,
+          snapshot_version_id: snap.id,
+          preset_applied: presetId,
+          slides_updated: slideSummary,
+          rule_matches: ruleMatches,
+          ...(warnings.length ? { warnings } : {}),
+        })
+      },
+    },
+
+    // ── Track 1 (MCP AI Priority): Canva-Parity Power Tools ───
+
+    {
+      name: 'naixte_find_replace_text',
+      description:
+        'Find or Find-and-Replace text across an entire NAIXTE deck (text boxes, shape labels, connector labels, table cells, and group children) in 1 call. Supports case_sensitive, whole_word, slide_numbers filter, rollback snapshot, and live SSE canvas sync.',
+      inputSchema: {
+        type: 'object',
+        required: ['query'],
+        properties: {
+          design_id: { type: 'string', description: 'Target deck ID (omit to use active worksheet)' },
+          action: { type: 'string', enum: ['find', 'replace'], description: 'Default: "find" if replacement omitted, "replace" if replacement provided' },
+          query: { type: 'string', description: 'Text to search for' },
+          replacement: { type: 'string', description: 'Replacement text (required when action="replace")' },
+          case_sensitive: { type: 'boolean', description: 'Match exact case (default false)' },
+          whole_word: { type: 'boolean', description: 'Match whole words only (default false)' },
+          slide_numbers: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Optional 1-based slide numbers to restrict scope (omit = all slides)',
+          },
+          target_element_id: { type: 'string', description: 'Optional: restrict replacement to one element ID' },
+        },
+      },
+      handler: async (args, auth) => {
+        const query = String(args.query ?? '')
+        if (!query) return errText('query is required')
+        let designId = typeof args.design_id === 'string' ? args.design_id.trim() : ''
+        if (!designId) {
+          const active = await getActiveWorksheetForAuth(auth)
+          if (active?.design_id) designId = active.design_id
+        }
+        if (!designId) return errText('design_id is required (no active worksheet found)')
+        const design = await loadOwnedDesign(designId, auth)
+        if (!design) return errText(`Design not found or access denied: ${designId}`)
+
+        const pages = JSON.parse(JSON.stringify(Array.isArray(design.pages) ? design.pages : [])) as PageData[]
+        const pageIndices = Array.isArray(args.slide_numbers)
+          ? (args.slide_numbers as unknown[]).map((n) => Math.floor(Number(n)) - 1).filter((i) => i >= 0 && i < pages.length)
+          : undefined
+        const opts = {
+          caseSensitive: args.case_sensitive === true,
+          wholeWord: args.whole_word === true,
+          ...(pageIndices && pageIndices.length ? { pageIndices } : {}),
+        }
+        const action =
+          typeof args.action === 'string'
+            ? args.action
+            : typeof args.replacement === 'string'
+              ? 'replace'
+              : 'find'
+
+        if (action === 'find') {
+          const hits = findTextInPages(pages, query, opts)
+          return okJson({
+            ok: true,
+            action: 'find',
+            design_id: design.id,
+            query,
+            total_matches: hits.reduce((s, h) => s + h.count, 0),
+            elements_matched: hits.length,
+            hits: hits.slice(0, 120).map((h) => ({
+              slide: h.pageIndex + 1,
+              element_id: h.elementId,
+              ...(h.parentGroupId ? { parent_group_id: h.parentGroupId } : {}),
+              ...(h.cellIndex !== undefined ? { cell_index: h.cellIndex } : {}),
+              field: h.field,
+              count: h.count,
+              snippet: h.snippet,
+            })),
+          })
+        }
+
+        if (typeof args.replacement !== 'string') {
+          return errText('replacement string is required for action="replace"')
+        }
+
+        const snap = await db.designVersion.create({
+          data: {
+            designId: design.id,
+            label: `Pre-find-replace (${new Date().toISOString().slice(0, 16)})`,
+            name: design.name,
+            width: design.width,
+            height: design.height,
+            pages: pages as unknown as object,
+          },
+        })
+
+        const result = replaceTextInPages(pages, query, args.replacement, {
+          ...opts,
+          ...(typeof args.target_element_id === 'string' && args.target_element_id.trim()
+            ? { targetElementId: args.target_element_id.trim() }
+            : {}),
+        })
+
+        if (result.replacements > 0) {
+          await db.design.update({ where: { id: design.id }, data: { pages: result.pages as unknown as object } })
+          await emitLivePagesReplace(design.id, result.pages)
+          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, result.pages, null)
+          await logAudit(
+            auth,
+            'naixte_find_replace_text',
+            design.id,
+            snap.id,
+            `Replaced "${query}" -> "${args.replacement}" (${result.replacements} matches across ${result.pagesChanged.length} slide(s))`,
+          )
+        }
+
+        return okJson({
+          ok: true,
+          action: 'replace',
+          design_id: design.id,
+          query,
+          replacement: args.replacement,
+          replacements: result.replacements,
+          elements_changed: result.elementsChanged,
+          slides_changed: result.pagesChanged.map((i) => i + 1),
+          rollback_version_id: snap.id,
+        })
+      },
+    },
+
+    {
+      name: 'naixte_color_ops',
+      description:
+        'Document Colors + Canva "Change All" color swap for AI agents. Use action="list_colors" to inspect every active hex color sorted by usage frequency, or action="change_all" to swap one color to another across the whole deck (or selected slides) live on canvas.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          design_id: { type: 'string', description: 'Target deck ID (omit to use active worksheet)' },
+          action: { type: 'string', enum: ['list_colors', 'change_all'] },
+          from_color: { type: 'string', description: 'For change_all: source hex color (e.g. "#1D4ED8")' },
+          to_color: { type: 'string', description: 'For change_all: destination hex color (e.g. "#7630D7")' },
+          slide_numbers: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Optional 1-based slide numbers to restrict change_all scope (omit = entire deck)',
+          },
+          include_backgrounds: { type: 'boolean', description: 'Include slide backgrounds (default true)' },
+          include_strokes: { type: 'boolean', description: 'Include strokes & borders (default true)' },
+          include_images: { type: 'boolean', description: 'Include image tintColor & borderColor (default true)' },
+        },
+      },
+      handler: async (args, auth) => {
+        const action = String(args.action ?? '').trim()
+        let designId = typeof args.design_id === 'string' ? args.design_id.trim() : ''
+        if (!designId) {
+          const active = await getActiveWorksheetForAuth(auth)
+          if (active?.design_id) designId = active.design_id
+        }
+        if (!designId) return errText('design_id is required (no active worksheet found)')
+        const design = await loadOwnedDesign(designId, auth)
+        if (!design) return errText(`Design not found or access denied: ${designId}`)
+
+        const pages = JSON.parse(JSON.stringify(Array.isArray(design.pages) ? design.pages : [])) as PageData[]
+
+        if (action === 'list_colors') {
+          const colors = extractDocumentColors(pages)
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            unique_colors: colors.length,
+            colors,
+          })
+        }
+
+        if (action === 'change_all') {
+          const fromColor = String(args.from_color ?? '').trim()
+          const toColor = String(args.to_color ?? '').trim()
+          if (!fromColor || !toColor) return errText('from_color and to_color are required for change_all')
+          const pageIndices = Array.isArray(args.slide_numbers)
+            ? (args.slide_numbers as unknown[]).map((n) => Math.floor(Number(n)) - 1).filter((i) => i >= 0 && i < pages.length)
+            : undefined
+
+          const snap = await db.designVersion.create({
+            data: {
+              designId: design.id,
+              label: `Pre-color-swap (${new Date().toISOString().slice(0, 16)})`,
+              name: design.name,
+              width: design.width,
+              height: design.height,
+              pages: pages as unknown as object,
+            },
+          })
+
+          const res = replaceColorInPages(pages, fromColor, toColor, {
+            ...(pageIndices && pageIndices.length ? { pageIndices } : {}),
+            includeBackgrounds: args.include_backgrounds !== false,
+            includeStrokes: args.include_strokes !== false,
+            includeImages: args.include_images !== false,
+          })
+
+          if (res.changes > 0) {
+            await db.design.update({ where: { id: design.id }, data: { pages: res.pages as unknown as object } })
+            await emitLivePagesReplace(design.id, res.pages)
+            await logAudit(auth, 'naixte_color_ops', design.id, snap.id, `Changed color ${fromColor} -> ${toColor} (${res.changes} hits)`)
+          }
+
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            from_color: fromColor,
+            to_color: toColor,
+            changes: res.changes,
+            slides_changed: res.pagesChanged.map((i) => i + 1),
+            rollback_version_id: snap.id,
+          })
+        }
+
+        return errText(`Unknown action for naixte_color_ops: ${action}`)
+      },
+    },
+
+    {
+      name: 'naixte_power_edit',
+      description:
+        'Canva-parity precision canvas power tools for AI agents: batch_style (multi-element color/font/size/opacity/border/shadow), quick_insert (18 presets: heading, card, arrow, table, chart, fishbone/timeline/hierarchy/decision-tree), layers_inspect (search + overlapping filter), reorder_layer (z-index), tidy_up (1-click auto row/column/grid align + equal spacing), edit_group_child (edit child inside Group without ungrouping), and style_image (flipH/flipV, radius, borderColor/borderWidth, tintColor/tintOpacity, shadow).',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          design_id: { type: 'string', description: 'Target deck ID (omit to use active worksheet)' },
+          slide_number: { type: 'number', description: '1-based slide index (default 1)' },
+          action: {
+            type: 'string',
+            enum: [
+              'batch_style',
+              'quick_insert',
+              'layers_inspect',
+              'reorder_layer',
+              'tidy_up',
+              'edit_group_child',
+              'style_image',
+            ],
+          },
+          // batch_style & tidy_up
+          element_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Target element IDs (for batch_style or tidy_up)',
+          },
+          element_type: { type: 'string', description: 'Optional filter for batch_style when element_ids omitted (e.g. "text", "rect", "line")' },
+          style: {
+            type: 'object',
+            description: 'For batch_style or style_image: { color?, strokeColor?, strokeWidth?, fontFamily?, fontSize?, bold?, italic?, opacity?, cornerRadius?, flipH?, flipV?, radius?, borderColor?, borderWidth?, tintColor?, tintOpacity?, shadow? }',
+          },
+          // quick_insert
+          preset: {
+            type: 'string',
+            enum: QUICK_INSERT_ITEMS.map((i) => i.id),
+            description: 'For quick_insert: preset id',
+          },
+          x: { type: 'number', description: 'Optional center X for quick_insert' },
+          y: { type: 'number', description: 'Optional center Y for quick_insert' },
+          text: { type: 'string', description: 'Optional custom label/text for quick_insert' },
+          color: { type: 'string', description: 'Optional accent color for quick_insert' },
+          theme: { type: 'string', enum: ['ishikawa', 'editorial', 'cleanBlue', 'executive', 'brand'], description: 'Optional diagram theme' },
+          // layers_inspect & reorder_layer
+          query: { type: 'string', description: 'For layers_inspect: search substring across id/name/text/type' },
+          overlapping_element_id: { type: 'string', description: 'For layers_inspect: return only layers overlapping this element ID' },
+          element_id: { type: 'string', description: 'Target element ID (for reorder_layer or style_image)' },
+          target_index: { type: 'number', description: 'For reorder_layer: 0-based z-index (0=back, elements.length-1=front)' },
+          // tidy_up
+          mode: { type: 'string', enum: ['auto', 'row', 'column', 'grid'], description: 'For tidy_up: layout mode (default auto)' },
+          gap: { type: 'number', description: 'For tidy_up: optional fixed pixel gap between items' },
+          // edit_group_child
+          group_id: { type: 'string', description: 'For edit_group_child: GroupElement ID' },
+          child_id: { type: 'string', description: 'For edit_group_child: child element ID inside the group' },
+          child_index: { type: 'number', description: 'For edit_group_child: 0-based child index if child_id omitted' },
+          child_patch: { type: 'object', description: 'For edit_group_child: partial patch to apply to child (set delete_child:true to remove child)' },
+          delete_child: { type: 'boolean', description: 'For edit_group_child: remove the child from the group' },
+        },
+      },
+      handler: async (args, auth) => {
+        const action = String(args.action ?? '').trim()
+        let designId = typeof args.design_id === 'string' ? args.design_id.trim() : ''
+        if (!designId) {
+          const active = await getActiveWorksheetForAuth(auth)
+          if (active?.design_id) designId = active.design_id
+        }
+        if (!designId) return errText('design_id is required (no active worksheet found)')
+        const design = await loadOwnedDesign(designId, auth)
+        if (!design) return errText(`Design not found or access denied: ${designId}`)
+
+        const pages = JSON.parse(JSON.stringify(Array.isArray(design.pages) ? design.pages : [])) as PageData[]
+        const slideNum = Math.max(1, Math.floor(Number(args.slide_number ?? 1)))
+        const pageIdx = slideNum - 1
+        if (pageIdx < 0 || pageIdx >= pages.length) {
+          return errText(`slide_number ${slideNum} out of range (1..${pages.length})`)
+        }
+        const page = pages[pageIdx]
+        const pw = page.width && page.width > 0 ? page.width : design.width
+        const ph = page.height && page.height > 0 ? page.height : design.height
+
+        // Read-only inspect action
+        if (action === 'layers_inspect') {
+          let list = [...page.elements]
+          if (typeof args.overlapping_element_id === 'string' && args.overlapping_element_id.trim()) {
+            list = findOverlappingLayers(list, args.overlapping_element_id.trim())
+          } else {
+            list = [...list].reverse()
+          }
+          if (typeof args.query === 'string' && args.query.trim()) {
+            list = filterLayersByQuery(list, args.query)
+          }
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            slide: slideNum,
+            count: list.length,
+            layers: list.map((el) => ({
+              id: el.id,
+              type: el.type,
+              name: el.name ?? null,
+              z_index: page.elements.findIndex((x) => x.id === el.id),
+              x: Math.round(el.x),
+              y: Math.round(el.y),
+              width: Math.round(el.width),
+              height: Math.round(el.height),
+              locked: el.locked,
+              visible: el.visible,
+              ...(el.type === 'text' ? { text: el.text.slice(0, 60) } : {}),
+              ...(el.type === 'group' ? { children: el.children.map((c, ci) => ({ index: ci, id: c.id, type: c.type, ...(c.type === 'text' ? { text: c.text.slice(0, 40) } : {}) })) } : {}),
+            })),
+          })
+        }
+
+        // Mutating actions take a snapshot first
+        const snap = await db.designVersion.create({
+          data: {
+            designId: design.id,
+            label: `Pre-${action} (${new Date().toISOString().slice(0, 16)})`,
+            name: design.name,
+            width: design.width,
+            height: design.height,
+            pages: pages as unknown as object,
+          },
+        })
+
+        let summary = ''
+        let details: Record<string, unknown> = {}
+
+        if (action === 'batch_style') {
+          const styleObj = (args.style && typeof args.style === 'object' ? args.style : {}) as BatchStylePatch
+          const idList = Array.isArray(args.element_ids) ? (args.element_ids as unknown[]).map(String) : []
+          const typeFilter = typeof args.element_type === 'string' ? args.element_type.trim() : ''
+          const idSet = new Set(idList)
+          let changed = 0
+          page.elements = page.elements.map((el) => {
+            const match = idSet.size > 0 ? idSet.has(el.id) : typeFilter ? el.type === typeFilter : true
+            if (!match) return el
+            changed++
+            return applyBatchStyleToElement(el, styleObj)
+          })
+          summary = `Batch-styled ${changed} element(s) on slide ${slideNum}`
+          details = { elements_updated: changed }
+        } else if (action === 'quick_insert') {
+          const preset = String(args.preset ?? '') as QuickInsertPresetId
+          if (!QUICK_INSERT_ITEMS.some((i) => i.id === preset)) {
+            return errText(`Invalid quick_insert preset: ${preset}`)
+          }
+          const created = buildQuickInsertElements(preset, pw, ph, {
+            ...(typeof args.x === 'number' ? { x: args.x } : {}),
+            ...(typeof args.y === 'number' ? { y: args.y } : {}),
+            ...(typeof args.text === 'string' ? { text: args.text } : {}),
+            ...(typeof args.color === 'string' ? { color: args.color } : {}),
+            ...(typeof args.theme === 'string' ? { theme: args.theme as DiagramThemeId } : {}),
+          })
+          page.elements.push(...created)
+          summary = `Quick-inserted "${preset}" (${created.length} element(s)) on slide ${slideNum}`
+          details = { preset, inserted_ids: created.map((c) => c.id) }
+        } else if (action === 'reorder_layer') {
+          const elId = String(args.element_id ?? '').trim()
+          const targetIdx = Math.floor(Number(args.target_index))
+          if (!elId || !Number.isFinite(targetIdx)) return errText('element_id and target_index are required for reorder_layer')
+          if (!page.elements.some((e) => e.id === elId)) return errText(`Element not found on slide ${slideNum}: ${elId}`)
+          page.elements = reorderElementsArray(page.elements, elId, targetIdx)
+          const finalIdx = page.elements.findIndex((e) => e.id === elId)
+          summary = `Reordered layer ${elId} to z-index ${finalIdx} on slide ${slideNum}`
+          details = { element_id: elId, z_index: finalIdx }
+        } else if (action === 'tidy_up') {
+          const idList = Array.isArray(args.element_ids) ? (args.element_ids as unknown[]).map(String) : []
+          const targets = idList.length > 0 ? page.elements.filter((e) => idList.includes(e.id)) : page.elements.filter((e) => !e.locked)
+          if (targets.length < 2) return errText('Need at least 2 elements for tidy_up')
+          const mode = (typeof args.mode === 'string' ? args.mode : 'auto') as 'auto' | 'row' | 'column' | 'grid'
+          const patches = computeTidyUpPatches(targets, {
+            mode,
+            ...(typeof args.gap === 'number' && Number.isFinite(args.gap) ? { gap: args.gap } : {}),
+          })
+          const patchMap = new Map(patches.map((p) => [p.id, p]))
+          page.elements = page.elements.map((el) => {
+            const p = patchMap.get(el.id)
+            return p ? ({ ...el, x: p.x, y: p.y } as AnyElement) : el
+          })
+          summary = `Tidied up ${patches.length} element(s) (mode=${mode}) on slide ${slideNum}`
+          details = { elements_tidied: patches.length, mode }
+        } else if (action === 'edit_group_child') {
+          const groupId = String(args.group_id ?? '').trim()
+          if (!groupId) return errText('group_id is required for edit_group_child')
+          const patch = args.delete_child === true ? null : ((args.child_patch ?? {}) as Partial<Record<string, unknown>>)
+          const res = updateGroupChildInElements(
+            page.elements,
+            groupId,
+            {
+              ...(typeof args.child_id === 'string' && args.child_id.trim() ? { childId: args.child_id.trim() } : {}),
+              ...(typeof args.child_index === 'number' ? { childIndex: Math.floor(args.child_index) } : {}),
+            },
+            patch,
+          )
+          if (!res.updated) return errText(`Group or child not found on slide ${slideNum}`)
+          page.elements = res.elements
+          summary = `${args.delete_child ? 'Deleted' : 'Updated'} child ${res.childId} inside group ${groupId} on slide ${slideNum}`
+          details = { group_id: groupId, child_id: res.childId }
+        } else if (action === 'style_image') {
+          const elId = String(args.element_id ?? '').trim()
+          const target = page.elements.find((e) => e.id === elId && e.type === 'image') as ImageElement | undefined
+          if (!target) return errText(`Image element not found on slide ${slideNum}: ${elId}`)
+          const styleObj = (args.style && typeof args.style === 'object' ? args.style : {}) as Parameters<typeof applyImageStyle>[1]
+          const styled = applyImageStyle(target, styleObj)
+          page.elements = page.elements.map((e) => (e.id === elId ? styled : e))
+          summary = `Styled image ${elId} on slide ${slideNum}`
+          details = { element_id: elId }
+        } else {
+          return errText(`Unknown action for naixte_power_edit: ${action}`)
+        }
+
+        await db.design.update({ where: { id: design.id }, data: { pages: pages as unknown as object } })
+        await emitLivePagesReplace(design.id, pages)
+        await logAudit(auth, 'naixte_power_edit', design.id, snap.id, summary)
+
+        return okJson({
+          ok: true,
+          action,
+          design_id: design.id,
+          slide: slideNum,
+          rollback_version_id: snap.id,
+          ...details,
         })
       },
     },

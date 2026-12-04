@@ -26,13 +26,20 @@ const KEYFRAMES = 24
 function toCss(l: TransitionLayer): Keyframe {
   const clip = l.circle !== null
     ? `circle(${l.circle * 71}% at 50% 50%)` // 70.7 % reaches the corners
-    : l.clip
-      ? `inset(${l.clip.map((v) => `${v * 100}%`).join(' ')})`
-      : 'none'
+    : l.diamond != null
+      ? (() => {
+          const r = l.diamond * 100
+          return `polygon(50% ${50 - r}%, ${50 + r}% 50%, 50% ${50 + r}%, ${50 - r}% 50%)`
+        })()
+      : l.clip
+        ? `inset(${l.clip.map((v) => `${v * 100}%`).join(' ')})`
+        : 'none'
+  const rot = l.rotateY ? `perspective(1200px) rotateY(${l.rotateY.toFixed(1)}deg) ` : ''
   return {
-    transform: `translate(${l.x * 100}%, ${l.y * 100}%) scale(${l.scaleX}, ${l.scaleY})`,
+    transform: `${rot}translate(${l.x * 100}%, ${l.y * 100}%) scale(${l.scaleX}, ${l.scaleY})`,
     opacity: l.opacity,
     clipPath: clip,
+    filter: l.blur && l.blur > 0.05 ? `blur(${l.blur.toFixed(1)}px)` : 'none',
   }
 }
 

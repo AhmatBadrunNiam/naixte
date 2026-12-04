@@ -17,6 +17,8 @@ import {
   clampFilterIntensity,
   applyPresetToImageData,
   applyAdjustmentsToImageData,
+  applyTintToImageData,
+  parseTintHex,
   imageHasFilters,
   svgImageFilterParts,
   type SvgFilterSink,
@@ -364,5 +366,44 @@ describe('svgImageFilterParts — approximation primitives', () => {
     expect(r.attr).toBe('')
     expect(r.overlay).toBe('')
     expect(defs).toEqual([])
+  })
+})
+
+describe('applyTintToImageData — image color / recolor', () => {
+  it('recolors opaque pixels cleanly while leaving transparent pixels untouched', () => {
+    const d: FakeImageData = {
+      width: 2,
+      height: 1,
+      data: new Uint8ClampedArray([
+        100, 120, 200, 255, // opaque pixel
+        100, 120, 200, 0,   // fully transparent pixel
+      ]),
+    }
+    applyTintToImageData(asImageData(d), '#FF0080', 1)
+    expect([d.data[0], d.data[1], d.data[2], d.data[3]]).toEqual([255, 0, 128, 255])
+    expect([d.data[4], d.data[5], d.data[6], d.data[7]]).toEqual([100, 120, 200, 0])
+  })
+
+  it('blends proportionally at partial opacity and parses 3-digit hex', () => {
+    expect(parseTintHex('#0f8')).toEqual([0, 255, 136])
+    expect(parseTintHex('not-a-color')).toBeNull()
+    const d = solid(1, 1, [0, 0, 0])
+    applyTintToImageData(asImageData(d), '#ffffff', 0.5)
+    expect(px(d, 0, 0)).toEqual([128, 128, 128])
+  })
+
+  it('activates imageHasFilters and emits SVG feColorMatrix for valid tints', () => {
+    expect(imageHasFilters({ tintColor: '#7630D7' })).toBe(true)
+    expect(imageHasFilters({ tintColor: '#7630D7', tintOpacity: 0 })).toBe(false)
+    expect(imageHasFilters({ tintColor: null })).toBe(false)
+    const defs: string[] = []
+    let n = 0
+    const res = svgImageFilterParts(
+      { tintColor: '#7630D7', tintOpacity: 1 },
+      { defs: (m) => defs.push(m), nextId: (p) => `${p}-${++n}` },
+      { x: 0, y: 0, w: 100, h: 100 },
+    )
+    expect(res.attr).toContain('filter="url(#imgf-1)"')
+    expect(defs.join('\n')).toContain('feColorMatrix')
   })
 })

@@ -55,6 +55,54 @@ export function clampFilterIntensity(v: unknown): number {
   return Math.min(100, Math.max(0, Math.round(n)))
 }
 
+/** Parse a #RGB or #RRGGBB hex string to [r, g, b] (0..255), or null if invalid. */
+export function parseTintHex(hex: unknown): [number, number, number] | null {
+  if (typeof hex !== 'string') return null
+  const s = hex.trim()
+  const m6 = /^#([0-9a-f]{6})$/i.exec(s)
+  if (m6) {
+    const n = parseInt(m6[1], 16)
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  }
+  const m3 = /^#([0-9a-f]{3})$/i.exec(s)
+  if (m3) {
+    const [r, g, b] = m3[1].split('').map((c) => parseInt(c + c, 16))
+    return [r, g, b]
+  }
+  return null
+}
+
+/** 0..1 tint strength (default 1 when a tint color is set). */
+export function clampTintOpacity(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 1
+  return Math.min(1, Math.max(0, v))
+}
+
+/**
+ * Recolor / tint opaque & semi-transparent pixels toward `hex` while
+ * preserving the original alpha channel 100% intact. At opacity = 1, flat
+ * PNG/SVG silhouettes (icons, fishbone spines, badges) recolor cleanly to
+ * the exact target color; lower opacity blends smoothly over photos.
+ */
+export function applyTintToImageData(
+  data: ImageData,
+  hex: string | null | undefined,
+  opacityRaw?: number
+): void {
+  const rgb = parseTintHex(hex)
+  if (!rgb) return
+  const t = clampTintOpacity(opacityRaw)
+  if (t <= 0) return
+  const [tr, tg, tb] = rgb
+  const px = data.data
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] === 0) continue
+    px[i] = clamp255(lerp(px[i], tr, t))
+    px[i + 1] = clamp255(lerp(px[i + 1], tg, t))
+    px[i + 2] = clamp255(lerp(px[i + 2], tb, t))
+  }
+}
+
 // ── the pixel kernels ─────────────────────────────────────────
 
 function clamp255(v: number): number {
@@ -275,23 +323,27 @@ export interface FilterElementLike {
   saturation?: number
   filter?: string
   filterIntensity?: number
+  tintColor?: string | null
+  tintOpacity?: number
 }
 
-/** true when ANY filter/adjustment would change pixels (skip work otherwise) */
+/** true when ANY filter/adjustment/tint would change pixels (skip work otherwise) */
 export function imageHasFilters(el: FilterElementLike): boolean {
   const preset = isImageFilterId(el.filter) ? el.filter : 'none'
   const t = clampFilterIntensity(el.filterIntensity) / 100
+  const hasTint = parseTintHex(el.tintColor) !== null && clampTintOpacity(el.tintOpacity) > 0
   return (
     (el.brightness ?? 0) !== 0 ||
     (el.contrast ?? 0) !== 0 ||
     (el.saturation ?? 0) !== 0 ||
-    (preset !== 'none' && t > 0)
+    (preset !== 'none' && t > 0) ||
+    hasTint
   )
 }
 
 /**
  * Draw `source` to a canvas of `w`×`h` with the element's adjustments +
- * preset applied — the pixel-exact twin of the editor's Konva output.
+ * preset + tint applied — the pixel-exact twin of the editor's Konva output.
  * Results are memoized per (source, params, size) so per-page rebuilds
  * in the video exporter don't re-bake pixels.
  */
@@ -303,7 +355,8 @@ export function renderFilteredCanvas(
 ): HTMLCanvasElement {
   const preset = isImageFilterId(el.filter) ? el.filter : 'none'
   const intensity = clampFilterIntensity(el.filterIntensity)
-  const key = `${w}x${h}|${el.brightness ?? 0}|${el.contrast ?? 0}|${el.saturation ?? 0}|${preset}|${intensity}`
+  const tintKey = el.tintColor ? `${el.tintColor}@${Math.round(clampTintOpacity(el.tintOpacity) * 100)}` : ''
+  const key = `${w}x${h}|${el.brightness ?? 0}|${el.contrast ?? 0}|${el.saturation ?? 0}|${preset}|${intensity}|${tintKey}`
   let bySize = filteredCache.get(source)
   if (!bySize) {
     bySize = new Map()
@@ -322,6 +375,7 @@ export function renderFilteredCanvas(
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height)
     applyAdjustmentsToImageData(data, el.brightness ?? 0, el.contrast ?? 0, el.saturation ?? 0)
     applyPresetToImageData(data, preset, intensity / 100)
+    applyTintToImageData(data, el.tintColor, el.tintOpacity)
     ctx.putImageData(data, 0, 0)
   }
   bySize.set(key, canvas)
@@ -381,8 +435,11 @@ export function svgImageFilterParts(
   const needBase = b !== 0 || c !== 0 || s !== 0
   const needPreset = preset !== 'none' && t > 0 && preset !== 'vignette'
   const needVignette = preset === 'vignette' && t > 0
+  const tintRgb = parseTintHex(el.tintColor)
+  const tintT = tintRgb ? clampTintOpacity(el.tintOpacity) : 0
+  const needTint = tintRgb !== null && tintT > 0
 
-  if (!needBase && !needPreset && !needVignette) return { attr: '', overlay: '' }
+  if (!needBase && !needPreset && !needVignette && !needTint) return { attr: '', overlay: '' }
 
   const id = sink.nextId('imgf')
   const primitives: string[] = []
@@ -467,6 +524,17 @@ export function svgImageFilterParts(
     primitives.push(
       `    <feConvolveMatrix order="3" preserveAlpha="true" edgeMode="duplicate" divisor="1" kernel="0 ${-k} 0 ${-k} ${center} ${-k} 0 ${-k} 0" />`
     )
+  }
+
+  if (needTint && tintRgb) {
+    const k = 1 - tintT
+    const m = [
+      round(k), 0, 0, 0, round((tintRgb[0] / 255) * tintT),
+      0, round(k), 0, 0, round((tintRgb[1] / 255) * tintT),
+      0, 0, round(k), 0, round((tintRgb[2] / 255) * tintT),
+      0, 0, 0, 1, 0,
+    ]
+    primitives.push(`    <feColorMatrix type="matrix" values="${m.join(' ')}" />`)
   }
 
   let attr = ''

@@ -1,10 +1,12 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Pipette, Plus, ChevronRight, Search } from 'lucide-react'
+import { X, Pipette, Plus, ChevronRight, Search, Sparkles } from 'lucide-react'
 import { SOLID_SWATCHES, GRADIENT_PRESETS } from '@/lib/editor-utils'
 import { useEditorStore } from '@/store/editor-store'
+import { extractDocumentColors, normalizeHexColor } from '@/lib/canva-power-ops'
+import { toast } from '@/hooks/use-toast'
 import type { GradientFill } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -27,8 +29,14 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const [hex, setHex] = useState(value)
   const [mirrored, setMirrored] = useState(value)
+  /** Tracks (initial → newly chosen) color during this popover session to power Canva "Change all" */
+  const [swapOffer, setSwapOffer] = useState<{ from: string; to: string } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const brand = useEditorStore((s) => s.brand)
+  const pages = useEditorStore((s) => s.pages)
+  const replaceColorEverywhere = useEditorStore((s) => s.replaceColorEverywhere)
+
+  const docColors = useMemo(() => (open ? extractDocumentColors(pages).slice(0, 14) : []), [open, pages])
 
   // prop → state mirror, done during render instead of in an effect
   // (react-hooks/set-state-in-effect): when the incoming value changes,
@@ -41,11 +49,12 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
   const openMenu = () => {
     const r = triggerRef.current?.getBoundingClientRect()
     if (r) {
-      const W = 250
+      const W = 256
       const x = Math.max(8, Math.min(r.left, window.innerWidth - W - 12))
-      const y = r.bottom + 6 > window.innerHeight - 380 ? Math.max(8, r.top - 386) : r.bottom + 6
+      const y = r.bottom + 6 > window.innerHeight - 420 ? Math.max(8, r.top - 426) : r.bottom + 6
       setPos({ x, y })
     }
+    setSwapOffer(null)
     setOpen(true)
   }
 
@@ -63,6 +72,11 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
   }, [open])
 
   const apply = (c: string) => {
+    const prevNorm = normalizeHexColor(swapOffer?.from ?? value)
+    const nextNorm = normalizeHexColor(c)
+    if (prevNorm && nextNorm && prevNorm !== nextNorm) {
+      setSwapOffer({ from: prevNorm, to: nextNorm })
+    }
     onChange(c, true)
   }
 
@@ -114,7 +128,7 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
               onContextMenu={(e) => { e.preventDefault(); setOpen(false) }}
             />
             <div
-              className="cv-menu !min-w-[250px] !max-w-[250px] !p-0"
+              className="cv-menu !min-w-[256px] !max-w-[256px] !p-0 max-h-[82vh] overflow-y-auto cv-scroll-dark"
               style={{ left: pos.x, top: pos.y }}
               onMouseDown={(e) => e.stopPropagation()}
             >
@@ -175,6 +189,25 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
                 onClick={() => apply(value)}
               />
             </div>
+
+            {/* Document colors (active colors in this design) */}
+            {docColors.length > 0 && (
+              <Section label="Document colours" icon="doc">
+                <div className="grid grid-cols-7 gap-2 px-3 pb-2.5">
+                  {docColors.map(({ color, count }) => (
+                    <button
+                      key={color}
+                      className="cv-swatch h-7 w-7"
+                      style={{ background: color }}
+                      data-selected={normalizeHexColor(value) === color}
+                      onClick={() => apply(color)}
+                      aria-label={`Document colour ${color}`}
+                      title={`${color} (${count}×)`}
+                    />
+                  ))}
+                </div>
+              </Section>
+            )}
 
             {/* brand kit */}
             <Section label="Brand Kit" icon="palette">
@@ -281,6 +314,47 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
                   </div>
                 )}
               </Section>
+            )}
+
+            {/* Canva "Change all" color swap footer */}
+            {swapOffer && (
+              <div className="sticky bottom-0 border-t border-white/10 bg-[#1B1D24]/95 px-3 py-2.5 backdrop-blur-md">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[11px] font-semibold text-white/85 flex items-center gap-1.5">
+                    <Sparkles size={12} className="text-[#02C0CC]" /> Change all
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="h-3.5 w-3.5 rounded-full border border-white/30" style={{ background: swapOffer.from }} />
+                    <span className="text-[10px] text-white/45">→</span>
+                    <span className="h-3.5 w-3.5 rounded-full border border-white/30" style={{ background: swapOffer.to }} />
+                  </span>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="color-change-all-btn"
+                    onClick={() => {
+                      const n = replaceColorEverywhere(swapOffer.from, swapOffer.to, 'all')
+                      setSwapOffer(null)
+                      toast({ title: n > 0 ? `Warna diganti di ${n} bagian (semua slide)` : 'Tidak ada warna lain yang cocok' })
+                    }}
+                    className="flex-1 h-7 rounded-lg bg-[#7630D7] hover:bg-[#8B5CF6] text-[11px] font-semibold text-white transition-colors"
+                  >
+                    Semua slide
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const n = replaceColorEverywhere(swapOffer.from, swapOffer.to, 'page')
+                      setSwapOffer(null)
+                      toast({ title: n > 0 ? `Warna diganti di ${n} bagian (slide ini)` : 'Tidak ada warna lain di slide ini' })
+                    }}
+                    className="h-7 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-[11px] font-semibold text-white/85 transition-colors"
+                  >
+                    Slide ini
+                  </button>
+                </div>
+              </div>
             )}
           </div>
           </>,

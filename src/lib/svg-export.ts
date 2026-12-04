@@ -199,6 +199,12 @@ function wrapText(text: string, fontFamily: string, fontSize: number, bold: bool
 
 function fallbackCharWidthFactor(fontFamily: string, bold: boolean): number {
   const fam = (fontFamily || '').toLowerCase()
+  if (/eb garamond|garamond|cormorant|times new roman|times|crimson|bodoni|baskerville/.test(fam)) {
+    return bold ? 0.455 : 0.425
+  }
+  if (/playfair display|cinzel|dm serif|lora|merriweather/.test(fam)) {
+    return bold ? 0.51 : 0.48
+  }
   if (/dancing script|great vibes|sacramento|satisfy|alex brush|allura|parisienne|pacifico|oswald|bebas|anton|barlow condensed/.test(fam)) {
     return bold ? 0.44 : 0.41
   }
@@ -345,13 +351,17 @@ function richTextSvg(t: TextElement, spans: TextSpan[], ctx: SvgContext): string
     .filter(Boolean)
     .join(' ')
   const transform = t.rotation ? ` transform="rotate(${t.rotation} ${t.x} ${t.y})"` : ''
+  let lastLineY: number | null = null
   const tspans = runs
     .map((r) => {
       const decor = [r.style.underline ? 'underline' : '', r.style.strike ? 'line-through' : ''].filter(Boolean).join(' ')
       const fill = gradientFill && r.style.color === t.fill ? gradientFill : esc(r.style.color)
+      const isLineStart = lastLineY === null || Math.abs(r.y - lastLineY) > 0.5
+      lastLineY = r.y
+      // Only pin x/y at line start so inline bold/colored spans flow naturally with exact TTF glyph widths (no server fallback gaps!)
       const attrs = [
-        `x="${(t.x + r.x).toFixed(2)}"`,
-        `y="${(t.y + r.y + t.fontSize * 0.8).toFixed(2)}"`,
+        isLineStart ? `x="${(t.x + r.x).toFixed(2)}"` : '',
+        isLineStart ? `y="${(t.y + r.y + t.fontSize * 0.8).toFixed(2)}"` : '',
         `font-weight="${r.style.bold ? 700 : 400}"`,
         `font-style="${r.style.italic ? 'italic' : 'normal'}"`,
         decor ? `text-decoration="${decor}"` : '',
@@ -667,8 +677,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         `${clipId ? ` clip-path="url(#${clipId})"` : ''}${transform ? ` transform="${transform}"` : ''}`
       )
       const image = `  <image href="${esc(href)}" x="${im.x}" y="${im.y}" width="${im.width}" height="${im.height}"${clipId ? ` clip-path="url(#${clipId})"` : ''}${transform ? ` transform="${transform}"` : ''}${filt.attr}${opacityAttr(im)}${shadowAttrs(im, ctx)} preserveAspectRatio="none" />`
-      return filt.overlay ? `${image}
-${filt.overlay}` : image
+      const border =
+        (im.borderWidth ?? 0) > 0 && im.borderColor
+          ? `\n  <rect x="${im.x}" y="${im.y}" width="${im.width}" height="${im.height}"${im.radius && !maskPts ? ` rx="${im.radius}"` : ''} fill="none" stroke="${esc(im.borderColor)}" stroke-width="${im.borderWidth}"${im.rotation ? ` transform="rotate(${im.rotation} ${im.x} ${im.y})"` : ''}${opacityAttr(im)} />`
+          : ''
+      return filt.overlay ? `${image}\n${filt.overlay}${border}` : `${image}${border}`
     }
 
     case 'sticker': {
@@ -905,6 +918,11 @@ export function exportPageToSVG(page: PageData, designWidth: number, designHeigh
     }
     const fill = gradientRefFor({ fillGradient: bgGrad, width: W, height: H }, ctx)
     bgOut = `  <rect width="${W}" height="${H}" fill="${fill}" />`
+  } else if (page.background.type === 'image') {
+    const href = safeHref(page.background.src)
+    const fallback = esc(page.background.fallbackColor ?? '#FFFFFF')
+    bgOut = `  <rect width="${W}" height="${H}" fill="${fallback}" />` +
+      (href ? `\n  <image href="${esc(href)}" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice" />` : '')
   }
 
   const elements = page.elements

@@ -481,7 +481,7 @@ function stickerXml(s: StickerElement, id: number): string {
 async function imageXml(im: ImageElement, id: number, ctx: SlideMapContext, imageRels: Map<string, string>): Promise<string | null> {
   // masked / filtered / shadowed images ride the raster path
   if (im.maskShape && im.maskShape !== 'none') return null
-  if (im.brightness || im.contrast || im.saturation || im.shadow?.enabled) return null
+  if (im.brightness || im.contrast || im.saturation || (im.filter && im.filter !== 'none') || (im.tintColor && (im.tintOpacity ?? 1) > 0) || ((im.borderWidth ?? 0) > 0 && im.borderColor) || im.shadow?.enabled) return null
   const part = await ctx.media.imagePart(im.src)
   if (!part) return null
   let rid = imageRels.get(part)
@@ -638,7 +638,7 @@ export async function mapSlide(
   const background =
     page.background.type === 'gradient'
       ? `<p:bg><p:bgPr>${gradFillXml(page.background, 1)}<a:effectLst/></p:bgPr></p:bg>`
-      : `<p:bg><p:bgPr>${solidFill(page.background.type === 'solid' ? page.background.color : '#FFFFFF')}<a:effectLst/></p:bgPr></p:bg>`
+      : `<p:bg><p:bgPr>${solidFill(page.background.type === 'solid' ? page.background.color : (page.background.fallbackColor ?? '#FFFFFF'))}<a:effectLst/></p:bgPr></p:bg>`
 
   void designW
   void designH

@@ -17,15 +17,27 @@ import type { TemplateDef } from '@/lib/templates'
 import type { DesignBrief } from '@/lib/agent/brief'
 import { magicRelayoutPages } from '@/lib/magic'
 import {
+  applyMotionPreset,
   clearPageAnimations,
   animationSchedule,
   magicAnimatePage,
 } from '@/lib/animations'
-import type { ElementAnimation, PageTransition } from '@/lib/types'
+import type { AnimationSpeed, AnimationTrigger, ElementAnimation, MotionPresetId, PageTransition } from '@/lib/types'
 import type { CollabOp, DesignEventRow } from '@/lib/collab/protocol'
 import type { Collaborator, CollabStatus } from '@/lib/collab/protocol'
 import { distributeEvenly } from '@/lib/distribute'
 import { syncBoundConnectors } from '@/lib/connectors'
+import {
+  applyBatchStyleToElement,
+  cloneElementFresh,
+  computeTidyUpPatches,
+  movePageInList,
+  replaceColorInPages,
+  replaceTextInPages,
+  updateGroupChildInElements,
+  updatePageMeta,
+  type BatchStylePatch,
+} from '@/lib/canva-power-ops'
 
 export type PanelId =
   | 'templates'
@@ -41,6 +53,7 @@ export type PanelId =
   | 'projects'
   | 'apps'
   | 'background'
+  | 'edit-page'
   | 'layers'
   | null
 
@@ -97,6 +110,8 @@ interface EditorState {
   pages: PageData[]
   currentPage: number
   selectedIds: string[]
+  /** True when the user clicked the slide paper/background itself (shows Canva Page Edit/Replace bar) */
+  pageSelected: boolean
   zoom: number
   panel: PanelId
   past: HistoryEntry[]
@@ -184,6 +199,40 @@ interface EditorState {
   setSelection: (ids: string[]) => void
   selectToggle: (id: string) => void
   clearSelection: () => void
+  setPageSelected: (selected: boolean) => void
+
+  // universal replace-in-place mode (keeps exact x, y, width, height, rotation, opacity, animation, z-index)
+  replacingElementId: string | null
+  setReplacingElementId: (id: string | null) => void
+  replaceElementInPlace: (targetId: string, replacement: AnyElement) => void
+
+  // Canva-parity power ops (10-feature dual-track UI state + actions)
+  gridViewOpen: boolean
+  setGridViewOpen: (open: boolean) => void
+  findReplaceOpen: boolean
+  setFindReplaceOpen: (open: boolean) => void
+  quickInsertOpen: boolean
+  setQuickInsertOpen: (open: boolean) => void
+  editingGroupId: string | null
+  setEditingGroupId: (id: string | null) => void
+  reorderPage: (fromIndex: number, toIndex: number) => void
+  setPageTitle: (pageIndex: number, title: string) => void
+  setPageLocked: (pageIndex: number, locked: boolean) => void
+  replaceTextMatches: (
+    query: string,
+    replacement: string,
+    opts?: { caseSensitive?: boolean; wholeWord?: boolean; pageIndices?: number[]; targetElementId?: string; targetCellIndex?: number }
+  ) => number
+  replaceColorEverywhere: (fromColor: string, toColor: string, scope?: 'all' | 'page') => number
+  batchStyleSelection: (patch: BatchStylePatch, live?: boolean) => void
+  tidyUpSelection: (mode?: 'auto' | 'row' | 'column' | 'grid') => void
+  duplicateElementsForAltDrag: (ids: string[]) => string[]
+  updateGroupChild: (
+    groupId: string,
+    childId: string,
+    patch: Partial<Record<string, unknown>> | null,
+    live?: boolean
+  ) => void
 
   // element ops — live (no history) vs committed (history)
   addElement: (el: AnyElement) => void
@@ -285,7 +334,9 @@ interface EditorState {
   /** play order of the current page's animations, first to last */
   setAnimationOrder: (orderedIds: string[]) => void
   magicAnimateCurrentPage: (speed?: 'slow' | 'medium' | 'fast') => void
-  clearPageAnimations: () => void
+  applyMotionPreset: (preset: MotionPresetId, opts?: { speed?: AnimationSpeed; allPages?: boolean; withLoops?: boolean }) => void
+  autoStaggerCurrentPage: (stepSec: number, trigger?: AnimationTrigger) => void
+  clearPageAnimations: (allPages?: boolean) => void
   animateOpen: boolean
   toggleAnimate: () => void
   setAnimateOpen: (open: boolean) => void
@@ -328,6 +379,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   pages: [{ id: uid('page'), background: { type: 'solid', color: '#FFFFFF' }, elements: [] }],
   currentPage: 0,
   selectedIds: [],
+  pageSelected: false,
   zoom: 1,
   panel: null,
   past: [],
@@ -369,6 +421,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   manualGuides: [],
   versions: [],
   cropTargetId: null,
+  replacingElementId: null,
+  gridViewOpen: false,
+  findReplaceOpen: false,
+  quickInsertOpen: false,
+  editingGroupId: null,
   readOnly: false,
 
   loadDesign: (d) => {
@@ -380,6 +437,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       pages: d.pages.length ? d.pages : [{ id: uid('page'), background: { type: 'solid', color: '#FFFFFF' }, elements: [] }],
       currentPage: 0,
       selectedIds: [],
+  pageSelected: false,
       zoom: 1,
       past: [],
       future: [],
@@ -389,6 +447,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       previewOpen: false,
       tool: 'select',
       cropTargetId: null,
+      replacingElementId: null,
       readOnly: d.readOnly === true,
       baseUpdatedAt: d.updatedAt ?? null,
       offlineRestored: false,
@@ -438,6 +497,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             past: [],
             future: [],
             selectedIds: [],
+  pageSelected: false,
             dirty: true,
             baseUpdatedAt: doc.baseUpdatedAt ?? s.baseUpdatedAt,
             offlineRestored: true,
@@ -510,6 +570,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       past: past.slice(0, -1),
       future: [...future, { pages, currentPage }],
       selectedIds: [],
+  pageSelected: false,
       dirty: true,
       version: version + 1,
     })
@@ -530,28 +591,242 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       future: future.slice(0, -1),
       past: [...past, { pages, currentPage }],
       selectedIds: [],
+  pageSelected: false,
       dirty: true,
       version: version + 1,
     })
     emit({ kind: 'pages:replace', pages: stampPages(next.pages, nowHlc()), width: get().width, height: get().height })
   },
 
-  setSelection: (ids) => set({ selectedIds: ids }),
+  setSelection: (ids) => set({ selectedIds: ids, ...(ids.length ? { pageSelected: false } : {}) }),
   selectToggle: (id) => {
     const { selectedIds } = get()
     set({
       selectedIds: selectedIds.includes(id) ? selectedIds.filter((i) => i !== id) : [...selectedIds, id],
+      pageSelected: false,
     })
   },
-  clearSelection: () => set({ selectedIds: [] }),
+  clearSelection: () => set({ selectedIds: [], pageSelected: false }),
+  setPageSelected: (pageSelected) => set((s) => ({ pageSelected, selectedIds: pageSelected ? [] : s.selectedIds, replacingElementId: pageSelected ? null : s.replacingElementId })),
+
+  setReplacingElementId: (id) => set({ replacingElementId: id }),
+
+  setGridViewOpen: (open) => set({ gridViewOpen: open }),
+  setFindReplaceOpen: (open) => set({ findReplaceOpen: open }),
+  setQuickInsertOpen: (open) => set({ quickInsertOpen: open }),
+  setEditingGroupId: (id) => set({ editingGroupId: id }),
+
+  reorderPage: (fromIndex, toIndex) => {
+    const { pages, currentPage, version } = get()
+    const next = movePageInList(pages, fromIndex, toIndex)
+    if (next === pages) return
+    get().pushHistory()
+    let nextCur = currentPage
+    if (currentPage === fromIndex) nextCur = Math.max(0, Math.min(next.length - 1, toIndex))
+    else if (fromIndex < currentPage && toIndex >= currentPage) nextCur = currentPage - 1
+    else if (fromIndex > currentPage && toIndex <= currentPage) nextCur = currentPage + 1
+    const h = nowHlc()
+    set({ pages: next, currentPage: nextCur, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
+  setPageTitle: (pageIndex, title) => {
+    const { pages, version } = get()
+    const next = updatePageMeta(pages, pageIndex, { title })
+    const h = nowHlc()
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
+  setPageLocked: (pageIndex, locked) => {
+    const { pages, version, currentPage } = get()
+    const next = updatePageMeta(pages, pageIndex, { locked })
+    const h = nowHlc()
+    set({
+      pages: next,
+      ...(pageIndex === currentPage && locked ? { selectedIds: [], editingGroupId: null } : {}),
+      dirty: true,
+      version: version + 1,
+    })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
+  replaceTextMatches: (query, replacement, opts) => {
+    const { pages, version } = get()
+    const res = replaceTextInPages(pages, query, replacement, opts)
+    if (res.replacements === 0) return 0
+    get().pushHistory()
+    const h = nowHlc()
+    set({ pages: res.pages, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(res.pages, h), width: get().width, height: get().height })
+    return res.replacements
+  },
+
+  replaceColorEverywhere: (fromColor, toColor, scope = 'all') => {
+    const { pages, currentPage, version } = get()
+    const res = replaceColorInPages(pages, fromColor, toColor, {
+      ...(scope === 'page' ? { pageIndices: [currentPage] } : {}),
+    })
+    if (res.changes === 0) return 0
+    get().pushHistory()
+    const h = nowHlc()
+    set({ pages: res.pages, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(res.pages, h), width: get().width, height: get().height })
+    return res.changes
+  },
+
+  batchStyleSelection: (patch, live = false) => {
+    const { selectedIds, pages, currentPage, version } = get()
+    if (!selectedIds.length) return
+    if (!live) get().pushHistory()
+    const idSet = new Set(selectedIds)
+    const h = nowHlc()
+    const next = pages.map((p, i) => {
+      if (i !== currentPage) return p
+      return {
+        ...p,
+        elements: p.elements.map((el) =>
+          idSet.has(el.id) ? ({ ...applyBatchStyleToElement(el, patch), _m: h } as AnyElement) : el
+        ),
+      }
+    })
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
+  tidyUpSelection: (mode = 'auto') => {
+    const { selectedIds, pages, currentPage, version } = get()
+    const page = pages[currentPage]
+    if (!page) return
+    const targets = selectedIds.length >= 2 ? page.elements.filter((e) => selectedIds.includes(e.id)) : []
+    if (targets.length < 2) return
+    const patches = computeTidyUpPatches(targets, { mode })
+    if (!patches.length) return
+    get().pushHistory()
+    const patchMap = new Map(patches.map((p) => [p.id, p]))
+    const h = nowHlc()
+    const idSet = new Set(patches.map((p) => p.id))
+    const next = pages.map((p, i) => {
+      if (i !== currentPage) return p
+      const moved = p.elements.map((el) => {
+        const pt = patchMap.get(el.id)
+        return pt ? ({ ...el, x: pt.x, y: pt.y, _m: h } as AnyElement) : el
+      })
+      return { ...p, elements: syncBoundConnectors(moved, idSet) }
+    })
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
+  duplicateElementsForAltDrag: (ids) => {
+    const { pages, currentPage, version } = get()
+    const page = pages[currentPage]
+    if (!page || !ids.length) return []
+    const originals = page.elements.filter((e) => ids.includes(e.id) && !e.locked)
+    if (!originals.length) return []
+    get().pushHistory()
+    const h = nowHlc()
+    const copies = originals.map((el) => ({ ...cloneElementFresh(el, 0, 0), _m: h } as AnyElement))
+    const next = editPage(pages, currentPage)
+    // Insert copies directly BEFORE originals (so user drags the original cleanly while clone stays behind!)
+    next[currentPage].elements = [...copies, ...next[currentPage].elements]
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+    return copies.map((c) => c.id)
+  },
+
+  updateGroupChild: (groupId, childId, patch, live = false) => {
+    const { pages, currentPage, version } = get()
+    const page = pages[currentPage]
+    if (!page) return
+    const res = updateGroupChildInElements(page.elements, groupId, { childId }, patch)
+    if (!res.updated) return
+    if (!live) get().pushHistory()
+    const h = nowHlc()
+    const next = pages.map((p, i) => (i !== currentPage ? p : { ...p, elements: res.elements }))
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
+  replaceElementInPlace: (targetId, replacement) => {
+    const { pages, currentPage } = get()
+    const cur = pages[currentPage]
+    const idx = cur ? cur.elements.findIndex((e) => e.id === targetId) : -1
+    if (idx === -1) {
+      set({ replacingElementId: null })
+      get().addElement(replacement)
+      return
+    }
+    const target = cur.elements[idx]
+    get().pushHistory()
+    const next = editPage(pages, currentPage)
+    const h = nowHlc()
+    const basePreserved = {
+      id: target.id,
+      x: target.x,
+      y: target.y,
+      width: target.width,
+      height: target.height,
+      rotation: target.rotation,
+      opacity: target.opacity,
+      locked: target.locked,
+      visible: target.visible,
+      ...(target.animation ? { animation: target.animation } : {}),
+      ...(target.beatPulse !== undefined ? { beatPulse: target.beatPulse } : {}),
+      _m: h,
+    }
+    let replaced: AnyElement = { ...replacement, ...basePreserved } as AnyElement
+    if (target.type === 'image' && replacement.type === 'image') {
+      replaced = {
+        ...replacement,
+        ...basePreserved,
+        radius: target.radius,
+        shadow: target.shadow,
+        ...(target.maskShape ? { maskShape: target.maskShape } : {}),
+        ...(target.maskSides !== undefined ? { maskSides: target.maskSides } : {}),
+        ...(target.maskInnerRatio !== undefined ? { maskInnerRatio: target.maskInnerRatio } : {}),
+        ...(target.flipH !== undefined ? { flipH: target.flipH } : {}),
+        ...(target.flipV !== undefined ? { flipV: target.flipV } : {}),
+      }
+    } else if (replacement.type === 'sticker') {
+      replaced = {
+        ...replacement,
+        ...basePreserved,
+        fontSize: Math.max(12, Math.round(Math.min(target.width, target.height) * 0.77)),
+      }
+    } else if (target.type === 'line' && replacement.type === 'line') {
+      replaced = {
+        ...replacement,
+        ...basePreserved,
+        ...(target.dx !== undefined ? { dx: target.dx } : {}),
+        ...(target.dy !== undefined ? { dy: target.dy } : {}),
+        ...(target.startBinding !== undefined ? { startBinding: target.startBinding } : {}),
+        ...(target.endBinding !== undefined ? { endBinding: target.endBinding } : {}),
+      }
+    }
+    next[currentPage].elements[idx] = replaced
+    set({
+      pages: next,
+      selectedIds: [replaced.id],
+      pageSelected: false,
+      replacingElementId: null,
+      dirty: true,
+      version: get().version + 1,
+    })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
 
   addElement: (el) => {
+    const { replacingElementId, pages, currentPage } = get()
+    if (replacingElementId && pages[currentPage]?.elements.some((e) => e.id === replacingElementId)) {
+      get().replaceElementInPlace(replacingElementId, el)
+      return
+    }
     get().pushHistory()
-    const { pages, currentPage } = get()
     const next = editPage(pages, currentPage)
     const stamped = { ...el, _m: nowHlc() } as AnyElement
     next[currentPage].elements.push(stamped)
-    set({ pages: next, selectedIds: [stamped.id], dirty: true, version: get().version + 1 })
+    set({ pages: next, selectedIds: [stamped.id], pageSelected: false, replacingElementId: null, dirty: true, version: get().version + 1 })
     emit({ kind: 'element:add', pageId: next[currentPage].id, element: stamped })
   },
 
@@ -904,7 +1179,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'page:add', page: copy, afterId: next[index].id })
   },
 
-  setCurrentPage: (index) => set({ currentPage: index, selectedIds: [] }),
+  setCurrentPage: (index) => set({ currentPage: index, selectedIds: [], pageSelected: false, replacingElementId: null }),
 
   setPageBackground: (bg) => {
     get().pushHistory()
@@ -925,6 +1200,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       height: t.height,
       currentPage: 0,
       selectedIds: [],
+  pageSelected: false,
       dirty: true,
       version: get().version + 1,
     })
@@ -1169,6 +1445,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       designName: v.name,
       currentPage: 0,
       selectedIds: [],
+  pageSelected: false,
       dirty: true,
     })
     emit({ kind: 'pages:replace', pages: stampPages(v.pages, nowHlc()), width: v.width, height: v.height })
@@ -1316,13 +1593,60 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ pages: next, dirty: true, version: version + 1 })
     emit({ kind: 'page:replace', pageId: animated.id, page: stampPage(animated, nowHlc()) })
   },
-  clearPageAnimations: () => {
+  applyMotionPreset: (preset, { speed = 'medium', allPages = false, withLoops = true } = {}) => {
+    get().pushHistory()
+    const { pages, currentPage, width, height, version } = get()
+    const h = nowHlc()
+    const next = pages.map((p, i) =>
+      !allPages && i !== currentPage
+        ? p
+        : applyMotionPreset(p, preset, p.width ?? width, p.height ?? height, { speed, withLoops })
+    )
+    set({ pages: next, dirty: true, version: version + 1 })
+    next.forEach((page, i) => {
+      if (page !== pages[i]) emit({ kind: 'page:replace', pageId: page.id, page: stampPage(page, h) })
+    })
+  },
+  autoStaggerCurrentPage: (stepSec, trigger) => {
     get().pushHistory()
     const { pages, currentPage, version } = get()
-    const next = pages.map((p, i) => (i !== currentPage ? p : clearPageAnimations(p)))
-    const cleared = next[currentPage]
+    const page = pages[currentPage]
+    if (!page) return
+    const { items } = animationSchedule(page)
+    if (!items.length) return
+    const h = nowHlc()
+    const patchMap = new Map<string, ElementAnimation>()
+    items.forEach(({ el }, idx) => {
+      const a = el.animation as ElementAnimation
+      patchMap.set(el.id, {
+        ...a,
+        order: idx,
+        trigger: trigger && idx > 0 ? trigger : undefined,
+        delay: trigger === 'click' ? 0 : Number((idx * Math.max(0, stepSec)).toFixed(2)),
+      })
+    })
+    const next = pages.map((p, i) =>
+      i !== currentPage
+        ? p
+        : {
+            ...p,
+            elements: p.elements.map((e) =>
+              patchMap.has(e.id) ? ({ ...e, animation: patchMap.get(e.id), _m: h } as AnyElement) : e
+            ),
+          }
+    )
     set({ pages: next, dirty: true, version: version + 1 })
-    emit({ kind: 'page:replace', pageId: cleared.id, page: stampPage(cleared, nowHlc()) })
+    emit({ kind: 'page:replace', pageId: next[currentPage].id, page: next[currentPage] })
+  },
+  clearPageAnimations: (allPages = false) => {
+    get().pushHistory()
+    const { pages, currentPage, version } = get()
+    const h = nowHlc()
+    const next = pages.map((p, i) => (!allPages && i !== currentPage ? p : clearPageAnimations(p)))
+    set({ pages: next, dirty: true, version: version + 1 })
+    next.forEach((page, i) => {
+      if (page !== pages[i]) emit({ kind: 'page:replace', pageId: page.id, page: stampPage(page, h) })
+    })
   },
 
   // ── v0.5: collaboration runtime state ─────────

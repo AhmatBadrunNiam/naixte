@@ -76,13 +76,15 @@ Keys present in `.env`:
 | `src/naixte/brand-guard.ts` | Brand Kit compliance audit (0–100%), Brand Lock enforcement, & 1-click auto-fix |
 | `src/naixte/pptx-importer.ts` | Upload `.pptx` → extract slides into editable NAIXTE templates |
 | `src/naixte/doc-outline.ts` | Compact slide-by-slide outline & element ID extractor |
-| `src/naixte/components/*` | `NaixteAuthGate.tsx`, `NaixteDbTemplatesSection.tsx`, `NaixteMcpRailItem.tsx`, `NaixteTemplateDetail.tsx` |
+| `src/naixte/components/*` | `NaixteAuthGate.tsx`, `NaixteDbTemplatesSection.tsx`, `NaixteMcpRailItem.tsx`, `NaixteProStudioRailItem.tsx` (Human Web App Pro Studio: 3D Mockups, Photo FX, Stamp 360°, Widgets), `NaixteLayoutQaButton.tsx` (TopBar QA score & 1-click Auto-Fix), `NaixteTemplateDetail.tsx` |
+| `src/naixte/client-pro-builders.ts` | Browser-safe zero-Node SVG & element builders for Pro Studio UI |
 
 ### API Routes (`src/app/api/naixte/`) & Pages (`src/app/naixte/`)
 - `/api/naixte/mcp` — Streamable HTTP MCP v2 endpoint
 - `/api/naixte/export` — Signed headless `.pptx` / `.svg` / `.png` download
 - `/api/naixte/templates` — DB template feed for human Templates panel
 - `/api/naixte/import-pptx` — PPTX importer API
+- `/api/naixte/pro-tools` — Session-authenticated Human Editor API (`device_mockup`, `photo_fx`, `frame_crop`, `film_grain`, `inspect_layout`, `auto_fix_layout`, `golden_circle`)
 - `/api/naixte/connector` — MCP Connector UI backend
 - `/api/naixte/studio` & `/api/naixte/v1/generate` — Studio & programmatic generation API
 - `/naixte/studio` & `/naixte/import` — Dedicated NAIXTE Studio & PPTX Import pages
@@ -431,6 +433,24 @@ Desain uji: "UJI CLAUDE 15" (di Trash) dan "UJI ANIMASI 16" (`/design/cmx75ocua0
 
 **Belum (opsional Tahap 3):** inline word-level text highlight (`TextSpan.highlight`), gaya hand-drawn/sketch (RoughJS), dan `git commit`.
 
+## 17. Right-Drag Grab, Live Text Resize & Page Edit/Replace (2026-12-03, belum di-commit)
+
+**Fitur baru:**
+1. **Klik Kanan Tahan + Drag = Marquee Grab Objek (`CanvasStage.tsx`):**
+   - Menahan klik kanan dan menggeser >= 5px di mana saja—termasuk tepat di atas objek padat/background card—langsung menarik kotak seleksi AutoCAD (kiri→kanan penuh, kanan→kiri sentuh sebagian) tanpa menggeser objek di bawahnya dan tanpa memunculkan menu konteks saat dilepas.
+   - Klik kanan cepat (< 5px geser) tetap membuka menu konteks biasa.
+2. **Resize Teks & Shape-Text Interaktif Live (`element-node.tsx`, `CanvasStage.tsx`):**
+   - Menambahkan `onTransform` live 60fps: menarik handle samping (`middle-left` / `middle-right`, bentuk pil vertikal ala Canva) langsung me-reflow/membungkus ulang kata tanpa menggepengkan huruf; menarik handle sudut langsung menskalakan `fontSize` dan lebar secara proporsional & tajam.
+   - Teks tunggal memakai 6 handle ala Canva (4 sudut + 2 pil samping); `refreshTransformer` ditahan selama `tr.isTransforming()` agar tidak memutus gestur.
+   - Shape dengan label (`rect`/`ellipse` + `s.text`) juga me-reflow teks di dalamnya secara live tanpa terdistorsi.
+3. **Seleksi Paper/Page + Toolbar Floating `Edit` & `Replace` (`types.ts`, `editor-store.ts`, `PropertiesBar.tsx`, `EditPagePanel.tsx`, `BackgroundPanel.tsx`, `Editor.tsx`, `TopBar.tsx`):**
+   - Klik area kosong kertas slide (`page-bg`) memilih halaman (bingkai ungu di tepi kertas) dan memunculkan `PageContextToolbar` melayang di tengah atas kanvas: **Edit**, **Replace**, durasi halaman, pemilih warna/gradien, **Animate**, **Position**, dan **Reset**.
+   - Panel **Edit Page**: Tools cepat (**Resize**, **Magic Layers**, **Translate**, **Magic Animate**), Page helpers (**Grid**, **Rulers**, **Duplicate**), dan 8 preset **Styles** 1-klik (ubah warna, tipografi, & tema halaman).
+   - Panel **Replace**: pencarian background, lingkaran warna cepat + custom picker, **Upload image** background custom, 12 preset **Textures & Backdrops** SVG offline, gradien, dan solid palette.
+   - Tipe `Background` mendukung `{ type: 'image'; src; fallbackColor? }` dan sudah disinkronkan ke `CanvasStage`, `preview-stage`, `svg-export`, `pdf/vector-page`, `pptx/slide-mapper`, dan `video-export`.
+
+**Gates:** `npm run typecheck`, `npm run lint`, dan unit test (`connectors`, `marquee`, `diagrams`, `editor-store` 24/24) lolos bersih.
+
 ## 17. Identitas Repo Diganti Menjadi NAIXTE (2026-12-03)
 
 Permintaan pemilik: hilangkan identitas repo asal karena kode akan diubah total.
@@ -446,3 +466,103 @@ Permintaan pemilik: hilangkan identitas repo asal karena kode akan diubah total.
 - `prisma/migrations/` dan `naixte/migrations/`: riwayat migrasi yang sudah diterapkan tidak boleh diubah.
 - Skrip pendek di `src/app/layout.tsx` yang memindahkan data localStorage dari kunci lama. Hapus setelah semua browser pernah membuka aplikasi.
 - Prefix kunci API `cvx_`: kunci yang sudah dibuat user memakai prefix ini.
+
+---
+
+## 18. Paket M & N — Dual-Track Fishbone 5M, 15 Diagrams MCP, Certificate & Bulk CSV Studio (2026-12-03, belum di-commit)
+
+Dibangun dengan pemisahan eksplisit dua jalur pengguna (Track 1: AI Agent MCP untuk kecepatan & presisi; Track 2: Human Web App UI untuk produktivitas browser):
+
+### Track 1 — Paket M (AI Precision & Diagram/Certificate Engine)
+- **Inline Rich-Text SVG Export Fix (`src/lib/svg-export.ts`):** `richTextSvg` kini hanya menyematkan atribut `x`/`y` pada `<tspan>` awal baris sehingga span inline bold/warna (seperti `IDR Rp2.542.129.452`) mengalir mulus mengikuti metrik font TTF asli tanpa celah kosong. Metrik lebar font serif klasik (`EB Garamond`/`Times`) dikalibrasi (`0.425`/`0.455`) di `svg-export.ts` & `slide-inspector.ts`.
+- **Mode `diagram` di Inspector (`src/naixte/slide-inspector.ts`):** Deteksi otomatis slide bagan padat (`maxTextBlocks: 90`, `minFontThreshold: 8`) agar diagram 5M tidak mendapat false-positive `crowded` atau `tiny_font`.
+- **Modul `src/naixte/diagram-cert-widgets.ts`:**
+  - `buildFishboneDiagramElements`: generator 1-shot Ishikawa 5M/6M + rantai 5-Why anti-tabrak dengan panah konektor presisi dan lingkaran anotasi merah (`sketch_circle`) terpusat.
+  - `buildSketchCircleSvgDataUrl`: oval spidol 2-lapis bergaya coretan konsultan.
+  - `buildCertificateFrameElements`: bingkai sertifikat A4 Landscape (`corporate-wave`, `executive-gold`, `minimal-modern`) + watermark tipografi opsional.
+  - `buildSignatureBlockElements`: blok tanggal, tanda tangan (PNG/SVG atau garis), nama, dan jabatan rata-tengah otomatis.
+- **MCP Freeform Primitives Baru (`src/naixte/mcp/tools.ts`, `src/naixte/mcp/skill-doc.ts`):** `type: "fishbone"`, `type: "diagram"` (menghubungkan seluruh 15 blueprint `src/lib/diagrams.ts` ke MCP), `type: "sketch_circle"`, `type: "certificate_frame"`, dan `type: "signature_block"`.
+
+### Track 2 — Paket N (Human Web App UI di Pro Studio)
+- **Endpoint `/api/naixte/pro-tools` (`src/app/api/naixte/pro-tools/route.ts`):** Ditambah aksi terautentikasi `fishbone`, `certificate`, dan `bulk_csv` (CSV mail-merge → otomatis membuat 1 halaman sertifikat per baris peserta dengan `{{placeholder}}` + parsing RFC-4180 mendukung koma dalam tanda kutip).
+- **Komponen UI `src/naixte/components/NaixteFishboneCertTabs.tsx` & `NaixteProStudioRailItem.tsx` (6 tab):**
+  - Tab **Fishbone 5M**: form terstruktur 5M (Man, Material, Machine, Method, Environment) + toggle Lingkaran Merah per akar masalah + tombol cepat `+ Lingkaran Merah`.
+  - Tab **Sertifikat**: builder A4 Landscape 3 tema, upload gambar tanda tangan (PNG/SVG), dan **Bulk CSV Mail-Merge** (paste CSV atau unggah file `.csv`) untuk generate puluhan sertifikat sekaligus.
+
+### Verifikasi & Live Designs
+- **Gates:** `tsc --noEmit` (0 error), `eslint` (0 error, 0 warning), `vitest run src/naixte/` (**15 test files / 39 tests passed**, termasuk `src/naixte/paket-mn.test.ts`).
+- **Live Designs (Score 100/100, 0 issues):**
+  - Fishbone 5M PPT (`Penurunan HPP`, 108 elemen dari 1-shot `type: "fishbone"`): `http://localhost:3000/design/cmx7d5l3i0002yk3m43784f09`
+  - Appreciate Letter Certificate (`PT Harapan Jaya Multi Bisnis` — `Ahmat Badrun Ni'am`, 16 elemen): `http://localhost:3000/design/cmx7d5wj60004yk3mnip1c08o`
+
+---
+
+## 19. Paket P — Dual-Track Pro Motion Engine, MCP Choreography & Human Motion Studio (2026-12-03, belum di-commit)
+
+Dibangun mengikuti prinsip `animate`, `apple-design`, `emil-design-eng`, `animation-performance`, dan `ui-ux-pro-max` dengan pemisahan dua jalur (Prioritas #1 MCP AI, #2 Human Web App UI) di atas satu pure-math engine yang sinkron antara Preview, Present, Video Export, dan PPTX Export:
+
+### Core Physics Engine Bersama
+- **11 Kurva Fisika Pro (`src/lib/animations.ts`, `src/lib/types.ts`):** tambah `appleSmooth` (critically damped), `appleBouncy`, `expoOut`, `quintOut`, `backOut`, `elasticOut`.
+- **32 Efek Elemen + Multi-Phase (`entrance` + `loop` berkelanjutan setelah masuk):**
+  - *Entrance baru:* `blur_in`, `scale_down` (Keynote 114%→100%), `skew_slide`, `elastic_pop`, `swing_drop`, `curtain`, `diagonal_wipe`, `flip_x`.
+  - *Kinetic Text & KPI Data (`formatKineticText` + `src/lib/animation-node.ts`):* `count_up` (menghitung naik angka bisnis `IDR Rp2.542.129.452`, `Rp2,54 M`, `94,5%` dengan format pemisah ribuan utuh), `word_reveal`, `typewriter`.
+  - *Emphasis Loop baru (`src/components/editor/canvas/preview-stage.tsx`):* `float`, `pulse_glow`, `heartbeat`, `wiggle`, `ken_burns`.
+- **17 Transisi Halaman (`src/components/editor/canvas/transition-stage.tsx`, `src/lib/pptx/transitions.ts`):** tambah `blur_dissolve`, `dolly_zoom`, `parallax_push`, `curtain`, `iris_diamond`, `cube_3d` (termasuk pemetaan OOXML PPTX).
+- **6 Motion Choreography Presets (`applyMotionPreset`):** `keynote-minimal`, `executive-crisp`, `kinetic-launch`, `editorial-glide`, `data-story`, `playful-spring` dengan analisis peran elemen (judul, angka KPI, foto, bagan/Fishbone, lingkaran anotasi) & stagger adaptif.
+
+### Track 1 (Prioritas #1) — MCP AI Motion (`src/naixte/mcp/tools.ts`, `skill-doc.ts`)
+- **Tool #29 `naixte_animate_deck`:** 1-shot preset koreografi untuk seluruh deck / slide tertentu, override transisi halaman, granular `rules[]` (by `element_id` / `element_name` / `element_type` / `match_all` + `stagger_sec` + multi-phase `loop`), rollback snapshot otomatis, & live SSE sync.
+- **Integrasi Langsung:** `naixte_build_deck_batch`, `naixte_compose_freeform`, dan `naixte_patch_slides` kini menerima `motion_preset`, `motion_speed`, `transition`, dan per-element `animation`.
+
+### Track 2 (User #2) — Human Motion Studio UI (`src/components/editor/AnimatePanel.tsx`, `src/store/editor-store.ts`, `src/app/globals.css`)
+- **Library `motion` (MIT)** + CSS tokens Apple/Emil (`--nx-ease-out`, `--nx-ease-drawer`, `.nx-tactile`, `prefers-reduced-motion`).
+- **3 Tab Spring-Animated (`Choreography` / `Element` / `Timeline`):** galeri 6 gaya koreografi 1-klik + apply all slides, 17 transisi halaman, kartu efek berkategori (`Entrance`, `Text & KPI`, `Loop / FX`) dengan **live CSS hover micro-preview**, pemilih **Multi-Phase Loop**, dan **Visual Mini-Timeline (Gantt Bar)** + 1-klik **Auto-Stagger** (`0.06s`, `0.12s`, `0.22s`, `Per Klik`).
+
+---
+
+## 19. Perbaikan Zoom Clipping, Hover/Click Box Parity, Edit Warna Gambar & Replace In-Place (2026-12-03, belum di-commit)
+
+1. **Perbaikan Zoom Terpotong ("kotak terpotong" saat zoom-in) (`src/components/editor/canvas/canvas-bridge.ts`, `src/components/editor/canvas/CanvasStage.tsx`):**
+   - Root cause: `captureStage()` (dipanggil tiap autosave thumbnail) sebelumnya memutasi `layer.clip(rect)` pada live content `<Layer>` dan merestore `prevClip` tanpa `try/finally` (serta `layer.clip()` di Konva selalu mengembalikan objek truthy). Jika `toDataURL` error atau capture bertumpuk, `layer.clip` terkunci permanen ke kotak rect sebelum zoom sehingga zoom-in terpotong.
+   - Fix: `captureStage()` kini mengekspor langsung via `layer.toDataURL({ x, y, width, height, ... })` tanpa memutasi `layer.clip(...)` (Konva offscreen `SceneCanvas` sudah crop ke `rect`), dan menyembunyikan `.editor-grid` dalam blok `try/finally`.
+   - Di `CanvasStage.tsx`: memperbaiki stale `prevPanRef.current` saat zoom tombol/keyboard, menjaga posisi tetap terpusat saat panel kiri/kanan dibuka-tutup (`prevContainerRef`), dan menyinkronkan `window.devicePixelRatio` + `l.clip(null)` pada resize/browser zoom.
+2. **Kesamaan Ukuran Hover vs Klik pada Teks (`src/components/editor/canvas/CanvasStage.tsx`):**
+   - Sebelumnya hover outline memakai `hoveredEl.height` dari JSON (sering lebih tinggi dari teks ter-render), sedangkan Konva `<Transformer>` saat diklik mengikuti tinggi aktual node `Konva.Text`.
+   - Fix: `handleStageMouseMove` membaca dimensi live node (`target.width()`, `target.height()`) + menyamakan `padding = 2 / zoom` dengan `<Transformer>`, dan `measuredSizes` (di-sync lewat `rAF`) menyamakan kotak multi-select dan posisi floating quick-bar.
+3. **Edit Warna/Tint pada Gambar & Universal Replace In-Place (`src/lib/types.ts`, `src/lib/image-filters.ts`, `src/components/editor/canvas/element-node.tsx`, `src/store/editor-store.ts`, `src/components/editor/PropertiesBar.tsx`, `src/components/editor/Editor.tsx`, `src/components/editor/toolbar/popover-kit.tsx`, `src/lib/pdf/vector-page.ts`, `src/lib/pptx/slide-mapper.ts`):**
+   - **Image Color / Tint:** `ImageElement` mendukung `tintColor` + `tintOpacity` (`0..1`, default `1`). `applyTintToImageData` di `image-filters.ts` mewarnai ulang piksel non-transparan dengan tetap menjaga channel alpha (siluet PNG/SVG seperti tulang fishbone langsung berubah warna bersih; opacity < 100% memberi efek tint pada foto). Tersinkron ke Canvas, Preview, Video, SVG (`feColorMatrix`), PDF, dan PPTX.
+   - **Universal Replace In-Place:** `replacingElementId`, `setReplacingElementId`, dan `replaceElementInPlace` di `editor-store.ts` (otomatis terhubung ke `addElement`). Mengganti objek (upload file langsung atau pilih dari Uploads/Photos/Elements) mempertahankan `id`, `x`, `y`, `width`, `height`, `rotation`, `opacity`, `animation`, `z-index` (serta `radius`, `maskShape`, `flipH/V` untuk image→image) dan mendukung Undo penuh. Tombol **Color** & **Replace** tampil di toolbar floating `Image` (serta **Replace** di `Shape`, `Sticker`, `Frame`) + banner mode Replace di atas canvas (`Escape` untuk batal).
+
+**Gates:** `npm run typecheck`, `npm run lint`, `vitest run` (59/59 test di `image-filters`, `editor-store`, `marquee`, `connectors`, `diagrams`), dan `npm run build` lolos bersih.
+
+---
+
+## 20. Paket Dual-Track 10 Fitur Canva-Parity — MCP AI Priority + Human UI/Tools (2026-12-03, belum di-commit)
+
+Dibangun di atas satu shared pure engine (`src/lib/canva-power-ops.ts`) agar **Track 1 (MCP AI — prioritas utama)** dan **Track 2 (Human Web App UI)** selalu menghasilkan output yang identik dan teruji:
+
+### Track 1 — MCP AI (Prioritas, total 32 MCP tools di `src/naixte/mcp/tools.ts` & `src/naixte/mcp/skill-doc.ts`)
+- **`naixte_find_replace_text`** *(Fitur 2)*: cari & ganti teks lintas seluruh slide (kotak teks, label shape, label konektor, sel tabel, dan anak di dalam Group) dengan `case_sensitive`, `whole_word`, `slide_numbers`, rollback snapshot & live SSE sync.
+- **`naixte_color_ops`** *(Fitur 3)*: `list_colors` (ekstrak Document Colors terurut berdasarkan frekuensi) dan `change_all` (tukar 1 warna hex ke warna baru di seluruh deck atau slide tertentu, mencakup background, stroke, dan tint gambar).
+- **`naixte_power_edit`** *(Fitur 4, 5, 6, 7, 8, 9)*:
+  - `batch_style`: ubah warna, font, ukuran font, bold/italic, transparansi, corner radius, border, dan shadow serentak ke banyak elemen/tipe.
+  - `quick_insert`: sisip 1-shot 18 preset (`heading`, `subheading`, `body`, `rect`, `rounded-card`, `circle`, `pill-badge`, `arrow`, `elbow-arrow`, `curved-arrow`, `table`, `bar-chart`, `donut-chart`, `frame`, `diagram-fishbone`, `diagram-timeline`, `diagram-hierarchy`, `diagram-decision-tree`).
+  - `layers_inspect` & `reorder_layer`: pencarian layer, filter `overlapping_element_id`, dan pindah z-index presisi.
+  - `tidy_up`: 1-click Canva Tidy Up otomatis (auto deteksi row / column / 2D grid, ratakan sumbu & seragamkan jarak piksel).
+  - `edit_group_child`: ubah teks/warna/properti atau hapus 1 anak langsung di dalam `GroupElement` tanpa perlu ungroup.
+  - `style_image`: atur `flipH`/`flipV`, `radius`, `borderColor`/`borderWidth`, `tintColor`/`tintOpacity`, dan `shadow` pada `ImageElement`.
+- **Ekstensi `naixte_deck_manage`** *(Fitur 1 & 10)*: tambah `list_slides_grid` dan `set_page_meta` (`title` & `locked` per slide atau batch) melengkapi `reorder_slides`.
+
+### Track 2 — Human Web App UI & Tools
+1. **Grid View & Drag-Reorder Halaman:** `src/components/editor/GridViewOverlay.tsx` + drag-and-drop thumbnail & tombol Grid View di `PageBar.tsx` + menu File di `TopBar.tsx`.
+2. **Find & Replace Text (`Ctrl+F`):** `src/components/editor/FindReplaceDialog.tsx` — pencarian real-time, loncat antar-slide & auto-pilih elemen, toggle `Aa` / Whole Word, Replace 1 atau Replace All.
+3. **Document Colors + "Change All":** `src/components/editor/toolbar/ColorMenu.tsx` kini menampilkan palet Document Colors aktif + bar footer **Change all (Semua slide / Slide ini)**.
+4. **Batch Edit Multi-Select:** `PropertiesBar.tsx` saat `sel.length > 1` kini menyediakan Batch Color, Batch Font & Size, Batch Bold, Batch Transparency, dan tombol **Tidy up**.
+5. **Magic Quick-Insert (`/`):** `src/components/editor/QuickInsertPalette.tsx` — tekan `/` di kanvas untuk command palette 18 preset dengan navigasi keyboard `↑↓`/`Enter`.
+6. **Layers Panel Drag-Drop + Search + Tab Overlapping:** `src/components/editor/panels/LayersPanel.tsx` kini mendukung drag-and-drop `reorderLayer`, kolom pencarian, serta tab **All / Overlapping**.
+7. **`Alt + Drag` Duplicate, Smart Spacing `px` Badges & Tidy Up:** `Alt + drag` di `element-node.tsx` menduplikat objek in-place, `CanvasStage.tsx` menampilkan badge jarak piksel (`24px`) saat geser dekat tetangga, dan tombol **Tidy up** hadir di Multi-Select bar serta `PositionPopover`.
+8. **Edit Anak di Dalam Group:** Double-click `GroupElement` di `CanvasStage.tsx` membuka floating **Group Child Editor** untuk ubah teks, label shape, warna, atau hapus anak tanpa ungroup.
+9. **Image Flip, Border, Corner Radius & Drop Shadow:** `ImageFlipPopover`, `ImageBorderRadiusPopover`, `ImageShadowPopover` di `PropertiesBar.tsx` + render `borderColor`/`borderWidth` tersinkron penuh di `element-node.tsx`, `video-export.ts`, `svg-export.ts`, `pdf/vector-page.ts`, dan `pptx/slide-mapper.ts`.
+10. **Judul Halaman & Lock Page:** Field `PageData.title` & `PageData.locked` di `types.ts`, inline rename & toggle Lock di `PageBar.tsx`, `GridViewOverlay.tsx`, `PageContextToolbar`, plus guard lock + pill "Buka kunci" di `CanvasStage.tsx`.
+
+**Gates:** `npm run typecheck`, `npm run lint`, `vitest run` (`canva-power-ops.test.ts` + seluruh suite terkait), dan `npm run build` lolos bersih.

@@ -1,7 +1,7 @@
 'use client'
 
-import { useState } from 'react'
-import { Home, MessageCircle, Play, Presentation, Share2, ChevronDown, Undo2, Redo2, Download, Cloud, Check, Loader2, Ruler, History, Languages, Wand2, Zap, MousePointer2, Brush, Eye, BookMarked } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Home, MessageCircle, Play, Presentation, Share2, ChevronDown, Undo2, Redo2, Download, Cloud, Check, Loader2, Ruler, History, Languages, Wand2, Zap, MousePointer2, Brush, Eye, BookMarked, Search, LayoutGrid } from 'lucide-react'
 import { Github } from '@/components/icons/BrandIcons'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore } from '@/store/editor-store'
@@ -19,6 +19,7 @@ import { MagicLayersDialog } from './MagicLayersDialog'
 import { PresenceAvatars } from './PresenceAvatars'
 import { useCommentsStore } from '@/lib/comments-store'
 import { markAllCommentsRead } from '@/hooks/use-comments'
+import { NaixteLayoutQaButton } from '@/naixte/components/NaixteLayoutQaButton'
 
 /** Canva-2026 editor topbar: 56px cyan→purple gradient, white text, File/Resize/Editing left, Preview/Share right. */
 export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; onShortcuts: () => void }) {
@@ -58,6 +59,18 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
   const [saveTplOpen, setSaveTplOpen] = useState(false)
   const [magicLayersOpen, setMagicLayersOpen] = useState(false)
 
+  // Allow EditPagePanel tools to open the same TopBar dialogs cleanly
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const kind = (e as CustomEvent<string>).detail
+      if (kind === 'resize') setResizeOpen(true)
+      else if (kind === 'magic-layers') setMagicLayersOpen(true)
+      else if (kind === 'translate') setTranslateOpen(true)
+    }
+    window.addEventListener('canvix:open-dialog', onOpen)
+    return () => window.removeEventListener('canvix:open-dialog', onOpen)
+  }, [])
+
   const item = 'h-10 px-3 rounded-xl text-white/95 hover:bg-white/15 transition-colors text-sm font-semibold flex items-center gap-1.5 select-none'
 
   // v0.11.6 (F3): one derivation drives the label — the top bar and the
@@ -92,6 +105,13 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
           </DropdownMenuItem>
           <DropdownMenuItem className="gap-2" onClick={() => setTranslateOpen(true)}>
             <Languages size={15} /> Translate design…
+          </DropdownMenuItem>
+          <DropdownMenuItem className="gap-2" onClick={() => useEditorStore.getState().setFindReplaceOpen(true)}>
+            <Search size={15} /> Find &amp; replace text…
+            <span className="ml-auto text-[10px] text-white/40 font-semibold">Ctrl+F</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem className="gap-2" onClick={() => useEditorStore.getState().setGridViewOpen(true)}>
+            <LayoutGrid size={15} /> Grid view (all slides)
           </DropdownMenuItem>
           <DropdownMenuItem className="gap-2" onClick={toggleRulers}>
             <Ruler size={15} /> {showRulers ? 'Hide rulers' : 'Show rulers'}
@@ -199,6 +219,7 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
             </span>
           )}
         </Button>
+        <NaixteLayoutQaButton />
         <button className={cn(item, 'hidden sm:flex')} onClick={toggleAnimate} aria-label="Animate" title="Animate">
           <Zap size={13} className={cn(animateOpen && 'text-[#02C0CC]')} /> Animate
         </button>

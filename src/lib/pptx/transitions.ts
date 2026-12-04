@@ -51,13 +51,15 @@ export function transitionXml(t: PageTransition | undefined, sndRid?: string): s
   const spd = speedOf(t.duration)
   const dir = PUSH_DIR[t.direction ?? 'left']
   const effect =
-    t.kind === 'slide' ? `<p:push dir="${dir}"/>`
+    t.kind === 'slide' || t.kind === 'parallax_push' || t.kind === 'cube_3d' ? `<p:push dir="${dir}"/>`
     : t.kind === 'cover' ? `<p:cover dir="${dir}"/>`
     : t.kind === 'uncover' ? `<p:pull dir="${dir}"/>`
     : t.kind === 'wipe' ? `<p:wipe dir="${dir}"/>`
     : t.kind === 'split' ? `<p:split orient="vert" dir="out"/>`
+    : t.kind === 'curtain' ? `<p:split orient="horz" dir="out"/>`
     : t.kind === 'circle' ? `<p:circle/>`
-    : t.kind === 'zoom' ? `<p:zoom dir="in"/>`
+    : t.kind === 'iris_diamond' ? `<p:diamond/>`
+    : t.kind === 'zoom' || t.kind === 'dolly_zoom' ? `<p:zoom dir="in"/>`
     : `<p:fade/>`
   const sound = sndRid
     ? `<p:sndAc><p:stSnd><p:snd r:embed="${sndRid}"/></p:stSnd></p:sndAc>`
@@ -105,28 +107,40 @@ function effectOf(a: ElementAnimation): Effect | null {
   const num = (attr: string, away: string) => (exit ? animNumber(attr, `#${attr}`, away) : animNumber(attr, away, `#${attr}`))
   const all = (...parts: Effect['body'][]): Effect['body'] => (nid, tgt, dur) => parts.map((p) => p(nid, tgt, dur)).join('')
   switch (a.kind) {
-    case 'wipe': {
+    case 'wipe':
+    case 'diagonal_wipe':
+    case 'typewriter': {
       const edge = FROM_EDGE[a.direction ?? 'left']
       return { presetId: 22, subtype: edge.subtype, presetClass, body: animEffect(`wipe(${edge.wipe})`, exit) }
     }
     case 'split':
       return { presetId: 16, subtype: 37, presetClass, body: animEffect('barn(outVertical)', exit) }
+    case 'curtain':
+      return { presetId: 16, subtype: 26, presetClass, body: animEffect('barn(outHorizontal)', exit) }
     case 'pan':
-    case 'fly': {
+    case 'fly':
+    case 'skew_slide': {
       const edge = FROM_EDGE[a.direction ?? (a.kind === 'fly' ? 'up' : 'left')]
       return { presetId: 2, subtype: edge.subtype, presetClass, body: all(num('ppt_x', edge.x), num('ppt_y', edge.y)) }
     }
-    case 'rise': {
-      const down = a.direction === 'down'
+    case 'rise':
+    case 'swing_drop':
+    case 'word_reveal': {
+      const down = a.direction === 'down' || a.kind === 'swing_drop'
       return { presetId: down ? 47 : 42, subtype: 0, presetClass, body: all(animEffect('fade', exit), num('ppt_y', down ? '#ppt_y-.1' : '#ppt_y+.1')) }
     }
     case 'zoom':
     case 'pop':
+    case 'elastic_pop':
+    case 'scale_down':
+    case 'count_up':
       return { presetId: 53, subtype: 16, presetClass, body: all(num('ppt_w', '0'), num('ppt_h', '0'), animEffect('fade', exit)) }
     case 'fade':
+    case 'blur_in':
     case 'bounce':
     case 'rotate':
     case 'flip':
+    case 'flip_x':
       return { presetId: 10, subtype: 0, presetClass, body: animEffect('fade', exit) }
     case 'spin':
       return {
@@ -135,13 +149,17 @@ function effectOf(a: ElementAnimation): Effect | null {
           `<p:animRot by="${a.direction === 'left' ? -21600000 : 21600000}"><p:cBhvr><p:cTn id="${nid()}" dur="${dur}" fill="hold"/>${tgt}<p:attrNameLst><p:attrName>r</p:attrName></p:attrNameLst></p:cBhvr></p:animRot>`,
       }
     case 'breathe':
+    case 'float':
+    case 'pulse_glow':
+    case 'heartbeat':
+    case 'ken_burns':
       return {
         presetId: 6, subtype: 0, presetClass: 'emph',
         body: (nid, tgt, dur) =>
           `<p:animScale><p:cBhvr><p:cTn id="${nid()}" dur="${Math.round(dur / 2)}" autoRev="1" repeatCount="indefinite" fill="hold"/>${tgt}</p:cBhvr><p:by x="104000" y="104000"/></p:animScale>`,
       }
     default:
-      return null // shake/flash: no faithful preset
+      return null // shake/flash/wiggle: no faithful preset
   }
 }
 

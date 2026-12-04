@@ -1,0 +1,263 @@
+'use client'
+
+import { useCallback, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, ShieldCheck, Wand2, X } from 'lucide-react'
+import { useEditorStore } from '@/store/editor-store'
+import { cn } from '@/lib/utils'
+import { toast } from '@/hooks/use-toast'
+import type { AnyElement } from '@/lib/types'
+
+interface QaIssue {
+  kind: 'overlap' | 'text_overflow' | 'off_canvas' | 'tiny_font' | 'crowded'
+  severity: 'error' | 'warning'
+  elementId: string
+  otherElementId?: string
+  message: string
+  suggestion: string
+}
+
+interface QaReport {
+  slide: number
+  score: number
+  status: 'clean' | 'warnings' | 'needs_fix'
+  issues: QaIssue[]
+}
+
+/**
+ * Mounted in TopBar (1-line upstream-safe hook):
+ * Gives human users 1-click access to NAIXTE's deterministic Layout QA Inspector
+ * (score 0–100, clickable issue jump-to-element, and 1-click Auto-Fix with Ctrl+Z undo).
+ */
+export function NaixteLayoutQaButton() {
+  const [open, setOpen] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [fixing, setFixing] = useState(false)
+  const [report, setReport] = useState<QaReport | null>(null)
+
+  const pages = useEditorStore((s) => s.pages)
+  const currentPage = useEditorStore((s) => s.currentPage)
+  const width = useEditorStore((s) => s.width)
+  const height = useEditorStore((s) => s.height)
+  const setSelection = useEditorStore((s) => s.setSelection)
+  const updateElements = useEditorStore((s) => s.updateElements)
+
+  const runInspect = useCallback(async () => {
+    const page = pages[currentPage]
+    if (!page) return
+    setLoading(true)
+    try {
+      const res = await fetch('/api/naixte/pro-tools', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'inspect_layout',
+          page,
+          width,
+          height,
+          slideNumber: currentPage + 1,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+      if (data.report) setReport(data.report as QaReport)
+    } catch (err) {
+      toast({
+        title: 'Gagal cek layout',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'destructive',
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [pages, currentPage, width, height])
+
+  const handleToggle = () => {
+    const next = !open
+    setOpen(next)
+    if (next) void runInspect()
+  }
+
+  const handleAutoFix = async () => {
+    const page = pages[currentPage]
+    if (!page) return
+    setFixing(true)
+    try {
+      const res = await fetch('/api/naixte/pro-tools', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'auto_fix_layout',
+          page,
+          width,
+          height,
+          slideNumber: currentPage + 1,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+
+      const fixedEls = Array.isArray(data.elements) ? (data.elements as AnyElement[]) : []
+      let applied = 0
+      for (const nextEl of fixedEls) {
+        const orig = page.elements.find((e) => e.id === nextEl.id)
+        if (!orig) continue
+        const patch: Record<string, unknown> = {}
+        if (orig.x !== nextEl.x) patch.x = nextEl.x
+        if (orig.y !== nextEl.y) patch.y = nextEl.y
+        if (orig.width !== nextEl.width) patch.width = nextEl.width
+        if (orig.height !== nextEl.height) patch.height = nextEl.height
+        if (orig.type === 'text' && nextEl.type === 'text') {
+          if (orig.fontSize !== nextEl.fontSize) patch.fontSize = nextEl.fontSize
+          if (orig.autoFit !== nextEl.autoFit) patch.autoFit = nextEl.autoFit
+        }
+        if (Object.keys(patch).length > 0) {
+          updateElements([nextEl.id], patch)
+          applied++
+        }
+      }
+      if (data.report) setReport(data.report as QaReport)
+      toast({
+        title: applied > 0 ? `${applied} elemen diperbaiki otomatis` : 'Slide sudah rapi',
+        description: applied > 0 ? 'Tekan Ctrl+Z kapan saja jika ingin membatalkan.' : 'Tidak ada elemen yang perlu digeser.',
+      })
+    } catch (err) {
+      toast({
+        title: 'Gagal Auto-Fix',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'destructive',
+      })
+    } finally {
+      setFixing(false)
+    }
+  }
+
+  const badgeTone =
+    !report
+      ? 'text-white/95 hover:bg-white/15'
+      : report.score >= 90
+        ? 'bg-emerald-500/25 text-emerald-100 hover:bg-emerald-500/35 ring-1 ring-emerald-300/40'
+        : report.score >= 70
+          ? 'bg-amber-500/25 text-amber-100 hover:bg-amber-500/35 ring-1 ring-amber-300/40'
+          : 'bg-rose-500/30 text-rose-100 hover:bg-rose-500/40 ring-1 ring-rose-300/40'
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={handleToggle}
+        data-testid="naixte-layout-qa-btn"
+        className={cn(
+          'h-10 px-3 rounded-xl transition-colors text-xs font-semibold hidden md:flex items-center gap-1.5 select-none',
+          badgeTone
+        )}
+        title="Cek Layout & Auto-Fix (NAIXTE QA)"
+        aria-label="Cek Layout QA"
+      >
+        {loading ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+        <span>{report ? `QA ${report.score}` : 'Cek Layout'}</span>
+      </button>
+
+      {open && (
+        <div
+          className="absolute right-0 top-12 w-[360px] rounded-2xl bg-[#181A22] border border-white/15 text-white shadow-2xl z-50 overflow-hidden"
+          role="dialog"
+          aria-label="NAIXTE Layout QA Inspector"
+        >
+          <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-white/[0.03]">
+            <div className="flex items-center gap-2">
+              <ShieldCheck size={16} className="text-cyan-300" />
+              <div>
+                <div className="text-xs font-bold">NAIXTE Layout QA — Slide {currentPage + 1}</div>
+                <div className="text-[10px] text-white/55">Deteksi tabrakan, overflow teks, & batas kanvas</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void runInspect()}
+                disabled={loading}
+                className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
+                title="Scan ulang"
+              >
+                <RefreshCw size={13} className={cn(loading && 'animate-spin')} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
+                aria-label="Tutup"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+
+          <div className="p-3.5 space-y-3 max-h-[420px] overflow-y-auto cv-scroll-dark">
+            {loading && !report ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-white/60">
+                <Loader2 size={15} className="animate-spin" /> Menganalisa tata letak…
+              </div>
+            ) : report ? (
+              <>
+                <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-white/50">Skor Tata Letak</div>
+                    <div className="text-2xl font-extrabold leading-tight">
+                      {report.score}
+                      <span className="text-xs font-normal text-white/45"> / 100</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={fixing || report.issues.length === 0}
+                    onClick={() => void handleAutoFix()}
+                    className="px-3 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40"
+                  >
+                    {fixing ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}
+                    Auto-Fix Slide
+                  </button>
+                </div>
+
+                {report.issues.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-400/30 text-emerald-100 text-xs flex items-center gap-2.5">
+                    <CheckCircle2 size={18} className="shrink-0 text-emerald-300" />
+                    <div>
+                      <div className="font-semibold">Layout bersih 100%!</div>
+                      <div className="text-[11px] text-emerald-200/75">Tidak ada teks terpotong, keluar kanvas, atau tabrakan.</div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {report.issues.map((iss, idx) => (
+                      <button
+                        key={`${iss.elementId}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setSelection([iss.elementId])
+                        }}
+                        className="w-full text-left p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 transition-colors space-y-1"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <AlertTriangle
+                            size={13}
+                            className={iss.severity === 'error' ? 'text-rose-400 shrink-0' : 'text-amber-400 shrink-0'}
+                          />
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-white/75">
+                            {iss.kind.replace('_', ' ')}
+                          </span>
+                          <span className="ml-auto text-[10px] text-cyan-300">Klik untuk pilih</span>
+                        </div>
+                        <p className="text-[11px] text-white/90 leading-snug">{iss.message}</p>
+                        <p className="text-[10px] text-white/55 leading-snug">{iss.suggestion}</p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

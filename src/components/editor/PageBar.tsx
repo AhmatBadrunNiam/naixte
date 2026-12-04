@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Plus, Copy, Trash2, NotebookPen, Scaling, Check, RotateCcw } from 'lucide-react'
+import { Plus, Copy, Trash2, NotebookPen, Scaling, Check, RotateCcw, LayoutGrid, Lock, LockOpen } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { DesignPreview } from '@/components/design-preview'
 import { pageSize, PRESET_SIZES } from '@/lib/editor-utils'
@@ -17,8 +17,12 @@ export function PageBar() {
   const addPage = useEditorStore((s) => s.addPage)
   const duplicatePage = useEditorStore((s) => s.duplicatePage)
   const deletePage = useEditorStore((s) => s.deletePage)
+  const reorderPage = useEditorStore((s) => s.reorderPage)
   const resizePage = useEditorStore((s) => s.resizePage)
   const setPageNotes = useEditorStore((s) => s.setPageNotes)
+  const setPageTitle = useEditorStore((s) => s.setPageTitle)
+  const setPageLocked = useEditorStore((s) => s.setPageLocked)
+  const setGridViewOpen = useEditorStore((s) => s.setGridViewOpen)
   const width = useEditorStore((s) => s.width)
   const height = useEditorStore((s) => s.height)
 
@@ -26,6 +30,10 @@ export function PageBar() {
   const [notesOpen, setNotesOpen] = useState(false)
   const [resizeOpen, setResizeOpen] = useState(false)
   const [sizeDraft, setSizeDraft] = useState<{ w: string; h: string } | null>(null)
+  const [dragIdx, setDragIdx] = useState<number | null>(null)
+  const [overIdx, setOverIdx] = useState<number | null>(null)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
 
   const page = pages[currentPage]
   const current = pageSize(page, width, height)
@@ -59,8 +67,40 @@ export function PageBar() {
           // v0.18 (Wave 3): thumbnails honour per-page sizes
           const ps = pageSize(p, width, height)
           const thumbW = Math.max(28, THUMB_H * (ps.width / ps.height))
+          const isOver = overIdx === i && dragIdx !== null && dragIdx !== i
           return (
-            <div key={p.id} className="group relative shrink-0">
+            <div
+              key={p.id}
+              draggable
+              onDragStart={(e) => {
+                setDragIdx(i)
+                e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData('text/plain', String(i))
+              }}
+              onDragOver={(e) => {
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'move'
+                if (overIdx !== i) setOverIdx(i)
+              }}
+              onDragLeave={() => {
+                if (overIdx === i) setOverIdx(null)
+              }}
+              onDrop={(e) => {
+                e.preventDefault()
+                if (dragIdx !== null && dragIdx !== i) reorderPage(dragIdx, i)
+                setDragIdx(null)
+                setOverIdx(null)
+              }}
+              onDragEnd={() => {
+                setDragIdx(null)
+                setOverIdx(null)
+              }}
+              className={cn(
+                'group relative shrink-0 transition-transform',
+                isOver && 'scale-105 ring-2 ring-[#A855F7] rounded-md',
+                dragIdx === i && 'opacity-50'
+              )}
+            >
               <button
                 onClick={() => setCurrentPage(i)}
                 className={cn(
@@ -68,15 +108,24 @@ export function PageBar() {
                   i === currentPage ? 'border-[#02C0CC]' : 'border-white/20 hover:border-white/45'
                 )}
                 style={{ height: THUMB_H, width: thumbW }}
+                title={p.title ? `${i + 1}. ${p.title} (drag to reorder)` : `Page ${i + 1} (drag to reorder)`}
                 aria-label={`Go to page ${i + 1}`}
               >
-                <div className="w-full h-full">
+                <div className="w-full h-full pointer-events-none">
                   <DesignPreview page={p} width={ps.width} height={ps.height} />
                 </div>
               </button>
               <span className="absolute -top-1.5 -left-1.5 h-4 min-w-4 px-0.5 rounded-full bg-[#7630D7] text-white text-[9px] font-bold flex items-center justify-center shadow">
                 {i + 1}
               </span>
+              {p.locked && (
+                <span
+                  className="absolute -bottom-1.5 -left-1.5 h-4 w-4 rounded-full bg-[#1B1D24] border border-[#FFD166]/60 text-[#FFD166] flex items-center justify-center shadow"
+                  title="Page locked"
+                >
+                  <Lock size={8} />
+                </span>
+              )}
               {i === currentPage && p.notes ? (
                 <span
                   className="absolute -bottom-1.5 -right-1.5 h-4 w-4 rounded-full bg-[#02C0CC] text-white flex items-center justify-center shadow"
@@ -117,6 +166,73 @@ export function PageBar() {
       >
         <Plus size={16} />
       </button>
+
+      {/* Feature 1: Grid View (Slide Sorter) */}
+      <button
+        onClick={() => setGridViewOpen(true)}
+        data-testid="grid-view-btn"
+        className="h-9 px-2.5 rounded-lg border border-white/15 text-white/75 hover:border-[#02C0CC] hover:text-[#02C0CC] flex items-center gap-1.5 shrink-0 bg-white/[0.06] text-[11.5px] font-semibold transition-colors"
+        title="Grid View — lihat & urutkan semua slide"
+        aria-label="Open grid view"
+      >
+        <LayoutGrid size={14} />
+        <span className="hidden sm:inline tabular-nums">{pages.length}</span>
+      </button>
+
+      {/* Feature 10: Inline Page Title + Lock Page toggle */}
+      {page && (
+        <div className="hidden sm:flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2 h-9 shrink-0">
+          {editingTitle ? (
+            <input
+              autoFocus
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => {
+                setPageTitle(currentPage, titleDraft)
+                setEditingTitle(false)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  setPageTitle(currentPage, titleDraft)
+                  setEditingTitle(false)
+                } else if (e.key === 'Escape') {
+                  setEditingTitle(false)
+                }
+                e.stopPropagation()
+              }}
+              placeholder={`Slide ${currentPage + 1}`}
+              maxLength={60}
+              className="w-28 bg-black/40 border border-[#02C0CC] rounded px-1.5 py-0.5 text-[11.5px] text-white outline-none"
+              aria-label="Page title"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setTitleDraft(page.title ?? '')
+                setEditingTitle(true)
+              }}
+              className="max-w-[116px] truncate text-[11.5px] font-medium text-white/80 hover:text-white"
+              title="Klik untuk beri nama halaman"
+            >
+              {page.title || `Slide ${currentPage + 1}`}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setPageLocked(currentPage, !page.locked)}
+            data-testid="lock-page-btn"
+            className={cn(
+              'h-6 w-6 rounded flex items-center justify-center transition-colors',
+              page.locked ? 'text-[#FFD166] bg-[#FFD166]/15' : 'text-white/50 hover:text-white hover:bg-white/10'
+            )}
+            title={page.locked ? 'Buka kunci halaman' : 'Kunci halaman'}
+            aria-label={page.locked ? 'Unlock page' : 'Lock page'}
+          >
+            {page.locked ? <Lock size={12} /> : <LockOpen size={12} />}
+          </button>
+        </div>
+      )}
 
       {/* v0.18 (Wave 3): speaker notes for the current page */}
       <div className="relative shrink-0">

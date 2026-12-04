@@ -25,7 +25,7 @@ import { isLine, withAlpha, type GradientFill } from '@/lib/types'
 import { elementGradientProps } from '@/lib/editor-utils'
 import { useEditorStore } from '@/store/editor-store'
 import { useLoadedImage } from './use-loaded-image'
-import { isImageFilterId, clampFilterIntensity, applyPresetToImageData } from '@/lib/image-filters'
+import { isImageFilterId, clampFilterIntensity, applyPresetToImageData, applyTintToImageData, parseTintHex, clampTintOpacity } from '@/lib/image-filters'
 import { createCanvasMeasure, layoutRichLines, normalizeSpans } from '@/lib/rich-text'
 import type { TextSpan } from '@/lib/types'
 import { CurvedTextNode, EmbedNode, FrameNode, TableNode, type TableCellRef } from './v06-nodes'
@@ -372,7 +372,8 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
   // v0.14 (D4): filter-gallery preset rides the same cached pipeline
   const preset = isImageFilterId(el.filter) ? el.filter : 'none'
   const intensity = clampFilterIntensity(el.filterIntensity) / 100
-  const needsFilters = bright !== 0 || contrast !== 0 || sat !== 0 || (preset !== 'none' && intensity > 0)
+  const tintColor = parseTintHex(el.tintColor) ? el.tintColor! : null
+  const tintOpacity = tintColor ? clampTintOpacity(el.tintOpacity) : 0
 
   useEffect(() => {
     const node = nodeRef.current
@@ -387,15 +388,27 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
       const t = intensity
       filters.push((imageData: ImageData) => applyPresetToImageData(imageData, id, t))
     }
+    if (tintColor && tintOpacity > 0) {
+      const tc = tintColor
+      const to = tintOpacity
+      filters.push((imageData: ImageData) => applyTintToImageData(imageData, tc, to))
+    }
     node.filters(filters)
     node.brightness(bright)
     node.contrast(contrast)
     node.saturation(sat / 100)
-    if (filters.length) node.cache()
-    else node.clearCache()
+    if (filters.length) {
+      try {
+        node.cache()
+      } catch {
+        node.clearCache()
+      }
+    } else {
+      node.clearCache()
+    }
     node.getLayer()?.batchDraw()
     // size and radius are baked into the filter cache
-  }, [image, bright, contrast, sat, preset, intensity, el.width, el.height, el.radius])
+  }, [image, bright, contrast, sat, preset, intensity, tintColor, tintOpacity, el.width, el.height, el.radius])
 
   // v0.18 (Wave 3): validated mask — hostile pastes can't smuggle junk in
   const maskPts = useMemo(() => {
@@ -419,8 +432,28 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
     />
   )
 
+  const borderStroke =
+    el.borderWidth && el.borderWidth > 0 && el.borderColor ? (
+      <Rect
+        x={0}
+        y={0}
+        width={el.width}
+        height={el.height}
+        cornerRadius={maskPts ? 0 : el.radius}
+        stroke={el.borderColor}
+        strokeWidth={el.borderWidth}
+        listening={false}
+        perfectDrawEnabled={false}
+      />
+    ) : null
+
   if (!maskPts) {
-    return <Group {...common} clip={undefined}>{img}</Group>
+    return (
+      <Group {...common} clip={undefined}>
+        {img}
+        {borderStroke}
+      </Group>
+    )
   }
   return (
     <Group
@@ -429,6 +462,7 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
       clipShapeFunc={(ctx) => tracePts(ctx, maskPts, el.width, el.height)}
     >
       {img}
+      {borderStroke}
     </Group>
   )
 }
@@ -585,9 +619,17 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
     }
   }
 
-  const handleDragStart = () => {
+  const handleDragStart = (e?: KonvaEventObject<DragEvent>) => {
     if (!interactive) return
     const store = useEditorStore.getState()
+    const altPressed = Boolean(e?.evt && 'altKey' in e.evt && (e.evt as MouseEvent).altKey)
+    if (altPressed) {
+      // Feature 7: Alt + Drag leaves a fresh clone in place while dragging the element
+      const idsToClone = store.selectedIds.includes(el.id) ? store.selectedIds : [el.id]
+      store.duplicateElementsForAltDrag(idsToClone)
+      if (!store.selectedIds.includes(el.id)) store.setSelection([el.id])
+      return
+    }
     store.pushHistory()
     if (!store.selectedIds.includes(el.id)) store.setSelection([el.id])
   }
@@ -632,7 +674,80 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
     if (!interactive) return
     const store = useEditorStore.getState()
     store.pushHistory()
-    store.setSelection([el.id])
+    if (!store.selectedIds.includes(el.id)) store.setSelection([el.id])
+  }
+
+  /** Live 60fps interactive reflow & proportional font scaling while dragging handles */
+  const handleTransform = (node: Konva.Node) => {
+    if (!interactive) return
+    const sx = Math.abs(node.scaleX())
+    const sy = Math.abs(node.scaleY())
+    if (Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) return
+
+    if (el.type === 'text') {
+      const sideOnly = Math.abs(sy - 1) < 0.005
+      if (node instanceof Konva.Text) {
+        const nextW = Math.max(24, node.width() * sx)
+        node.scaleX(1)
+        node.scaleY(1)
+        node.width(nextW)
+        if (!sideOnly) {
+          const nextFs = Math.max(6, Math.min(400, node.fontSize() * sy))
+          node.fontSize(nextFs)
+        }
+        node.getLayer()?.batchDraw()
+        return
+      }
+      // Rich-text / list / background-effect TextElement (rendered as a Konva.Group)
+      const t = el as TextElement
+      const nextW = Math.max(24, t.width * sx)
+      node.scaleX(1)
+      node.scaleY(1)
+      const livePatch: Record<string, number> = { width: nextW, x: node.x(), y: node.y() }
+      if (!sideOnly) {
+        livePatch.fontSize = Math.max(6, Math.min(400, Math.round(t.fontSize * sy * 10) / 10))
+      }
+      useEditorStore.getState().updateElementsLive([el.id], livePatch)
+      return
+    }
+
+    // Labeled shapes (Group containing shape + centered Konva.Text): keep label crisp & reflowed live
+    if (
+      (el.type === 'rect' || el.type === 'ellipse') &&
+      (el as ShapeElement).text &&
+      node instanceof Konva.Group
+    ) {
+      const nextW = Math.max(24, node.width() * sx)
+      const nextH = Math.max(24, node.height() * sy)
+      node.scaleX(1)
+      node.scaleY(1)
+      node.width(nextW)
+      node.height(nextH)
+      const isEll = el.type === 'ellipse'
+      if (isEll) {
+        node.offsetX(nextW / 2)
+        node.offsetY(nextH / 2)
+      }
+      const shapeChild = node.children[0]
+      if (shapeChild instanceof Konva.Rect) {
+        shapeChild.width(nextW)
+        shapeChild.height(nextH)
+      } else if (shapeChild instanceof Konva.Ellipse) {
+        shapeChild.x(nextW / 2)
+        shapeChild.y(nextH / 2)
+        shapeChild.radiusX(nextW / 2)
+        shapeChild.radiusY(nextH / 2)
+      }
+      const textChild = node.children[1]
+      if (textChild instanceof Konva.Text) {
+        const pad = Math.max(8, Math.min(nextW, nextH) * 0.08)
+        textChild.x(pad)
+        textChild.y(pad)
+        textChild.width(Math.max(12, nextW - pad * 2))
+        textChild.height(Math.max(12, nextH - pad * 2))
+      }
+      node.getLayer()?.batchDraw()
+    }
   }
 
   const handleTransformEnd = (node: Konva.Node) => {
@@ -719,14 +834,19 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       patch.y = node.y()
     } else if (el.type === 'text') {
       const t = el as TextElement
-      patch.width = Math.max(12, el.width * sx)
-      if (Math.abs(sy - 1) > 0.01) patch.fontSize = Math.max(6, t.fontSize * sy)
-      patch.height = node.height() * sy
       if (node instanceof Konva.Text) {
-        // re-wrap at the new size first, so the stored height is the real one
-        node.width(patch.width)
-        if (patch.fontSize) node.fontSize(patch.fontSize)
+        // node.width() and node.fontSize() were already updated live during handleTransform
+        const finalW = Math.max(24, node.width() * sx)
+        const finalFs = Math.max(6, Math.min(400, Math.round(node.fontSize() * sy * 10) / 10))
+        node.width(finalW)
+        node.fontSize(finalFs)
+        patch.width = finalW
+        patch.fontSize = finalFs
         patch.height = node.height()
+      } else {
+        patch.width = Math.max(24, el.width * sx)
+        if (Math.abs(sy - 1) > 0.01) patch.fontSize = Math.max(6, Math.min(400, Math.round(t.fontSize * sy * 10) / 10))
+        patch.height = node.height() * sy
       }
       patch.x = node.x()
       patch.y = node.y()
@@ -739,8 +859,10 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       patch.y = node.y()
     } else {
       // rect / ellipse / triangle / path / image
-      const newW = Math.max(4, el.width * sx)
-      const newH = Math.max(4, el.height * sy)
+      const baseW = (el.type === 'rect' || el.type === 'ellipse') && (el as ShapeElement).text && node instanceof Konva.Group ? node.width() : el.width
+      const baseH = (el.type === 'rect' || el.type === 'ellipse') && (el as ShapeElement).text && node instanceof Konva.Group ? node.height() : el.height
+      const newW = Math.max(4, baseW * sx)
+      const newH = Math.max(4, baseH * sy)
       // line icons keep their weight relative to their size; borders stay fixed
       if (el.type === 'path' && (el as ShapeElement).fill === 'transparent') {
         patch.strokeWidth = (el as ShapeElement).strokeWidth * Math.sqrt(sx * sy)
@@ -779,13 +901,14 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
     perfectDrawEnabled: false,
     onClick: handleClick,
     onTap: handleClick,
-    onDragStart: handleDragStart,
+    onDragStart: (e: KonvaEventObject<DragEvent>) => handleDragStart(e),
     onDragMove: (e: KonvaEventObject<DragEvent>) => handleDragMove(e.target),
     onDragEnd: (e: KonvaEventObject<DragEvent>) => {
       handleDragEnd(e.target)
       onDragEndNode?.(el.id)
     },
     onTransformStart: handleTransformStart,
+    onTransform: (e: KonvaEventObject<Event>) => handleTransform(e.target),
     onTransformEnd: (e: KonvaEventObject<Event>) => handleTransformEnd(e.target),
     onDblClick: () => interactive && onDoubleClick?.(el.id),
     onDblTap: () => interactive && onDoubleClick?.(el.id),

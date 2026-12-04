@@ -90,16 +90,19 @@ export function estimateTextHeight(el: TextElement): { lines: number; requiredHe
   const letterSpacing = el.letterSpacing || 0
   const maxWidth = Math.max(24, el.width - 8)
   const fam = (el.fontFamily || '').toLowerCase()
+  const isClassicNarrowSerif = /eb garamond|garamond|cormorant|times new roman|times|crimson|bodoni|baskerville/.test(fam)
   const isScriptOrNarrow = /dancing script|great vibes|sacramento|satisfy|alex brush|allura|parisienne|pacifico|oswald|bebas|anton|barlow condensed/.test(fam)
-  const isEditorialSerif = /playfair display|cormorant|eb garamond|libre baskerville|dm serif|bodoni|cinzel|merriweather|lora/.test(fam)
+  const isEditorialSerif = /playfair display|libre baskerville|dm serif|cinzel|merriweather|lora/.test(fam)
   const isWideSans = /montserrat|poppins|outfit|syne|unbounded/.test(fam)
-  const factor = isScriptOrNarrow
-    ? el.bold ? 0.44 : 0.41
-    : isEditorialSerif
-      ? el.bold ? 0.51 : 0.48
-      : isWideSans
-        ? el.bold ? 0.62 : 0.57
-        : el.bold ? 0.58 : 0.53
+  const factor = isClassicNarrowSerif
+    ? el.bold ? 0.455 : 0.425
+    : isScriptOrNarrow
+      ? el.bold ? 0.44 : 0.41
+      : isEditorialSerif
+        ? el.bold ? 0.51 : 0.48
+        : isWideSans
+          ? el.bold ? 0.62 : 0.57
+          : el.bold ? 0.58 : 0.53
   const avgCharWidth = fontSize * factor + letterSpacing
   const text = (el.uppercase ? el.text.toUpperCase() : el.text) || ''
 
@@ -158,7 +161,7 @@ function isDecorativeFullBleed(
   el: AnyElement,
   w: number,
   h: number,
-  designType: 'presentation' | 'poster' | 'social' = 'presentation'
+  designType: 'presentation' | 'poster' | 'social' | 'diagram' = 'presentation'
 ): boolean {
   if (el.type === 'text' || el.type === 'table' || el.type === 'chart') return false
   if (/^(decor|pattern)-/.test(el.name || '')) return true
@@ -186,14 +189,21 @@ function isDecorativeFullBleed(
   return false
 }
 
-export type InspectDesignType = 'auto' | 'presentation' | 'poster' | 'social'
+export type InspectDesignType = 'auto' | 'presentation' | 'poster' | 'social' | 'diagram'
 
 function resolveDesignType(
   requested: InspectDesignType | undefined,
   w: number,
-  h: number
-): 'presentation' | 'poster' | 'social' {
+  h: number,
+  elements?: AnyElement[]
+): 'presentation' | 'poster' | 'social' | 'diagram' {
   if (requested && requested !== 'auto') return requested
+  if (elements && elements.length > 0) {
+    const lineCount = elements.filter((e) => e.type === 'line').length
+    const textCount = elements.filter((e) => e.type === 'text').length
+    const hasDiagramPrefix = elements.some((e) => /^(fish-|diag-|bone-|cause-|root-)/.test(e.name || ''))
+    if (hasDiagramPrefix || (lineCount >= 8 && textCount >= 14)) return 'diagram'
+  }
   if (h > w) return 'poster'
   if (w === h) return 'social'
   return 'presentation'
@@ -207,10 +217,10 @@ export function inspectSlidePage(
   options?: { includeSvg?: boolean; designType?: InspectDesignType }
 ): SlideInspectionResult {
   const { width: W, height: H } = pageSize(page, designWidth, designHeight)
-  const resolvedType = resolveDesignType(options?.designType, W, H)
   const visible = (page.elements ?? []).filter((el) => el.visible !== false)
+  const resolvedType = resolveDesignType(options?.designType, W, H, visible)
   const issues: SlideIssue[] = []
-  const minFontThreshold = resolvedType === 'presentation' ? 12 : 8
+  const minFontThreshold = resolvedType === 'presentation' ? 12 : resolvedType === 'diagram' ? 8 : 8
 
   // 1. Per-element checks: off-canvas, text overflow, tiny font
   for (const el of visible) {
@@ -314,7 +324,7 @@ export function inspectSlidePage(
       e.text.trim().length > 0 &&
       !/^(stbl|tbl|exec-chart)-/.test(e.name || '')
   ).length
-  const maxTextBlocks = resolvedType === 'presentation' ? 22 : 34
+  const maxTextBlocks = resolvedType === 'diagram' ? 90 : resolvedType === 'presentation' ? 22 : 34
   if (textCount > maxTextBlocks) {
     issues.push({
       kind: 'crowded',

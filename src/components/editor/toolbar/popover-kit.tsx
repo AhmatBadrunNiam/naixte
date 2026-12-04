@@ -17,7 +17,7 @@ export function ToolbarPopover({
   title,
   width = 232,
 }: {
-  children: ReactNode
+  children: ReactNode | ((api: { close: () => void }) => ReactNode)
   trigger: (open: boolean) => ReactNode
   title?: string
   width?: number
@@ -73,7 +73,7 @@ export function ToolbarPopover({
               onMouseDown={(e) => e.stopPropagation()}
             >
               {title && <div className="text-[12px] font-bold text-white/90 mb-2.5">{title}</div>}
-              {children}
+              {typeof children === 'function' ? children({ close: () => setOpen(false) }) : children}
             </div>
           </>,
           document.body,

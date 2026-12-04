@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type Konva from 'konva'
-import { Circle, Group, Layer, Line, Rect, Stage, Transformer } from 'react-konva'
+import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text as KonvaText, Transformer } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import { useEditorStore, currentPageData } from '@/store/editor-store'
 import { gradientProps, computeSnap, clamp, pageSize, type GuideLine } from '@/lib/editor-utils'
 import { canvasBridge } from './canvas-bridge'
 import { ElementNode } from './element-node'
+import { useLoadedImage } from './use-loaded-image'
 import { Rulers } from './rulers'
 import type { AnyElement, GroupElement, LineElement, ShapeElement, TextElement } from '@/lib/types'
 import { createStrokeElement } from '@/lib/types'
@@ -21,6 +22,7 @@ import {
   type AnchorPoint,
 } from '@/lib/connectors'
 import { combinedBounds, isFullContainMarquee, selectMarqueeIds } from '@/lib/marquee'
+import { computeSpacingBadges, type SpacingBadge } from '@/lib/canva-power-ops'
 import { CanvasContextMenu, type ContextMenuState } from './context-menu'
 import { CollabOverlay } from './CollabOverlay'
 import { CommentPins } from './CommentPins'
@@ -58,8 +60,10 @@ export default function CanvasStage() {
   const setViewport = useEditorStore((s) => s.setViewport)
   const clearSelection = useEditorStore((s) => s.clearSelection)
   const setSelection = useEditorStore((s) => s.setSelection)
+  const setPageSelected = useEditorStore((s) => s.setPageSelected)
   const selectToggle = useEditorStore((s) => s.selectToggle)
   const selectedIds = useEditorStore((s) => s.selectedIds)
+  const pageSelected = useEditorStore((s) => s.pageSelected)
   const tool = useEditorStore((s) => s.tool)
   const copiedStyle = useEditorStore((s) => s.copiedStyle)
   const drawColor = useEditorStore((s) => s.drawColor)
@@ -80,10 +84,16 @@ export default function CanvasStage() {
   const collaborators = useEditorStore((s) => s.collaborators)
   // v0.5: comments mode
   const commentsOpen = useEditorStore((s) => s.commentsOpen)
+  const editingGroupId = useEditorStore((s) => s.editingGroupId)
+  const setEditingGroupId = useEditorStore((s) => s.setEditingGroupId)
+  const updateGroupChild = useEditorStore((s) => s.updateGroupChild)
+  const setPageLocked = useEditorStore((s) => s.setPageLocked)
 
   const [containerSize, setContainerSize] = useState({ w: 0, h: 0 })
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [guides, setGuides] = useState<GuideLine[]>([])
+  const [spacingBadges, setSpacingBadges] = useState<SpacingBadge[]>([])
+  const [activeGroupChildId, setActiveGroupChildId] = useState<string | null>(null)
 
   // Konva measures text once, with whatever font is ready at that moment.
   // When a webfont settles, remount the elements so wrapping and alignment
@@ -112,9 +122,22 @@ export default function CanvasStage() {
   /** active smart-connector endpoint drag & snap indicator */
   const [draggingHandle, setDraggingHandle] = useState<'start' | 'end' | null>(null)
   const [snapAnchor, setSnapAnchor] = useState<AnchorPoint | null>(null)
-  /** Canva-style hover focus outline — only re-renders when the hovered element id changes */
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  /** Canva-style hover focus outline — stores exact live Konva node dims so hover box === clicked Transformer box */
+  const [hoveredMeta, setHoveredMeta] = useState<{ id: string; w?: number; h?: number } | null>(null)
   const hoveredIdRef = useRef<string | null>(null)
+  /** Measured rendered sizes for selected text nodes (matches Transformer tightly instead of stale JSON height) */
+  const [measuredSizes, setMeasuredSizes] = useState<Record<string, { w: number; h: number }>>({})
+  /** Right-click hold/drag grab state (starts marquee even on top of crowded objects) */
+  const [rightGrabReady, setRightGrabReady] = useState(false)
+  const rightPressRef = useRef<{
+    clientX: number
+    clientY: number
+    pagePt: { x: number; y: number }
+    timer: number | null
+    active: boolean
+  } | null>(null)
+  const suppressContextMenuUntilRef = useRef(0)
+  const marqueeStartedOnPageBgRef = useRef(false)
   /** v0.6: table cell being edited via the overlay ({ id, row, col }) */
   const [editingCell, setEditingCell] = useState<{ id: string; row: number; col: number } | null>(null)
   const [editValue, setEditValue] = useState('')
@@ -148,15 +171,16 @@ export default function CanvasStage() {
   const marqueeShapeRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const spaceRef = useRef(false)
 
-  const interactive = editingMode === 'editing' && tool === 'select' && !commentsOpen
+  const page = currentPageData({ pages, currentPage })
+  const pageLocked = page.locked === true
+  const interactive = editingMode === 'editing' && tool === 'select' && !commentsOpen && !pageLocked
 
   const userZoomedRef = useRef(false)
   const prevZoomRef = useRef(zoom)
   const prevPanRef = useRef(pan)
+  const prevContainerRef = useRef({ w: 0, h: 0 })
   const panGestureRef = useRef<{ active: boolean; startX: number; startY: number; baseX: number; baseY: number } | null>(null)
   const pinchRef = useRef<{ dist: number; zoom: number; mid: { x: number; y: number }; pan: { x: number; y: number } } | null>(null)
-
-  const page = currentPageData({ pages, currentPage })
   // v0.18 (Wave 3): grid overlay prefs + per-page size override
   const showGrid = useEditorStore((s) => s.showGrid)
   const gridSize = useEditorStore((s) => s.gridSize)
@@ -174,12 +198,36 @@ export default function CanvasStage() {
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
+    const syncSize = (w: number, h: number) => {
+      const nw = Math.round(w)
+      const nh = Math.round(h)
+      setContainerSize((prev) => (prev.w === nw && prev.h === nh ? prev : { w: nw, h: nh }))
+      // Keep Konva canvas layers synced with browser zoom / DPR changes
+      const stage = stageRef.current
+      if (stage) {
+        const dpr = window.devicePixelRatio || 1
+        stage.getLayers().forEach((l) => {
+          if (Math.abs(l.getCanvas().getPixelRatio() - dpr) > 0.01) {
+            l.getCanvas().setPixelRatio(dpr)
+          }
+          l.clip(null)
+        })
+      }
+    }
     const ro = new ResizeObserver((entries) => {
       const r = entries[0].contentRect
-      setContainerSize({ w: r.width, h: r.height })
+      syncSize(r.width, r.height)
     })
     ro.observe(el)
-    return () => ro.disconnect()
+    const onWinResize = () => {
+      const r = el.getBoundingClientRect()
+      syncSize(r.width, r.height)
+    }
+    window.addEventListener('resize', onWinResize)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', onWinResize)
+    }
   }, [])
 
   // report viewport size to the store (zoom menu "Fit")
@@ -228,10 +276,26 @@ export default function CanvasStage() {
     userZoomedRef.current = false
   }, [containerSize, pw, ph, setZoom, showRulers])
 
-  // fit on mount & on design size change & on resize (if user hasn't zoomed)
+  // fit on mount & on design size change & on resize (if user hasn't zoomed);
+  // when already zoomed, shift pan by half the container delta so opening/closing
+  // side panels keeps the zoomed slide centered cleanly inside the full viewport.
   useEffect(() => {
+    const prev = prevContainerRef.current
+    prevContainerRef.current = containerSize
     if (containerSize.w < 50) return
-    if (userZoomedRef.current) return
+    if (userZoomedRef.current) {
+      if (prev.w > 50 && prev.h > 50 && (prev.w !== containerSize.w || prev.h !== containerSize.h)) {
+        const dx = (containerSize.w - prev.w) / 2
+        const dy = (containerSize.h - prev.h) / 2
+        setPan((p) => {
+          const next = { x: p.x + dx, y: p.y + dy }
+          prevPanRef.current = next
+          canvasBridge.pan = next
+          return next
+        })
+      }
+      return
+    }
     const raf = requestAnimationFrame(() => fitToScreen())
     return () => cancelAnimationFrame(raf)
   }, [containerSize.w, containerSize.h, pw, ph, fitToScreen])
@@ -254,6 +318,7 @@ export default function CanvasStage() {
   useEffect(() => {
     canvasBridge.zoom = zoom
     canvasBridge.pan = pan
+    prevPanRef.current = pan
   }, [zoom, pan])
 
   // ── zoom change anchoring (buttons / keyboard) ─────────────
@@ -261,14 +326,15 @@ export default function CanvasStage() {
     const prevZoom = prevZoomRef.current
     const prevPan = prevPanRef.current
     prevZoomRef.current = zoom
-    prevPanRef.current = pan
     if (prevZoom === zoom) return
+    userZoomedRef.current = true
     if (containerSize.w < 50) return
     // keep the page point under the viewport center stationary
     const cx = containerSize.w / 2
     const cy = containerSize.h / 2
     const pagePt = { x: (cx - prevPan.x) / prevZoom, y: (cy - prevPan.y) / prevZoom }
     const next = { x: cx - pagePt.x * zoom, y: cy - pagePt.y * zoom }
+    prevPanRef.current = next
     setPan(next)
     canvasBridge.pan = next
   }, [zoom])
@@ -276,7 +342,7 @@ export default function CanvasStage() {
   // ── transformer sync ───────────────────────────────────────
   const refreshTransformer = useCallback(() => {
     const tr = trRef.current
-    if (!tr) return
+    if (!tr || tr.isTransforming()) return
     // A single selected line uses interactive endpoint/bend handles instead of the box Transformer
     if (selectedIds.length === 1) {
       const only = page.elements.find((e) => e.id === selectedIds[0])
@@ -297,11 +363,41 @@ export default function CanvasStage() {
 
   useEffect(() => {
     refreshTransformer()
+    // Sync rendered sizes for selected text elements after Konva paints so multi-select boxes & quick-bar match Transformer height
+    const raf = requestAnimationFrame(() => {
+      const nextSizes: Record<string, { w: number; h: number }> = {}
+      let hasAny = false
+      for (const id of selectedIds) {
+        const el = page.elements.find((e) => e.id === id)
+        if (!el || el.type !== 'text') continue
+        const node = nodesRef.current.get(id)
+        if (!node) continue
+        const rw = node.width()
+        const rh = node.height()
+        if (rw > 0 && rh > 0) {
+          nextSizes[id] = { w: rw, h: rh }
+          hasAny = true
+        }
+      }
+      setMeasuredSizes((prev) => {
+        const prevKeys = Object.keys(prev)
+        const nextKeys = Object.keys(nextSizes)
+        if (!hasAny && prevKeys.length === 0) return prev
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every((k) => prev[k]?.w === nextSizes[k].w && prev[k]?.h === nextSizes[k].h)
+        ) {
+          return prev
+        }
+        return nextSizes
+      })
+    })
     canvasBridge.refreshTransformer = refreshTransformer
     return () => {
+      cancelAnimationFrame(raf)
       canvasBridge.refreshTransformer = null
     }
-  }, [refreshTransformer, fontEpoch])
+  }, [refreshTransformer, fontEpoch, selectedIds, page])
 
   // ── node registry ──────────────────────────────────────────
   const registerNode = useCallback((id: string, node: Konva.Node | null) => {
@@ -352,6 +448,17 @@ export default function CanvasStage() {
       node.x(node.x() + dx)
       node.y(node.y() + dy)
     }
+    // Feature 7: live Canva-style pixel distance badges between dragged object & neighbors
+    const activeBox = {
+      x: rect.x + dx,
+      y: rect.y + dy,
+      width: rect.width,
+      height: rect.height,
+    }
+    const neighborBoxes = p.elements
+      .filter((e) => e.id !== id && e.visible)
+      .map((e) => ({ x: e.x, y: e.y, width: e.width, height: e.height }))
+    setSpacingBadges(computeSpacingBadges(activeBox, neighborBoxes))
     // Live-follow bound connectors while dragging a connected shape
     const hasBound = p.elements.some(
       (e) => e.type === 'line' && (e.startBinding?.elementId === id || e.endBinding?.elementId === id)
@@ -380,6 +487,7 @@ export default function CanvasStage() {
   const handleDragEndNode = useCallback(() => {
     guidesRef.current = []
     setGuides([])
+    setSpacingBadges([])
   }, [])
 
   // ── text editing ───────────────────────────────────────────
@@ -387,7 +495,13 @@ export default function CanvasStage() {
     const state = useEditorStore.getState()
     const p = currentPageData(state)
     const el = p.elements.find((e) => e.id === id)
-    if (!el || el.locked) return
+    if (!el || el.locked || p.locked) return
+    if (el.type === 'group') {
+      // Feature 8: double-click Group enters inline Group Child Edit mode without ungrouping!
+      state.setEditingGroupId(el.id)
+      setActiveGroupChildId(el.children[0]?.id ?? null)
+      return
+    }
     if (cell && el.type === 'table') {
       // v0.6: table cell editing
       state.pushHistory()
@@ -525,11 +639,17 @@ export default function CanvasStage() {
     }
   }
 
-  const selectInMarquee = (a: { x0: number; y0: number; x1: number; y1: number }) => {
+  const selectInMarquee = (a: { x0: number; y0: number; x1: number; y1: number }, fromRightGrab = false) => {
     const w = Math.abs(a.x1 - a.x0), h = Math.abs(a.y1 - a.y0)
     if (w < 4 && h < 4) {
-      // v0.11.7 (F1): a bare click on empty canvas deselects — Canva parity.
-      clearSelection()
+      if (fromRightGrab) return
+      // Clicking directly on the paper background selects the page (Canva Edit/Replace bar);
+      // clicking the outer workspace outside the paper deselects everything.
+      if (marqueeStartedOnPageBgRef.current) {
+        setPageSelected(true)
+      } else {
+        clearSelection()
+      }
       return
     }
     const hits = selectMarqueeIds(page.elements, a)
@@ -619,8 +739,29 @@ export default function CanvasStage() {
       setDraft([px, py, px, py])
       return
     }
+    // Right-click hold & drag ANYWHERE (even on top of crowded objects!) → marquee grab.
+    // A quick right-click (<5px move) still opens the normal context menu.
+    if (e.evt.button === 2 && tool === 'select') {
+      const pt = pagePoint(e.evt.clientX, e.evt.clientY)
+      if (pt) {
+        if (rightPressRef.current?.timer) window.clearTimeout(rightPressRef.current.timer)
+        const timer = window.setTimeout(() => {
+          if (rightPressRef.current) setRightGrabReady(true)
+        }, 180)
+        rightPressRef.current = {
+          clientX: e.evt.clientX,
+          clientY: e.evt.clientY,
+          pagePt: pt,
+          timer,
+          active: false,
+        }
+      }
+      return
+    }
+
     const target = e.target
-    const onEmpty = target === e.target.getStage() || target.name() === 'page-bg'
+    const onPageBg = target.name() === 'page-bg'
+    const onEmpty = target === e.target.getStage() || onPageBg
     if (!onEmpty) return
 
     const middleButton = e.evt.button === 1
@@ -636,9 +777,10 @@ export default function CanvasStage() {
         useEditorStore.getState().clearCopiedStyle()
         return
       }
-      // left button on empty area → marquee selection (canva behaviour)
+      // left button on empty area → marquee selection (or click paper to select page)
       const pt = pagePoint(e.evt.clientX, e.evt.clientY)
       if (!pt) return
+      marqueeStartedOnPageBgRef.current = onPageBg
       marqueeRef.current = true
       const m = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y }
       marqueeShapeRef.current = m
@@ -668,9 +810,30 @@ export default function CanvasStage() {
     }
   }
 
-  // window-level gesture listeners (pan + pinch + marquee)
+  // window-level gesture listeners (pan + pinch + marquee + right-click grab)
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
+      // Promote right-button press to marquee grab once dragged >= 5px (works on top of any object!)
+      const rp = rightPressRef.current
+      if (rp && !rp.active) {
+        if (Math.hypot(e.clientX - rp.clientX, e.clientY - rp.clientY) >= 5) {
+          rp.active = true
+          if (rp.timer) {
+            window.clearTimeout(rp.timer)
+            rp.timer = null
+          }
+          setRightGrabReady(true)
+          const curPt = pagePoint(e.clientX, e.clientY)
+          if (curPt) {
+            marqueeStartedOnPageBgRef.current = false
+            marqueeRef.current = true
+            const m = { x0: rp.pagePt.x, y0: rp.pagePt.y, x1: curPt.x, y1: curPt.y }
+            marqueeShapeRef.current = m
+            setMarquee(m)
+          }
+          return
+        }
+      }
       if (marqueeRef.current) {
         const pt = pagePoint(e.clientX, e.clientY)
         if (pt) {
@@ -686,6 +849,18 @@ export default function CanvasStage() {
       movePan(e.clientX, e.clientY)
     }
     const onUp = () => {
+      const rp = rightPressRef.current
+      let wasRightGrab = false
+      if (rp) {
+        if (rp.timer) window.clearTimeout(rp.timer)
+        wasRightGrab = rp.active
+        rightPressRef.current = null
+        setRightGrabReady(false)
+        if (wasRightGrab) {
+          // Suppress the contextmenu event fired on right-button release
+          suppressContextMenuUntilRef.current = performance.now() + 300
+        }
+      }
       if (marqueeRef.current) {
         marqueeRef.current = false
         // v0.11.7 (F5): select at event time, NOT inside the setMarquee
@@ -694,7 +869,7 @@ export default function CanvasStage() {
         const m = marqueeShapeRef.current
         marqueeShapeRef.current = null
         setMarquee(null)
-        if (m) selectInMarquee(m)
+        if (m) selectInMarquee(m, wasRightGrab)
         return
       }
       endPan()
@@ -741,10 +916,20 @@ export default function CanvasStage() {
   }, [pan, zoom, page])
 
   // ── Canva-style hover outline tracking ─────────────────────
-  const setHoveredIfChanged = useCallback((nextId: string | null) => {
+  const setHoveredIfChanged = useCallback((nextId: string | null, node?: Konva.Node | null) => {
     if (hoveredIdRef.current !== nextId) {
       hoveredIdRef.current = nextId
-      setHoveredId(nextId)
+      if (!nextId) {
+        setHoveredMeta(null)
+      } else {
+        const nw = node?.width() ?? 0
+        const nh = node?.height() ?? 0
+        setHoveredMeta({
+          id: nextId,
+          w: nw > 0 ? nw : undefined,
+          h: nh > 0 ? nh : undefined,
+        })
+      }
     }
   }, [])
 
@@ -756,7 +941,7 @@ export default function CanvasStage() {
       }
       const target = e.target.findAncestors('.cv-element', true).at(-1)
       const id = target?.id() || null
-      setHoveredIfChanged(id)
+      setHoveredIfChanged(id, target)
     },
     [interactive, setHoveredIfChanged],
   )
@@ -768,6 +953,7 @@ export default function CanvasStage() {
   // ── right-click context menu ───────────────────────────────
   const handleContextMenu = (e: KonvaEventObject<PointerEvent>) => {
     e.evt.preventDefault()
+    if (performance.now() < suppressContextMenuUntilRef.current) return
     if (editingMode !== 'editing') return
     const curSelected = useEditorStore.getState().selectedIds
     // composite elements (image, chart, group…) hit an inner shape: walk up to
@@ -874,8 +1060,13 @@ export default function CanvasStage() {
 
   // ── render ─────────────────────────────────────────────────
   const bg = page.background
+  const bgImage = useLoadedImage(bg.type === 'image' ? bg.src : undefined)
   const bgProps =
-    bg.type === 'gradient' ? gradientProps(bg.from, bg.to, bg.angle, pw, ph) : { fill: bg.color }
+    bg.type === 'gradient'
+      ? gradientProps(bg.from, bg.to, bg.angle, pw, ph)
+      : bg.type === 'image'
+        ? { fill: bg.fallbackColor ?? '#FFFFFF' }
+        : { fill: bg.color }
 
   const editingText = editingTextId ? (page.elements.find((e) => e.id === editingTextId) as TextElement | undefined) : undefined
   const editingShapeEl = editingShapeId ? page.elements.find((e) => e.id === editingShapeId) : undefined
@@ -945,12 +1136,21 @@ export default function CanvasStage() {
     [selectedEls],
   )
 
-  const selectionBounds = useMemo(() => combinedBounds(selectedEls), [selectedEls])
+  const selectionBounds = useMemo(() => {
+    const adjusted = selectedEls.map((el) => {
+      if (el.type === 'text' && measuredSizes[el.id]) {
+        return { ...el, width: measuredSizes[el.id].w, height: measuredSizes[el.id].h }
+      }
+      return el
+    })
+    return combinedBounds(adjusted)
+  }, [selectedEls, measuredSizes])
 
   const hoveredEl = useMemo(() => {
-    if (!interactive || !hoveredId || selectedIds.includes(hoveredId)) return null
-    return page.elements.find((e) => e.id === hoveredId && e.visible !== false) ?? null
-  }, [interactive, hoveredId, selectedIds, page.elements])
+    const hid = hoveredMeta?.id
+    if (!interactive || !hid || selectedIds.includes(hid)) return null
+    return page.elements.find((e) => e.id === hid && e.visible !== false) ?? null
+  }, [interactive, hoveredMeta, selectedIds, page.elements])
 
   /** v0.15 (R1): apply a rich-text style patch to the CURRENT textarea
    *  selection (one live element patch — the editing session already owns
@@ -1030,10 +1230,21 @@ export default function CanvasStage() {
     ta.style.height = `${ta.scrollHeight}px`
   })
 
-  /** canva-style circle anchors on the transformer */
+  const singleSelectedText = selectedEls.length === 1 && selectedEls[0].type === 'text'
+
+  /** Canva-style circle corner anchors + vertical pill side handles for text reflow */
   const anchorStyleFunc = useCallback((anchor: Konva.Shape) => {
     const a = anchor as Konva.Rect
-    a.cornerRadius(a.width() / 2)
+    const name = a.name()
+    if (name.includes('middle-left') || name.includes('middle-right')) {
+      a.width(6 / zoom)
+      a.height(22 / zoom)
+      a.offsetX(3 / zoom)
+      a.offsetY(11 / zoom)
+      a.cornerRadius(3 / zoom)
+    } else {
+      a.cornerRadius(a.width() / 2)
+    }
     // white handles vanish on white slides without an outline
     a.strokeWidth(1 / zoom)
   }, [zoom])
@@ -1044,15 +1255,17 @@ export default function CanvasStage() {
       className="relative w-full h-full overflow-hidden"
       style={{
         touchAction: 'none',
-        cursor: copiedStyle
-          ? 'copy'
-          : tool === 'draw' && editingMode === 'editing'
-            ? 'crosshair'
-            : editingMode === 'viewing'
-              ? 'default'
-              : hoveredEl
-                ? 'pointer'
-                : undefined,
+        cursor: rightGrabReady
+          ? 'crosshair'
+          : copiedStyle
+            ? 'copy'
+            : tool === 'draw' && editingMode === 'editing'
+              ? 'crosshair'
+              : editingMode === 'viewing'
+                ? 'default'
+                : hoveredEl
+                  ? 'pointer'
+                  : undefined,
       }}
     >
       {containerSize.w > 0 && (
@@ -1069,10 +1282,29 @@ export default function CanvasStage() {
         >
           <Layer ref={layerRef}>
             <Rect x={pan.x} y={pan.y} width={pw * zoom} height={ph * zoom} {...bgProps} name="page-bg" />
+            {bg.type === 'image' && bgImage && (() => {
+              const iw = bgImage.naturalWidth || bgImage.width || pw
+              const ih = bgImage.naturalHeight || bgImage.height || ph
+              const s = Math.max((pw * zoom) / iw, (ph * zoom) / ih)
+              const dw = iw * s
+              const dh = ih * s
+              return (
+                <Group x={pan.x} y={pan.y} clipX={0} clipY={0} clipWidth={pw * zoom} clipHeight={ph * zoom}>
+                  <KonvaImage
+                    image={bgImage}
+                    x={(pw * zoom - dw) / 2}
+                    y={(ph * zoom - dh) / 2}
+                    width={dw}
+                    height={dh}
+                    name="page-bg"
+                  />
+                </Group>
+              )
+            })()}
             <Group key={fontEpoch} x={pan.x} y={pan.y} scaleX={zoom} scaleY={zoom}>
               {/* v0.18 (Wave 3): grid overlay — under the elements, never exported */}
               {gridLines.map((l, i) => (
-                <Line key={i} points={[l.x1, l.y1, l.x2, l.y2]} stroke="#B3B6C4" strokeWidth={1 / zoom} listening={false} perfectDrawEnabled={false} />
+                <Line key={i} name="editor-grid" points={[l.x1, l.y1, l.x2, l.y2]} stroke="#B3B6C4" strokeWidth={1 / zoom} listening={false} perfectDrawEnabled={false} />
               ))}
               {page.elements.map((el) => (
                 <ElementNode
@@ -1094,11 +1326,29 @@ export default function CanvasStage() {
               longer re-draw the content layer, and vice versa. */}
           <Layer>
             <Group x={pan.x} y={pan.y} scaleX={zoom} scaleY={zoom}>
+              {/* Paper/Page selection frame when the user clicked the slide paper */}
+              {pageSelected && selectedIds.length === 0 && (
+                <Rect
+                  x={0}
+                  y={0}
+                  width={pw}
+                  height={ph}
+                  stroke={SELECTION_COLOR}
+                  strokeWidth={2.5 / zoom}
+                  listening={false}
+                  perfectDrawEnabled={false}
+                />
+              )}
               <Transformer
                 ref={trRef}
                 keepRatio
                 rotateEnabled
                 flipEnabled={false}
+                enabledAnchors={
+                  singleSelectedText
+                    ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']
+                    : undefined
+                }
                 boundBoxFunc={(oldBox, newBox) => (newBox.width < 8 || newBox.height < 8 ? oldBox : newBox)}
                 // canva-measured selection chrome: #7630D7 2px border + white circle handles
                 borderStroke={SELECTION_COLOR}
@@ -1137,14 +1387,18 @@ export default function CanvasStage() {
                   )
                 }
                 const centered = hoveredEl.type === 'ellipse' || hoveredEl.type === 'star' || hoveredEl.type === 'polygon'
+                // Use live Konva node dims for text so hover box BEFORE click matches Transformer box AFTER click
+                const hw = hoveredEl.type === 'text' && hoveredMeta?.w ? hoveredMeta.w : hoveredEl.width
+                const hh = hoveredEl.type === 'text' && hoveredMeta?.h ? hoveredMeta.h : hoveredEl.height
+                const pad = 2 / zoom
                 return (
                   <Rect
-                    x={centered ? hoveredEl.x + hoveredEl.width / 2 : hoveredEl.x}
-                    y={centered ? hoveredEl.y + hoveredEl.height / 2 : hoveredEl.y}
-                    offsetX={centered ? hoveredEl.width / 2 : 0}
-                    offsetY={centered ? hoveredEl.height / 2 : 0}
-                    width={hoveredEl.width}
-                    height={hoveredEl.height}
+                    x={centered ? hoveredEl.x + hw / 2 : hoveredEl.x}
+                    y={centered ? hoveredEl.y + hh / 2 : hoveredEl.y}
+                    offsetX={centered ? hw / 2 + pad : pad}
+                    offsetY={centered ? hh / 2 + pad : pad}
+                    width={hw + pad * 2}
+                    height={hh + pad * 2}
                     rotation={hoveredEl.rotation}
                     stroke="#8B3DFF"
                     strokeWidth={1.75 / zoom}
@@ -1177,21 +1431,23 @@ export default function CanvasStage() {
                     )
                   }
                   const centered = el.type === 'ellipse' || el.type === 'star' || el.type === 'polygon'
+                  const ew = el.type === 'text' && measuredSizes[el.id] ? measuredSizes[el.id].w : el.width
+                  const eh = el.type === 'text' && measuredSizes[el.id] ? measuredSizes[el.id].h : el.height
                   return (
                     <Group
                       key={`ms-${el.id}`}
-                      x={centered ? el.x + el.width / 2 : el.x}
-                      y={centered ? el.y + el.height / 2 : el.y}
-                      offsetX={centered ? el.width / 2 : 0}
-                      offsetY={centered ? el.height / 2 : 0}
+                      x={centered ? el.x + ew / 2 : el.x}
+                      y={centered ? el.y + eh / 2 : el.y}
+                      offsetX={centered ? ew / 2 : 0}
+                      offsetY={centered ? eh / 2 : 0}
                       rotation={el.rotation}
                       listening={false}
                     >
                       <Rect
                         x={0}
                         y={0}
-                        width={el.width}
-                        height={el.height}
+                        width={ew}
+                        height={eh}
                         fill="rgba(2, 192, 204, 0.08)"
                         stroke="#02C0CC"
                         strokeWidth={1.5 / zoom}
@@ -1430,6 +1686,45 @@ export default function CanvasStage() {
                   <Rect key={i} x={0} y={g.position} width={pw} height={2 / zoom} fill={GUIDE_COLOR} listening={false} />
                 )
               )}
+              {/* Feature 7: Canva-style smart spacing distance badges (px) while dragging */}
+              {spacingBadges.map((b, i) => {
+                const mx = (b.x1 + b.x2) / 2
+                const my = (b.y1 + b.y2) / 2
+                const label = `${b.distance}px`
+                const pillW = Math.max(30, label.length * 6.5 + 10) / zoom
+                const pillH = 16 / zoom
+                return (
+                  <Group key={`sp-${i}`} listening={false}>
+                    <Line
+                      points={[b.x1, b.y1, b.x2, b.y2]}
+                      stroke="#FF3B8B"
+                      strokeWidth={1.25 / zoom}
+                      dash={[3 / zoom, 2 / zoom]}
+                      perfectDrawEnabled={false}
+                    />
+                    <Rect
+                      x={mx - pillW / 2}
+                      y={my - pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      cornerRadius={4 / zoom}
+                      fill="#FF3B8B"
+                      perfectDrawEnabled={false}
+                    />
+                    <KonvaText
+                      x={mx - pillW / 2}
+                      y={my - pillH / 2 + 2.5 / zoom}
+                      width={pillW}
+                      text={label}
+                      fontSize={10 / zoom}
+                      fontStyle="bold"
+                      fill="#FFFFFF"
+                      align="center"
+                      perfectDrawEnabled={false}
+                    />
+                  </Group>
+                )
+              })}
               {/* v0.3.1: manual ruler guides — draggable; double-click or drag off-page to delete */}
               {showRulers && manualGuides.map((g) =>
                 g.axis === 'x' ? (
@@ -1689,6 +1984,127 @@ export default function CanvasStage() {
           />
         </>
       )}
+
+      {/* Feature 10: Locked page indicator pill with 1-click unlock */}
+      {pageLocked && (
+        <div
+          data-testid="page-locked-banner"
+          className="absolute top-3 left-3 z-30 flex items-center gap-2 rounded-full border border-[#FFD166]/40 bg-[#1B1D24]/95 px-3 py-1.5 text-[11.5px] font-medium text-[#FFD166] shadow-lg backdrop-blur-md"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <Lock size={12} />
+          <span>Halaman dikunci</span>
+          <button
+            type="button"
+            onClick={() => setPageLocked(currentPage, false)}
+            className="rounded-full bg-[#FFD166]/20 hover:bg-[#FFD166]/30 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors"
+          >
+            Buka kunci
+          </button>
+        </div>
+      )}
+
+      {/* Feature 8: Inline Group Child Editor (edit child text/color/delete without ungrouping) */}
+      {editingGroupId && (() => {
+        const grp = page.elements.find((e) => e.id === editingGroupId && e.type === 'group') as GroupElement | undefined
+        if (!grp) return null
+        const activeChild = grp.children.find((c) => c.id === activeGroupChildId) ?? grp.children[0]
+        const cx = pan.x + (grp.x + grp.width / 2) * zoom
+        const top = Math.max(66, Math.min(containerSize.h - 210, pan.y + grp.y * zoom - 150))
+        const left = Math.max(170, Math.min(containerSize.w - 170, cx))
+        return (
+          <div
+            data-testid="group-child-editor"
+            className="absolute z-30 -translate-x-1/2 w-[320px] rounded-2xl border border-[#A855F7]/45 bg-[#1B1D24]/98 p-3 text-white shadow-[0_14px_38px_rgba(0,0,0,0.55)] backdrop-blur-md"
+            style={{ left, top }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-[#C4B5FD]">
+                Edit isi Group ({grp.children.length} objek)
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingGroupId(null)}
+                className="h-6 px-2 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-semibold"
+              >
+                Selesai
+              </button>
+            </div>
+            <div className="flex gap-1 overflow-x-auto cv-scroll pb-1.5 mb-2">
+              {grp.children.map((c, idx) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setActiveGroupChildId(c.id)}
+                  className={`shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium border transition-colors ${
+                    activeChild?.id === c.id
+                      ? 'border-[#02C0CC] bg-[#02C0CC]/20 text-white'
+                      : 'border-white/10 bg-white/[0.04] text-white/65 hover:text-white'
+                  }`}
+                >
+                  {idx + 1}. {c.type === 'text' ? (c.text.slice(0, 14) || 'Text') : c.type}
+                </button>
+              ))}
+            </div>
+            {activeChild && (
+              <div className="space-y-2">
+                {activeChild.type === 'text' && (
+                  <input
+                    value={activeChild.text}
+                    onChange={(e) => updateGroupChild(grp.id, activeChild.id, { text: e.target.value }, true)}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    className="w-full h-8 rounded-lg bg-white/[0.07] border border-white/15 px-2.5 text-xs text-white outline-none focus:border-[#02C0CC]"
+                    aria-label="Group child text"
+                  />
+                )}
+                {(activeChild.type === 'rect' || activeChild.type === 'ellipse' || activeChild.type === 'triangle' || activeChild.type === 'star' || activeChild.type === 'polygon') && (
+                  <input
+                    value={activeChild.text ?? ''}
+                    placeholder="Label teks pada shape…"
+                    onChange={(e) => updateGroupChild(grp.id, activeChild.id, { text: e.target.value || undefined }, true)}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    className="w-full h-8 rounded-lg bg-white/[0.07] border border-white/15 px-2.5 text-xs text-white placeholder:text-white/35 outline-none focus:border-[#02C0CC]"
+                    aria-label="Group child shape label"
+                  />
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  {'fill' in activeChild && typeof activeChild.fill === 'string' && (
+                    <label className="flex items-center gap-1.5 text-[11px] text-white/75 cursor-pointer">
+                      <span>Warna</span>
+                      <input
+                        type="color"
+                        value={/^#[0-9a-f]{6}$/i.test(activeChild.fill) ? activeChild.fill : '#7630D7'}
+                        onChange={(e) => updateGroupChild(grp.id, activeChild.id, { fill: e.target.value }, true)}
+                        className="h-6 w-8 rounded border border-white/20 bg-transparent cursor-pointer"
+                      />
+                    </label>
+                  )}
+                  {activeChild.type === 'line' && (
+                    <label className="flex items-center gap-1.5 text-[11px] text-white/75 cursor-pointer">
+                      <span>Garis</span>
+                      <input
+                        type="color"
+                        value={/^#[0-9a-f]{6}$/i.test(activeChild.stroke) ? activeChild.stroke : '#1E3A8A'}
+                        onChange={(e) => updateGroupChild(grp.id, activeChild.id, { stroke: e.target.value }, true)}
+                        className="h-6 w-8 rounded border border-white/20 bg-transparent cursor-pointer"
+                      />
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => updateGroupChild(grp.id, activeChild.id, null)}
+                    className="ml-auto h-7 px-2 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-[11px] text-red-300 flex items-center gap-1"
+                    title="Hapus elemen ini dari group"
+                  >
+                    <Trash2 size={11} /> Hapus anak
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      })()}
 
       {/* Canva-style floating quick-action pill directly above selected object(s) */}
       {interactive &&

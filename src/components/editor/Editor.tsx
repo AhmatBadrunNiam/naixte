@@ -2,17 +2,20 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { X, Keyboard, Eye } from 'lucide-react'
+import { X, Keyboard, Eye, Replace } from 'lucide-react'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore, type PanelId } from '@/store/editor-store'
 import { readPastedElements, capturePastedImage, fileFromClipboard } from '@/lib/clipboard/system-clipboard'
 import { TopBar } from './TopBar'
 import { LeftRail } from './LeftRail'
-import { ContextToolbar } from './PropertiesBar'
+import { ContextToolbar, PageContextToolbar } from './PropertiesBar'
 import { PageBar } from './PageBar'
 import { ZoomControls } from './ZoomControls'
 import { PreviewOverlay } from './PreviewOverlay'
 import { PresenterOverlay } from './PresenterOverlay'
+import { GridViewOverlay } from './GridViewOverlay'
+import { FindReplaceDialog } from './FindReplaceDialog'
+import { QuickInsertPalette } from './QuickInsertPalette'
 import { TemplatesPanel } from './panels/TemplatesPanel'
 import { ElementsPanel } from './panels/ElementsPanel'
 import { DiagramsPanel } from './panels/DiagramsPanel'
@@ -26,6 +29,7 @@ import { ToolsPanel } from './panels/ToolsPanel'
 import { ProjectsPanel } from './panels/ProjectsPanel'
 import { AppsPanel } from './panels/AppsPanel'
 import { BackgroundPanel } from './panels/BackgroundPanel'
+import { EditPagePanel } from './panels/EditPagePanel'
 import { LayersPanel } from './panels/LayersPanel'
 import { captureThumbnail, canvasBridge } from './canvas/canvas-bridge'
 import { CropDialog } from './CropDialog'
@@ -61,7 +65,8 @@ const PANEL_TITLES: Record<Exclude<PanelId, null>, string> = {
   tools: 'Tools',
   projects: 'Projects',
   apps: 'Apps',
-  background: 'Background',
+  background: 'Replace',
+  'edit-page': 'Edit Page',
   layers: 'Layers',
 }
 
@@ -86,6 +91,10 @@ const SHORTCUTS: [string, string][] = [
   ['V', 'Select tool'],
   ['Shift + R', 'Show / hide rulers'],
   ['Drag from a ruler', 'Pull out a guide line'],
+  ['Ctrl + F', 'Find & replace text across slides'],
+  ['/', 'Quick insert element / diagram'],
+  ['Alt + drag', 'Duplicate element while dragging'],
+  ['Double-click group', 'Edit child inside group'],
   ['Escape', 'Deselect / close'],
   ['Ctrl + mouse wheel', 'Zoom at cursor'],
 ]
@@ -105,6 +114,9 @@ export default function Editor() {
   const isMobile = useIsMobile()
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const selectedIds = useEditorStore((s) => s.selectedIds)
+  const pageSelected = useEditorStore((s) => s.pageSelected)
+  const replacingElementId = useEditorStore((s) => s.replacingElementId)
+  const setReplacingElementId = useEditorStore((s) => s.setReplacingElementId)
   const commentsOpen = useEditorStore((s) => s.commentsOpen)
   const animateOpen = useEditorStore((s) => s.animateOpen)
   const setAnimateOpen = useEditorStore((s) => s.setAnimateOpen)
@@ -298,6 +310,26 @@ export default function Editor() {
       const state = useEditorStore.getState()
 
       if (e.key === 'Escape') {
+        if (state.quickInsertOpen) {
+          state.setQuickInsertOpen(false)
+          return
+        }
+        if (state.findReplaceOpen) {
+          state.setFindReplaceOpen(false)
+          return
+        }
+        if (state.gridViewOpen) {
+          state.setGridViewOpen(false)
+          return
+        }
+        if (state.editingGroupId) {
+          state.setEditingGroupId(null)
+          return
+        }
+        if (state.replacingElementId) {
+          state.setReplacingElementId(null)
+          return
+        }
         if (state.copiedStyle) {
           state.clearCopiedStyle()
           return
@@ -305,7 +337,20 @@ export default function Editor() {
         state.clearSelection()
         return
       }
+      // Feature 2: Ctrl+F opens Find & Replace across all slides
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        state.setFindReplaceOpen(true)
+        return
+      }
       if (isTyping()) return
+
+      // Feature 5: `/` opens Canva-style Quick-Insert command palette
+      if (!mod && !e.altKey && e.key === '/' && !state.readOnly) {
+        e.preventDefault()
+        state.setQuickInsertOpen(true)
+        return
+      }
 
       // v0.3.1: Shift+R toggles rulers & guides
       if (!mod && e.shiftKey && e.key.toLowerCase() === 'r') {
@@ -535,6 +580,7 @@ export default function Editor() {
       case 'projects': return <ProjectsPanel />
       case 'apps': return <AppsPanel />
       case 'background': return <BackgroundPanel />
+      case 'edit-page': return <EditPagePanel />
       case 'layers': return <LayersPanel />
       default: return null
     }
@@ -595,11 +641,31 @@ export default function Editor() {
 
         {/* canvas workspace */}
         <main className="flex-1 relative min-w-0 min-h-0" aria-label="Design canvas">
-          {/* Canva-2026 floating contextual object properties bar centered at top of canvas */}
-          {!isMobile && selectedIds.length > 0 && (
+          {/* Canva-2026 floating contextual toolbar (Object OR Page/Paper) centered at top of canvas */}
+          {!isMobile && (selectedIds.length > 0 || pageSelected) && (
             <div className="hidden md:flex pointer-events-none absolute inset-x-3 top-3 z-30 justify-center">
               <div className="pointer-events-auto max-w-full" onMouseDown={(e) => e.stopPropagation()}>
-                <ContextToolbar variant="floating" />
+                {selectedIds.length > 0 ? <ContextToolbar variant="floating" /> : <PageContextToolbar />}
+              </div>
+            </div>
+          )}
+          {/* Active Replace-in-place mode banner */}
+          {replacingElementId && (
+            <div className="pointer-events-none absolute inset-x-3 top-16 z-30 flex justify-center">
+              <div
+                data-testid="replace-mode-banner"
+                className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#A855F7]/40 bg-[#1B1328]/95 px-3.5 py-1.5 text-[11.5px] font-medium text-[#E9D5FF] shadow-[0_6px_22px_rgba(0,0,0,0.45)] backdrop-blur-md"
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <Replace size={13} className="text-[#02C0CC] shrink-0" />
+                <span>Mode Replace aktif — klik objek baru di panel kiri (ukuran &amp; posisi tetap sama)</span>
+                <button
+                  type="button"
+                  onClick={() => setReplacingElementId(null)}
+                  className="ml-1 rounded-full bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors"
+                >
+                  Batal
+                </button>
               </div>
             </div>
           )}
@@ -640,6 +706,10 @@ export default function Editor() {
       <PreviewOverlay />
       {/* v0.18 (Wave 3): present with speaker notes */}
       <PresenterOverlay />
+      {/* Canva-parity overlays: Grid View, Find & Replace, / Quick-Insert */}
+      <GridViewOverlay />
+      <FindReplaceDialog />
+      <QuickInsertPalette />
 
       {/* v0.3.1: image crop dialog */}
       {cropElement && (

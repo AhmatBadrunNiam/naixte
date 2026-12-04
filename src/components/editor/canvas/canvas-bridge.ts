@@ -28,13 +28,15 @@ export const canvasBridge: {
   captureThumbnail: null,
 }
 
-function nextFrame(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-}
-
 /**
- * Capture the current stage page as a dataURL, cropped & clipped to the page
- * bounds at the given output scale. Must be called while the desired page is shown.
+ * Capture the current stage page as a dataURL, cropped to the page bounds at
+ * the given output scale. Must be called while the desired page is shown.
+ *
+ * Uses `layer.toDataURL({ x, y, width, height })` directly on the content layer
+ * without mutating `layer.clip(...)` — Konva's offscreen `SceneCanvas` already
+ * clips strictly to `{ x, y, width, height }`, and never mutating the live
+ * layer's clip prevents autosave / zoom from ever leaving the editor clipped
+ * to a stale box.
  */
 export async function captureStage(opts: {
   pixelScale: number
@@ -51,32 +53,27 @@ export async function captureStage(opts: {
     height: pageHeight * zoom,
   }
 
-  // clip the elements layer to the page rect (in stage/screen coords)
-  const prevClip = layer.clip()
-  layer.clip({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
-  layer.batchDraw()
-  await nextFrame()
-
-  // selection handles never belong in the picture (same tick, so no flicker)
-  const handles = stage.find('Transformer').filter((t) => t.visible())
-  handles.forEach((t) => t.hide())
-  const url = stage.toDataURL({
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-    pixelRatio: opts.pixelScale / zoom,
-    mimeType: opts.mimeType ?? 'image/png',
-    quality: opts.quality ?? 0.92,
-  })
-
-  handles.forEach((t) => t.show())
-
-  // restore clip state
-  if (prevClip) layer.clip(prevClip)
-  else layer.clip(null)
-  layer.batchDraw()
-  return url
+  // Editor grid overlay lives in the content layer under elements — hide during capture.
+  const gridNodes = layer.find('.editor-grid').filter((n) => n.visible())
+  gridNodes.forEach((n) => n.hide())
+  try {
+    // Ensure any stale clip on the live layer is cleared before rendering.
+    layer.clip(null)
+    return layer.toDataURL({
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      pixelRatio: opts.pixelScale / zoom,
+      mimeType: opts.mimeType ?? 'image/png',
+      quality: opts.quality ?? 0.92,
+    })
+  } finally {
+    if (gridNodes.length) {
+      gridNodes.forEach((n) => n.show())
+      layer.batchDraw()
+    }
+  }
 }
 
 /** Small thumbnail capture (max ~360px wide). */

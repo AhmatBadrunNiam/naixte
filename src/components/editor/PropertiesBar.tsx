@@ -11,12 +11,14 @@ import {
   FlipHorizontal, FlipVertical, Sun, Contrast, Palette, RotateCcw, Replace, Lock, LockOpen,
   Layers, SquareDashed, Crop, Spline, Table2, Rows3, Columns3, Trash, Upload, ExternalLink,
   Music, Film, Play, Repeat, Volume2, VolumeX, SlidersHorizontal, Activity, Puzzle, LayoutGrid, Wand2,
-  BarChart3, LineChart, PieChart, ScatterChart, List, ListOrdered, Languages, Shrink, Hexagon, Shapes, Zap, PaintRoller,
+  BarChart3, LineChart, PieChart, ScatterChart, List, ListOrdered, Languages, Shrink, Hexagon, Shapes, Zap, PaintRoller, Image as ImageIcon, X,
 } from 'lucide-react'
 import { useEditorStore, selectedElements, currentPageData } from '@/store/editor-store'
 import type { AudioElement, ChartElement, ChartSeries, ConnectorRouting, EmbedElement, FrameElement, ImageElement, LineElement, LineEndCap, PluginElement, ShapeElement, StickerElement, StrokeDashStyle, TableElement, TextElement, VideoElement, AnyElement, FrameShape, ChartKind } from '@/lib/types'
 import { effectiveDashStyle, effectiveEndCap, effectiveStartCap, toSmartPatch } from '@/lib/connectors'
-import { FRAME_SHAPES, isGroup, CHART_KINDS, CHART_KIND_LABELS } from '@/lib/types'
+import { FRAME_SHAPES, isGroup, CHART_KINDS, CHART_KIND_LABELS, createImageElement } from '@/lib/types'
+import { readImageFile } from './add-element'
+import { pageHoldDuration } from '@/lib/animations'
 import { CHART_PALETTE, MAX_CHART_LABELS, MAX_CHART_SERIES, CHART_VALUE_LIMIT } from '@/lib/chart-geometry'
 import { TEXT_EFFECTS } from '@/lib/types'
 import { beatSourceOf } from '@/lib/media/beat-detect'
@@ -97,27 +99,114 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
       aria-label="Selected element common controls"
       style={{ scrollbarWidth: 'none' }}
     >
-      {/* ── multi-select ─────────────────────────────────────── */}
-      {isMulti ? (
-        <>
-          <span className="text-[12px] font-semibold text-white/85 px-2 shrink-0">{sel.length} selected</span>
-          <TBtn onClick={() => state.groupSelection()} disabled={!canGroup} title="Group (Ctrl+G)" ariaLabel="Group">
-            <Group size={15} />
-          </TBtn>
-          <TBtn onClick={() => state.ungroupSelection()} disabled={!canUngroup} title="Ungroup (Ctrl+Shift+G)" ariaLabel="Ungroup">
-            <Ungroup size={15} />
-          </TBtn>
-          <Divider />
-          <PositionPopover ids={ids} count={sel.length} />
-          <Divider />
-          <TBtn onClick={() => state.duplicateSelection()} title="Duplicate (Ctrl+D)" ariaLabel="Duplicate">
-            <CopyPlus size={15} />
-          </TBtn>
-          <TBtn onClick={() => state.deleteSelection()} title="Delete (Del)" ariaLabel="Delete" danger>
-            <Trash2 size={15} />
-          </TBtn>
-        </>
-      ) : text ? (
+      {/* ── multi-select (Feature 4: Batch Edit + Feature 7: Tidy Up) ── */}
+      {isMulti ? (() => {
+        const hasTextLike = sel.some((e) => e.type === 'text' || ['rect', 'ellipse', 'triangle', 'star', 'polygon', 'path'].includes(e.type))
+        const firstText = sel.find((e) => e.type === 'text') as TextElement | undefined
+        const sampleColor =
+          first.type === 'text'
+            ? first.fill
+            : first.type === 'line' || first.type === 'stroke'
+              ? first.stroke
+              : first.type === 'image'
+                ? (first.tintColor ?? '#7630D7')
+                : 'fill' in first && typeof first.fill === 'string'
+                  ? first.fill
+                  : '#7630D7'
+        const avgOpacity = Math.round((sel.reduce((s, e) => s + e.opacity, 0) / sel.length) * 100)
+        return (
+          <>
+            <span className="text-[12px] font-semibold text-white/85 px-2 shrink-0">{sel.length} selected</span>
+            <ColorMenu
+              value={sampleColor}
+              onChange={(c, committed) => state.batchStyleSelection({ color: c }, !committed)}
+              title="Batch colour (all selected)"
+            />
+            {hasTextLike && (
+              <>
+                <FontDropdown
+                  value={firstText?.fontFamily ?? 'Poppins'}
+                  onChange={(f) => state.batchStyleSelection({ fontFamily: f })}
+                />
+                <div className="flex items-center shrink-0">
+                  <TBtn
+                    onClick={() => state.batchStyleSelection({ fontSize: Math.max(8, (firstText?.fontSize ?? 18) - 2) })}
+                    title="Decrease font size (all selected)"
+                    ariaLabel="Batch decrease font size"
+                    className="!rounded-r-none"
+                  >
+                    <Minus size={13} />
+                  </TBtn>
+                  <span className="h-8 px-1.5 bg-white/[0.06] border-y border-white/10 text-white/85 text-[11.5px] flex items-center tabular-nums">
+                    {Math.round(firstText?.fontSize ?? 18)}
+                  </span>
+                  <TBtn
+                    onClick={() => state.batchStyleSelection({ fontSize: Math.min(200, (firstText?.fontSize ?? 18) + 2) })}
+                    title="Increase font size (all selected)"
+                    ariaLabel="Batch increase font size"
+                    className="!rounded-l-none"
+                  >
+                    <Plus size={13} />
+                  </TBtn>
+                </div>
+                <TBtn
+                  onClick={() => state.batchStyleSelection({ bold: !(firstText?.bold ?? false) })}
+                  dataActive={firstText?.bold}
+                  title="Batch Bold"
+                  ariaLabel="Batch Bold"
+                >
+                  <Bold size={14} />
+                </TBtn>
+              </>
+            )}
+            <ToolbarPopover
+              trigger={(open) => (
+                <button className="cv-tbtn" data-active={open} aria-label="Batch transparency" title="Batch transparency">
+                  <Percent size={14} />
+                </button>
+              )}
+            >
+              <SliderRow
+                label="Transparency (all selected)"
+                value={avgOpacity}
+                min={0}
+                max={100}
+                step={1}
+                onChange={(v) => state.batchStyleSelection({ opacity: v / 100 }, true)}
+                onCommit={() => state.batchStyleSelection({ opacity: avgOpacity / 100 }, false)}
+                format={(v) => `${100 - v}% transparent`}
+              />
+            </ToolbarPopover>
+            <Divider />
+            <button
+              type="button"
+              data-testid="tidy-up-btn"
+              onClick={() => state.tidyUpSelection('auto')}
+              className="cv-tbtn gap-1 !px-2.5 text-[#02C0CC]"
+              title="Tidy up — rata & jarak seragam otomatis"
+              aria-label="Tidy up selection"
+            >
+              <Sparkles size={13} />
+              <span className="text-[12px] font-medium">Tidy up</span>
+            </button>
+            <TBtn onClick={() => state.groupSelection()} disabled={!canGroup} title="Group (Ctrl+G)" ariaLabel="Group">
+              <Group size={15} />
+            </TBtn>
+            <TBtn onClick={() => state.ungroupSelection()} disabled={!canUngroup} title="Ungroup (Ctrl+Shift+G)" ariaLabel="Ungroup">
+              <Ungroup size={15} />
+            </TBtn>
+            <Divider />
+            <PositionPopover ids={ids} count={sel.length} />
+            <Divider />
+            <TBtn onClick={() => state.duplicateSelection()} title="Duplicate (Ctrl+D)" ariaLabel="Duplicate">
+              <CopyPlus size={15} />
+            </TBtn>
+            <TBtn onClick={() => state.deleteSelection()} title="Delete (Del)" ariaLabel="Delete" danger>
+              <Trash2 size={15} />
+            </TBtn>
+          </>
+        )
+      })() : text ? (
         <>
           <FontDropdown value={text.fontFamily} onChange={(f) => update(ids, { fontFamily: f })} />
           {/* size stepper */}
@@ -589,6 +678,7 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
               <Layers size={13} /> Group
             </span>
           )}
+          {(shape || sticker) && <ReplaceElementPopover el={first} />}
           <ToolbarPopover trigger={(open) => (
             <button className="cv-tbtn" data-active={open} aria-label="Transparency" title="Transparency">
               <Percent size={14} />
@@ -604,9 +694,15 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
         </>
       ) : image ? (
         <>
+          <ImageTintPopover el={image} ids={ids} />
+          <ReplaceElementPopover el={image} />
+          <Divider />
           <TBtn onClick={() => state.openCrop(image.id)} title="Crop image" ariaLabel="Crop image">
             <Crop size={14} />
           </TBtn>
+          <ImageFlipPopover el={image} ids={ids} />
+          <ImageBorderRadiusPopover el={image} ids={ids} />
+          <ImageShadowPopover el={image} ids={ids} />
           {/* v0.18 (Wave 3): shape masks */}
           <MaskPopover el={image} ids={ids} />
           <ImageAdjustPopover el={image} ids={ids} />
@@ -663,6 +759,7 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
           <span className="text-[12px] font-semibold text-white/85 px-2 shrink-0 flex items-center gap-1.5">
             <SquareDashed size={13} /> Frame
           </span>
+          <ReplaceElementPopover el={frame} />
           <FrameToolbar frame={frame} ids={ids} />
           <Divider />
           <PositionPopover ids={ids} count={1} element={first} />
@@ -806,6 +903,104 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
           <PaintRoller size={14} />
         </TBtn>
       )}
+    </div>
+  )
+}
+
+/** Canva-2026 floating Page/Paper toolbar: shown when the user clicks the slide paper background. */
+export function PageContextToolbar() {
+  const state = useEditorStore()
+  const page = currentPageData(state)
+  if (!page) return null
+  const bg = page.background
+  const solidVal = bg.type === 'solid' ? bg.color : bg.type === 'image' ? (bg.fallbackColor ?? '#FFFFFF') : bg.from
+  const gradVal = bg.type === 'gradient' ? { type: 'linear' as const, from: bg.from, to: bg.to, angle: bg.angle } : null
+  const holdSec = pageHoldDuration(page).toFixed(1)
+
+  return (
+    <div
+      data-testid="floating-page-toolbar"
+      className="flex items-center gap-0.5 min-w-0 overflow-x-auto cv-scroll-dark h-11 px-2 rounded-2xl bg-[#1B1D24]/95 border border-white/15 shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-md"
+      aria-label="Selected page controls"
+      style={{ scrollbarWidth: 'none' }}
+    >
+      <button
+        className="cv-tbtn gap-1.5 !px-3 shrink-0"
+        data-active={state.panel === 'edit-page' ? 'true' : undefined}
+        onClick={() => state.setPanel('edit-page')}
+        aria-label="Edit page"
+        title="Edit page tools & styles"
+      >
+        <Wand2 size={13} className="text-[#02C0CC]" />
+        <span className="text-[12px]">Edit</span>
+      </button>
+      <button
+        className="cv-tbtn gap-1.5 !px-3 shrink-0"
+        data-active={state.panel === 'background' ? 'true' : undefined}
+        onClick={() => state.setPanel('background')}
+        aria-label="Replace page background"
+        title="Replace page background"
+      >
+        <Replace size={13} />
+        <span className="text-[12px]">Replace</span>
+      </button>
+      <Divider />
+      <button
+        className="cv-tbtn gap-1 !px-2 shrink-0 text-white/80"
+        onClick={() => state.setAnimateOpen(true)}
+        title="Page timing & transition"
+        aria-label="Page duration"
+      >
+        <span className="text-[11.5px] tabular-nums">{holdSec}s</span>
+      </button>
+      <ColorMenu
+        value={solidVal}
+        gradient={gradVal}
+        onChange={(c) => state.setPageBackground({ type: 'solid', color: c })}
+        onGradient={(g) =>
+          state.setPageBackground(
+            g ? { type: 'gradient', from: g.from, to: g.to, angle: g.angle } : { type: 'solid', color: solidVal }
+          )
+        }
+        title="Background colour"
+      />
+      <Divider />
+      <button
+        className="cv-tbtn gap-1 !px-2.5 shrink-0"
+        data-active={state.animateOpen ? 'true' : undefined}
+        onClick={() => state.setAnimateOpen(!state.animateOpen)}
+        aria-label="Animate page"
+        title="Page animations & transitions"
+      >
+        <Zap size={13} className="text-[#02C0CC]" />
+        <span className="text-[12px]">Animate</span>
+      </button>
+      <button
+        className="cv-tbtn gap-1 !px-2.5 shrink-0"
+        data-active={state.panel === 'layers' ? 'true' : undefined}
+        onClick={() => state.setPanel('layers')}
+        aria-label="Page layers"
+        title="Position & layers"
+      >
+        <Layers size={13} />
+        <span className="text-[12px]">Position</span>
+      </button>
+      <Divider />
+      <TBtn
+        onClick={() => state.setPageLocked(state.currentPage, !page.locked)}
+        dataActive={page.locked === true}
+        title={page.locked ? 'Unlock page' : 'Lock page'}
+        ariaLabel={page.locked ? 'Unlock page' : 'Lock page'}
+      >
+        {page.locked ? <Lock size={13} className="text-[#FFD166]" /> : <LockOpen size={13} />}
+      </TBtn>
+      <TBtn
+        onClick={() => state.setPageBackground({ type: 'solid', color: '#FFFFFF' })}
+        title="Reset page background to white"
+        ariaLabel="Reset background"
+      >
+        <RotateCcw size={13} />
+      </TBtn>
     </div>
   )
 }
@@ -1095,12 +1290,13 @@ function PositionPopover({ ids, count, element }: { ids: string[]; count: number
         </div>
       </div>
 
-      {count >= 3 && (
+      {count >= 2 && (
         <div className="border-t border-white/[0.08] pt-2 mb-2.5">
-          <div className="text-[10px] font-semibold text-white/45 uppercase tracking-wide mb-1.5">Distribute</div>
+          <div className="text-[10px] font-semibold text-white/45 uppercase tracking-wide mb-1.5">Space evenly</div>
           <div className="grid grid-cols-3 gap-1">
-            <IconTile icon={<AlignHorizontalDistributeCenter size={15} />} label="Spacing H" onClick={() => store.distributeElements(ids, 'x')} />
-            <IconTile icon={<AlignVerticalDistributeCenter size={15} />} label="Spacing V" onClick={() => store.distributeElements(ids, 'y')} />
+            <IconTile icon={<Sparkles size={15} className="text-[#02C0CC]" />} label="Tidy up" onClick={() => store.tidyUpSelection('auto')} />
+            {count >= 3 && <IconTile icon={<AlignHorizontalDistributeCenter size={15} />} label="Spacing H" onClick={() => store.distributeElements(ids, 'x')} />}
+            {count >= 3 && <IconTile icon={<AlignVerticalDistributeCenter size={15} />} label="Spacing V" onClick={() => store.distributeElements(ids, 'y')} />}
           </div>
         </div>
       )}
@@ -1803,5 +1999,437 @@ function ChartDataEditor({ chart, ids }: { chart: ChartElement; ids: string[] })
         </span>
       </div>
     </div>
+  )
+}
+
+const IMAGE_TINT_SWATCHES = [
+  '#1F2937', '#475569', '#94A3B8', '#FFFFFF',
+  '#1D4ED8', '#2563EB', '#02C0CC', '#0D9488',
+  '#16A34A', '#65A30D', '#EAB308', '#F97316',
+  '#DC2626', '#EC4899', '#7630D7', '#4F46E5',
+]
+
+/** Image Color / Tint popover — recolors silhouettes/graphics cleanly & tints photos */
+function ImageTintPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
+  const update = useEditorStore((s) => s.updateElements)
+  const updateLive = useEditorStore((s) => s.updateElementsLive)
+  const activeColor = el.tintColor ?? null
+  const opacityPct = Math.round((el.tintOpacity ?? 1) * 100)
+
+  const pickColor = (hex: string, commit: boolean) => {
+    const patch = { tintColor: hex, tintOpacity: el.tintOpacity ?? 1 }
+    if (commit) update(ids, patch)
+    else updateLive(ids, patch)
+  }
+
+  return (
+    <ToolbarPopover
+      width={256}
+      trigger={(open) => (
+        <button
+          className="cv-tbtn gap-1.5 !px-2.5"
+          data-active={open || Boolean(activeColor)}
+          data-testid="image-tint-btn"
+          aria-label="Color image"
+          title="Ubah warna / tint gambar"
+        >
+          <span
+            className="h-4 w-4 rounded-full border border-white/35 shrink-0"
+            style={{
+              background: activeColor
+                ? activeColor
+                : 'conic-gradient(#FF5C8A, #F97316, #FACC15, #22C55E, #02C0CC, #7630D7, #FF5C8A)',
+            }}
+          />
+          <span className="text-[12px] font-medium">Color</span>
+        </button>
+      )}
+    >
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-white/55">Image color / tint</span>
+        {activeColor && (
+          <button
+            type="button"
+            onClick={() => update(ids, { tintColor: null, tintOpacity: undefined })}
+            className="flex items-center gap-1 text-[11px] text-[#02C0CC] hover:text-white transition-colors"
+            title="Kembalikan warna asli"
+          >
+            <RotateCcw size={11} /> Reset
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-8 gap-1.5 mb-2.5">
+        {IMAGE_TINT_SWATCHES.map((hex) => {
+          const selected = activeColor?.toLowerCase() === hex.toLowerCase()
+          return (
+            <button
+              key={hex}
+              type="button"
+              onClick={() => pickColor(hex, true)}
+              className="cv-swatch h-6 w-6"
+              data-selected={selected ? 'true' : undefined}
+              style={{ background: hex }}
+              aria-label={`Tint ${hex}`}
+              title={hex}
+            />
+          )
+        })}
+      </div>
+
+      <div className="flex items-center gap-2 mb-3">
+        <label className="relative h-7 w-7 rounded-lg overflow-hidden border border-white/20 cursor-pointer shrink-0" title="Custom color">
+          <input
+            type="color"
+            value={activeColor ?? '#7630D7'}
+            onChange={(e) => pickColor(e.target.value, false)}
+            onBlur={(e) => pickColor(e.target.value, true)}
+            aria-label="Custom tint color"
+            className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+          />
+          <span
+            className="block h-full w-full"
+            style={{ background: activeColor ?? 'conic-gradient(#FF5C8A,#FACC15,#22C55E,#02C0CC,#7630D7,#FF5C8A)' }}
+          />
+        </label>
+        <input
+          value={activeColor ?? ''}
+          placeholder="#7630D7 (original)"
+          onChange={(e) => {
+            const v = e.target.value.trim()
+            if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) pickColor(v, true)
+          }}
+          aria-label="Hex tint color"
+          className="flex-1 h-7 rounded-lg bg-white/[0.06] border border-white/10 px-2 text-[11.5px] font-mono text-white placeholder:text-white/35 outline-none focus:border-[#02C0CC]"
+        />
+      </div>
+
+      {activeColor && (
+        <SliderRow
+          label="Color strength"
+          value={opacityPct}
+          min={0}
+          max={100}
+          step={1}
+          onChange={(v) => updateLive(ids, { tintOpacity: v / 100 })}
+          onCommit={() => update(ids, { tintOpacity: (el.tintOpacity ?? 1) })}
+          format={(v) => `${v}%`}
+        />
+      )}
+      <p className="text-[10px] text-white/40 mt-2 leading-relaxed">
+        100% mengubah warna siluet/ikon penuh; turunkan untuk efek tint halus pada foto.
+      </p>
+    </ToolbarPopover>
+  )
+}
+
+/** Universal Replace In-Place popover — replaces selected object while keeping exact size & position */
+function ReplaceElementPopover({ el }: { el: AnyElement }) {
+  const replacingElementId = useEditorStore((s) => s.replacingElementId)
+  const setReplacingElementId = useEditorStore((s) => s.setReplacingElementId)
+  const replaceElementInPlace = useEditorStore((s) => s.replaceElementInPlace)
+  const setPanel = useEditorStore((s) => s.setPanel)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const isActive = replacingElementId === el.id
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const { src, w, h } = await readImageFile(file)
+      const replacement = createImageElement(src, w, h, { x: el.x, y: el.y, width: el.width, height: el.height })
+      replaceElementInPlace(el.id, replacement)
+    } catch {
+      /* ignore invalid file */
+    }
+  }
+
+  return (
+    <>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => void handleFileChange(e)}
+      />
+      <ToolbarPopover
+        width={244}
+        trigger={(open) => (
+          <button
+            className={cn(
+              'cv-tbtn gap-1.5 !px-2.5',
+              isActive && '!bg-[#7630D7]/30 !text-[#E9D5FF] ring-1 ring-[#A855F7]/60'
+            )}
+            data-active={open || isActive}
+            data-testid="replace-element-btn"
+            aria-label="Replace object"
+            title="Replace objek (ukuran & posisi tetap sama)"
+          >
+            <Replace size={13} />
+            <span className="text-[12px] font-medium">Replace</span>
+          </button>
+        )}
+      >
+        {({ close }) => (
+          <div className="space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-white/55 px-1 pb-1">
+              Replace object
+            </div>
+            <p className="text-[10.5px] text-white/45 px-1 pb-1.5 leading-snug">
+              Objek baru akan dipasang dengan ukuran &amp; posisi yang sama persis.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                close()
+                fileRef.current?.click()
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-white/90 hover:bg-white/[0.09] transition-colors text-left"
+            >
+              <Upload size={14} className="text-[#02C0CC] shrink-0" />
+              <span>Upload gambar baru…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setReplacingElementId(el.id)
+                setPanel('uploads')
+                close()
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-white/90 hover:bg-white/[0.09] transition-colors text-left"
+            >
+              <ImageIcon size={14} className="text-[#A855F7] shrink-0" />
+              <span>Pilih dari Uploads</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setReplacingElementId(el.id)
+                setPanel('photos')
+                close()
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-white/90 hover:bg-white/[0.09] transition-colors text-left"
+            >
+              <ImageIcon size={14} className="text-[#38BDF8] shrink-0" />
+              <span>Pilih dari Photos</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setReplacingElementId(el.id)
+                setPanel('elements')
+                close()
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-white/90 hover:bg-white/[0.09] transition-colors text-left"
+            >
+              <Shapes size={14} className="text-[#F59E0B] shrink-0" />
+              <span>Pilih dari Elements / Shape</span>
+            </button>
+            {isActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReplacingElementId(null)
+                  close()
+                }}
+                className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-red-300 hover:bg-red-500/15 transition-colors text-left mt-1 border-t border-white/10 pt-2"
+              >
+                <X size={13} className="shrink-0" />
+                <span>Batalkan mode Replace</span>
+              </button>
+            )}
+          </div>
+        )}
+      </ToolbarPopover>
+    </>
+  )
+}
+
+/** Feature 9: Flip H / Flip V popover for ImageElement */
+function ImageFlipPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
+  const update = useEditorStore((s) => s.updateElements)
+  return (
+    <ToolbarPopover
+      width={196}
+      trigger={(open) => (
+        <button
+          className="cv-tbtn gap-1 !px-2"
+          data-active={open || Boolean(el.flipH || el.flipV)}
+          data-testid="image-flip-btn"
+          aria-label="Flip image"
+          title="Flip Horizontal / Vertical"
+        >
+          <FlipHorizontal size={14} />
+          <span className="text-[11.5px] hidden lg:inline">Flip</span>
+        </button>
+      )}
+    >
+      <div className="space-y-1">
+        <button
+          type="button"
+          onClick={() => update(ids, { flipH: !el.flipH })}
+          className={cn(
+            'w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium transition-colors text-left',
+            el.flipH ? 'bg-[#7630D7]/25 text-white' : 'text-white/85 hover:bg-white/[0.08]'
+          )}
+        >
+          <FlipHorizontal size={14} className="text-[#02C0CC]" /> Flip horizontal
+        </button>
+        <button
+          type="button"
+          onClick={() => update(ids, { flipV: !el.flipV })}
+          className={cn(
+            'w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium transition-colors text-left',
+            el.flipV ? 'bg-[#7630D7]/25 text-white' : 'text-white/85 hover:bg-white/[0.08]'
+          )}
+        >
+          <FlipVertical size={14} className="text-[#A855F7]" /> Flip vertical
+        </button>
+      </div>
+    </ToolbarPopover>
+  )
+}
+
+/** Feature 9: Border stroke + Corner Radius popover for ImageElement */
+function ImageBorderRadiusPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
+  const update = useEditorStore((s) => s.updateElements)
+  const updateLive = useEditorStore((s) => s.updateElementsLive)
+  const bw = el.borderWidth ?? 0
+  const bc = el.borderColor ?? '#FFFFFF'
+
+  return (
+    <ToolbarPopover
+      width={248}
+      trigger={(open) => (
+        <button
+          className="cv-tbtn gap-1 !px-2"
+          data-active={open || bw > 0 || el.radius > 0}
+          data-testid="image-border-btn"
+          aria-label="Image border and corners"
+          title="Border & Corner Radius"
+        >
+          <SquareDashed size={14} />
+          <span className="text-[11.5px] hidden xl:inline">Border</span>
+        </button>
+      )}
+    >
+      <div className="space-y-3">
+        <SliderRow
+          label="Corner rounding"
+          value={Math.round(el.radius)}
+          min={0}
+          max={160}
+          step={1}
+          onChange={(v) => updateLive(ids, { radius: v })}
+          onCommit={() => update(ids, { radius: el.radius })}
+          format={(v) => `${v}px`}
+        />
+        <SliderRow
+          label="Border weight"
+          value={Math.round(bw)}
+          min={0}
+          max={24}
+          step={1}
+          onChange={(v) => updateLive(ids, { borderWidth: v, borderColor: el.borderColor ?? '#FFFFFF' })}
+          onCommit={() => update(ids, { borderWidth: bw, borderColor: bc })}
+          format={(v) => (v === 0 ? 'None' : `${v}px`)}
+        />
+        {bw > 0 && (
+          <div className="flex items-center justify-between pt-1 border-t border-white/10">
+            <span className="text-[11px] text-white/65">Border colour</span>
+            <ColorMenu
+              value={bc}
+              onChange={(c, committed) =>
+                committed ? update(ids, { borderColor: c }) : updateLive(ids, { borderColor: c })
+              }
+              title="Border colour"
+            />
+          </div>
+        )}
+      </div>
+    </ToolbarPopover>
+  )
+}
+
+/** Feature 9: Drop Shadow popover for ImageElement */
+function ImageShadowPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
+  const update = useEditorStore((s) => s.updateElements)
+  const updateLive = useEditorStore((s) => s.updateElementsLive)
+  const sh = el.shadow ?? { enabled: false, color: 'rgba(0,0,0,0.35)', blur: 18, offsetX: 0, offsetY: 8 }
+
+  const patchShadow = (partial: Partial<typeof sh>, commit: boolean) => {
+    const next = { ...sh, ...partial }
+    if (commit) update(ids, { shadow: next })
+    else updateLive(ids, { shadow: next })
+  }
+
+  return (
+    <ToolbarPopover
+      width={248}
+      trigger={(open) => (
+        <button
+          className="cv-tbtn gap-1 !px-2"
+          data-active={open || sh.enabled}
+          data-testid="image-shadow-btn"
+          aria-label="Image shadow"
+          title="Drop Shadow"
+        >
+          <Sparkles size={13} />
+          <span className="text-[11.5px] hidden xl:inline">Shadow</span>
+        </button>
+      )}
+    >
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11.5px] font-semibold text-white/85">Drop shadow</span>
+          <button
+            type="button"
+            onClick={() => patchShadow({ enabled: !sh.enabled, blur: sh.blur || 18, offsetY: sh.offsetY || 8 }, true)}
+            className={cn(
+              'h-6 px-2.5 rounded-full text-[11px] font-semibold transition-colors',
+              sh.enabled ? 'bg-[#7630D7] text-white' : 'bg-white/10 text-white/65 hover:text-white'
+            )}
+          >
+            {sh.enabled ? 'On' : 'Off'}
+          </button>
+        </div>
+        {sh.enabled && (
+          <>
+            <SliderRow
+              label="Blur"
+              value={Math.round(sh.blur)}
+              min={0}
+              max={64}
+              step={1}
+              onChange={(v) => patchShadow({ blur: v }, false)}
+              onCommit={() => patchShadow({ blur: sh.blur }, true)}
+              format={(v) => `${v}px`}
+            />
+            <SliderRow
+              label="Offset Y"
+              value={Math.round(sh.offsetY)}
+              min={-32}
+              max={48}
+              step={1}
+              onChange={(v) => patchShadow({ offsetY: v }, false)}
+              onCommit={() => patchShadow({ offsetY: sh.offsetY }, true)}
+              format={(v) => `${v}px`}
+            />
+            <SliderRow
+              label="Offset X"
+              value={Math.round(sh.offsetX)}
+              min={-32}
+              max={32}
+              step={1}
+              onChange={(v) => patchShadow({ offsetX: v }, false)}
+              onCommit={() => patchShadow({ offsetX: sh.offsetX }, true)}
+              format={(v) => `${v}px`}
+            />
+          </>
+        )}
+      </div>
+    </ToolbarPopover>
   )
 }

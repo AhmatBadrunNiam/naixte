@@ -28,14 +28,85 @@ export type TextAlign = 'left' | 'center' | 'right' | 'justify'
 // ── v0.5: animations (model is Konva-independent — pure functions of time) ──
 
 export type AnimationKind =
-  | 'none' | 'fade' | 'rise' | 'pan' | 'fly' | 'pop' | 'bounce' | 'wipe' | 'split' | 'zoom' | 'rotate' | 'flip'
+  | 'none'
+  | 'fade'
+  | 'rise'
+  | 'pan'
+  | 'fly'
+  | 'pop'
+  | 'bounce'
+  | 'wipe'
+  | 'split'
+  | 'zoom'
+  | 'rotate'
+  | 'flip'
+  // Paket P: pro motion entrance primitives
+  | 'blur_in'
+  | 'skew_slide'
+  | 'elastic_pop'
+  | 'swing_drop'
+  | 'curtain'
+  | 'diagonal_wipe'
+  | 'flip_x'
+  | 'scale_down'
+  // Paket P: kinetic text & KPI data reveals
+  | 'typewriter'
+  | 'word_reveal'
+  | 'count_up'
   // emphasis: the element is visible before, during and after
-  | 'breathe' | 'spin' | 'shake' | 'flash'
+  | 'breathe'
+  | 'spin'
+  | 'shake'
+  | 'flash'
+  | 'float'
+  | 'pulse_glow'
+  | 'heartbeat'
+  | 'wiggle'
+  | 'ken_burns'
+
+export type EmphasisLoopKind =
+  | 'breathe'
+  | 'spin'
+  | 'shake'
+  | 'flash'
+  | 'float'
+  | 'pulse_glow'
+  | 'heartbeat'
+  | 'wiggle'
+  | 'ken_burns'
+
 /** when the effect starts, relative to the effect before it in the page's order */
 export type AnimationTrigger = 'with' | 'after' | 'click'
 export type AnimationSpeed = 'slow' | 'medium' | 'fast'
 export type AnimationDirection = 'left' | 'right' | 'up' | 'down'
-export type AnimationEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'spring'
+export type AnimationEasing =
+  | 'linear'
+  | 'easeIn'
+  | 'easeOut'
+  | 'easeInOut'
+  | 'spring'
+  | 'expoOut'
+  | 'quintOut'
+  | 'backOut'
+  | 'elasticOut'
+  | 'appleSmooth'
+  | 'appleBouncy'
+
+export type MotionPresetId =
+  | 'keynote-minimal'
+  | 'executive-crisp'
+  | 'kinetic-launch'
+  | 'editorial-glide'
+  | 'data-story'
+  | 'playful-spring'
+
+export interface ElementAnimationLoop {
+  kind: EmphasisLoopKind
+  /** seconds per cycle (default 2.4) */
+  duration?: number
+  /** 0.25..2.0 multiplier (default 1) */
+  intensity?: number
+}
 
 export interface ElementAnimation {
   kind: AnimationKind
@@ -57,9 +128,28 @@ export interface ElementAnimation {
    *  pre-sound documents are unaffected. Validated against the
    *  pack catalogue; unknown ids are dropped on sanitize. */
   sfxId?: string
+  /** Paket P: optional continuous emphasis loop that begins cleanly after entrance settles */
+  loop?: ElementAnimationLoop
 }
 
-export type TransitionKind = 'none' | 'fade' | 'slide' | 'cover' | 'uncover' | 'wipe' | 'split' | 'circle' | 'zoom' | 'flip' | 'morph'
+export type TransitionKind =
+  | 'none'
+  | 'fade'
+  | 'slide'
+  | 'cover'
+  | 'uncover'
+  | 'wipe'
+  | 'split'
+  | 'circle'
+  | 'zoom'
+  | 'flip'
+  | 'morph'
+  | 'blur_dissolve'
+  | 'dolly_zoom'
+  | 'parallax_push'
+  | 'curtain'
+  | 'iris_diamond'
+  | 'cube_3d'
 
 export interface PageTransition {
   kind: TransitionKind
@@ -275,6 +365,13 @@ export interface ImageElement extends BaseElement {
   filter?: string
   /** preset strength 0..100 (default 100) */
   filterIntensity?: number
+  /** optional color recolor/tint overlay (hex like '#7630D7', null/undefined = off) */
+  tintColor?: string | null
+  /** tint opacity 0..1 (default 1 when tintColor is set — recolors silhouettes cleanly) */
+  tintOpacity?: number
+  /** optional solid border around the image */
+  borderColor?: string
+  borderWidth?: number
   /** v0.18 (Wave 3): shape mask — the image clips to the polygon
    *  (lib/shapes.ts maskPolygon). 'none'/undefined = untouched.
    *  Rides autosave/versions/collab like any element field; older
@@ -594,6 +691,7 @@ export type AnyElement =
 export type Background =
   | { type: 'solid'; color: string }
   | { type: 'gradient'; from: string; to: string; angle: number }
+  | { type: 'image'; src: string; fallbackColor?: string }
 
 export interface PageData {
   id: string
@@ -615,6 +713,10 @@ export interface PageData {
   /** v0.18 (Wave 3): speaker notes — plain text shown in presenter
    *  view; never rendered on the canvas or in exports. */
   notes?: string
+  /** optional human-readable page title (e.g. "Cover", "5M Analysis") */
+  title?: string
+  /** when true, elements on this page are locked against accidental drags/edits */
+  locked?: boolean
 }
 
 /** user-placed ruler guide (position in page px; scoped to a page) */

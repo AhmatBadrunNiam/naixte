@@ -433,6 +433,10 @@ export class VectorPageRenderer {
         this.designH,
       )
       parts.push(`/Pattern cs ${pat} scn 0 0 ${pdfNum(this.designW)} ${pdfNum(this.designH)} re f`)
+    } else if (page.background.type === 'image') {
+      parts.push(`${pdfRgb(page.background.fallbackColor ?? '#FFFFFF')} rg 0 0 ${pdfNum(this.designW)} ${pdfNum(this.designH)} re f`)
+      const img = await this.embedImage(page.background.src, this.designW, this.designH)
+      if (img) parts.push(`q ${pdfNum(this.designW)} 0 0 ${pdfNum(this.designH)} 0 0 cm ${img.name} Do Q`)
     }
     for (const el of (page.elements ?? []) as AnyElement[]) {
       if (!el || el.visible === false) continue
@@ -750,7 +754,13 @@ export class VectorPageRenderer {
   }
 
   private async renderImage(im: ImageElement): Promise<string | null> {
-    const filtered = (im.brightness ?? 0) !== 0 || (im.contrast ?? 0) !== 0 || (im.saturation ?? 0) !== 0
+    const filtered =
+      (im.brightness ?? 0) !== 0 ||
+      (im.contrast ?? 0) !== 0 ||
+      (im.saturation ?? 0) !== 0 ||
+      Boolean(im.filter && im.filter !== 'none') ||
+      Boolean(im.tintColor && (im.tintOpacity ?? 1) > 0) ||
+      Boolean((im.borderWidth ?? 0) > 0 && im.borderColor)
     if (im.shadow?.enabled || filtered) return this.rasterStrip(im)
     const img = await this.embedImage(im.src, im.width, im.height)
     if (!img) return null

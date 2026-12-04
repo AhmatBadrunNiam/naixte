@@ -8,6 +8,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { useStockVideo } from '@/hooks/use-stock-video'
 import { Tip } from './tooltip'
 import { NaixteMcpRailItem } from '@/naixte/components/NaixteMcpRailItem'
+import { NaixteProStudioRailItem } from '@/naixte/components/NaixteProStudioRailItem'
 
 /** Canva-2026 rail: up to 10 tabs (72×72), 72px wide — Templates / Elements / Text / Brand / Uploads / Photos / Videos / Tools / Projects / Apps.
  *  Videos (v0.15 R6) is provider-gated: the tab is rendered only when
@@ -70,6 +71,7 @@ export function LeftRail({ vertical = true }: { vertical?: boolean }) {
           </Tip>
         )
       })}
+      <NaixteProStudioRailItem vertical={vertical} />
       <NaixteMcpRailItem vertical={vertical} />
     </nav>
   )

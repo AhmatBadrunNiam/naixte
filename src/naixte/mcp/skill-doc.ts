@@ -61,7 +61,7 @@ Every edit you make via MCP updates the user's open browser canvas **live in rea
 - Financial tables must include comparison columns (Prior Period / Budget / Variance) plus an executive \`takeaway\`.
 - Prefer visual charts (\`chart_bar\`) and KPI cards (\`kpi_grid\`) over dense raw numbers.
 
-## Available MCP Tools (28)
+## Available MCP Tools (32)
 
 | Tool | Purpose |
 |---|---|
@@ -84,13 +84,17 @@ Every edit you make via MCP updates the user's open browser canvas **live in rea
 | \`naixte_inspect_slide\` | AI Visual & Layout QA Linter (\`auto\`/\`presentation\`/\`poster\`/\`social\`, hero-overlay aware) + \`auto_fix\` + **\`include_png: true\` vision image blocks rendered with real Google Fonts (\`@resvg/resvg-js\`)** |
 | \`naixte_comments\` | Read, pin, reply, and resolve human Comment Pins synced live with the editor canvas |
 | \`naixte_export_deck\` | Headless server-side export to PowerPoint (\`.pptx\`), \`.svg\`, or **\`.png\`** with signed 30-min download URL |
-| \`naixte_deck_manage\` | Copy deck, merge multiple decks, reorder/insert/delete slides safely, \`delete_deck\`, and organize folders |
+| \`naixte_deck_manage\` | Copy deck, merge multiple decks, reorder/insert/delete slides, \`list_slides_grid\`, \`set_page_meta\` (page title & lock), \`delete_deck\`, and organize folders |
+| \`naixte_find_replace_text\` | Find or Find-and-Replace text across entire deck (text, shape labels, connector labels, table cells, group children) in 1 call |
+| \`naixte_color_ops\` | Extract active Document Colors (\`list_colors\`) or Canva-style "Change All" color swap (\`change_all\`) across deck or selected slides |
+| \`naixte_power_edit\` | Precision Canva power tools: \`batch_style\` (multi-element style), \`quick_insert\` (18 presets), \`layers_inspect\` (search + overlapping filter), \`reorder_layer\`, \`tidy_up\` (auto row/col/grid align + equal spacing), \`edit_group_child\` (no ungroup needed), \`style_image\` (flip, radius, border, tint, shadow) |
 | \`naixte_resize_deck\` | Smart Resize / Magic Switch (16:9 ↔ A4 ↔ 4:5 Carousel ↔ 9:16 Story ↔ custom px) with proportional scaling |
 | \`naixte_bulk_fill\` | Bulk Create / Autofill \`{{placeholder}}\` templates from JSON rows into 1 combined deck or N separate decks |
-| \`naixte_compose_freeform\` | Compose 1-slide posters OR **1–30 slide custom decks in 1 call (\`slides[]\` / \`append_to_design_id\`)** with \`type:"device_mockup"\` (3D perspective MacBook/iPhone/iPad/Browser), \`type:"slide_preview"\` (embed live slides from any deck), \`type:"circular_stamp"\` (exact 360° ring text), \`type:"chip_group"\` (auto-width flex-wrapping pills), \`type:"curve_line"\`, \`type:"svg"\`, \`type:"polygon_custom"\`, \`type:"frame"\` (concentric \`rings[]\` + \`focalX/focalY/zoom\`), \`type:"icon"\` (\`brandColor:true\`), \`type:"stack"\` (\`justify:"center"\`), \`type:"styled_table"\`, \`type:"executive_line_chart"\`, \`type:"glass_card"\`, \`type:"sticker_text"\`, \`pattern:{kind:"grain"|"watermark"}\`, \`fillGradient\`, \`shadow\`, and \`save_as_template\` |
+| \`naixte_compose_freeform\` | Compose 1-slide posters OR **1–30 slide custom decks in 1 call (\`slides[]\` / \`append_to_design_id\`)** with \`type:"fishbone"\` (collision-free 5M/6M + 5-Why Ishikawa), \`type:"diagram"\` (15 smart-connector blueprints), \`type:"certificate_frame"\`, \`type:"signature_block"\`, \`type:"sketch_circle"\`, \`type:"device_mockup"\` (3D perspective MacBook/iPhone/iPad/Browser), \`type:"slide_preview"\`, \`type:"masked_image"\` (duotone/fadeToColor/clipCircle), \`type:"circular_stamp"\` (360°), \`type:"chip_group"\`, \`type:"curve_line"\`, \`type:"svg"\`, \`type:"polygon_custom"\`, \`type:"frame"\`, \`type:"icon"\` (\`brandColor:true\`), \`type:"stack"\` (\`justify:"center"\`, child \`pill\`), \`type:"styled_table"\`, \`type:"executive_line_chart"\`, \`type:"glass_card"\`, \`type:"sticker_text"\`, \`pattern:{kind:"grain"|"watermark"}\`, \`fillGradient\`, \`shadow\`, and \`save_as_template\` |
 | \`naixte_save_asset\` | Save reusable SVG vector illustrations, icons, or image URLs to \`naixte.asset_catalog\` |
 | \`naixte_patch_slides\` | Patch text, speaker notes, slides, OR single elements by \`element_id\` / \`element_name\` / \`slot\` (\`update_element\` with \`patch\`/\`props\`, \`delete_element\`, \`reorder_element\`, explicit \`warnings[]\` on miss) |
 | \`naixte_rollback_deck\` | Restore a deck to a previous version snapshot live on canvas |
+| \`naixte_animate_deck\` | Choreograph pro-grade motion across any deck or slide in 1 call: 6 Motion Presets (\`keynote-minimal\`, \`executive-crisp\`, \`kinetic-launch\`, \`editorial-glide\`, \`data-story\`, \`playful-spring\`), 32 element effects (incl. \`blur_in\`, \`scale_down\`, \`skew_slide\`, \`elastic_pop\`, \`count_up\` KPI, \`word_reveal\`, \`typewriter\`, \`float\`, \`ken_burns\`), multi-phase entrance + loop, 17 page transitions (\`morph\`, \`blur_dissolve\`, \`dolly_zoom\`, \`parallax_push\`, \`curtain\`, \`iris_diamond\`, \`cube_3d\`), click triggers, & live SSE sync |
 | \`naixte_brand_upsert\` | Create/update reusable brand kit (colors, fonts, dimensions) |
 | \`naixte_template_register\` | Register a new indexed template entry for future reuse |
 `
