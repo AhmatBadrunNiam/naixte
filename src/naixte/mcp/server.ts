@@ -123,8 +123,8 @@ export async function handleNaixteMcpRequest(req: NextRequest): Promise<{ status
   let payload: JsonRpcRequest
   try {
     const raw = await req.text()
-    // Allow up to 12 MB for media upload / image processing payloads; 2 MB for standard JSON-RPC calls
-    const isMediaPayload = /"(?:naixte_upload_media|naixte_image_process|naixte_image_edit)"/.test(raw.slice(0, 400))
+    // Allow up to 12 MB for media upload / image processing / PDF import payloads; 2 MB for standard JSON-RPC calls
+    const isMediaPayload = /"(?:naixte_upload_media|naixte_image_process|naixte_image_edit|naixte_import_pdf)"/.test(raw.slice(0, 400))
     const maxBytes = isMediaPayload ? 12_000_000 : 2_000_000
     if (raw.length > maxBytes) {
       return {

@@ -24,6 +24,7 @@ import {
   type PageData,
   type ShadowConfig,
   type ShapeElement,
+  type ShapeImageFill,
   type TableElement,
   type TextElement,
 } from '@/lib/types'
@@ -375,7 +376,8 @@ export function replaceColorInPages(
   opts?: ReplaceColorOptions
 ): ReplaceColorResult {
   const fromNorm = normalizeHexColor(fromColor)
-  const toNorm = normalizeHexColor(toColor)
+  const toIsTransparent = toColor.trim().toLowerCase() === 'transparent'
+  const toNorm = toIsTransparent ? 'transparent' : normalizeHexColor(toColor)
   if (!fromNorm || !toNorm || fromNorm === toNorm) {
     return { pages, changes: 0, pagesChanged: [] }
   }
@@ -1300,3 +1302,314 @@ export function cloneElementFresh(el: AnyElement, dx = 0, dy = 0): AnyElement {
   }
   return reid(copy)
 }
+
+// ── CorelDRAW PowerClip (Shape Image Fill) ────────────────────
+
+export function isPowerClipShape(el: AnyElement): el is ShapeElement {
+  return (
+    el.type === 'rect' ||
+    el.type === 'ellipse' ||
+    el.type === 'triangle' ||
+    el.type === 'star' ||
+    el.type === 'polygon' ||
+    el.type === 'path'
+  )
+}
+
+/** Cover-fit draw geometry for a PowerClip image inside a shape box `(w, h)`. */
+export function computePowerClipImageRect(
+  shapeW: number,
+  shapeH: number,
+  fill: ShapeImageFill
+): {
+  x: number
+  y: number
+  width: number
+  height: number
+  cx: number
+  cy: number
+  flipH: boolean
+  flipV: boolean
+  rotation: number
+} {
+  const iw = Math.max(1, fill.naturalWidth || shapeW)
+  const ih = Math.max(1, fill.naturalHeight || shapeH)
+  const zoom = Math.max(0.2, Math.min(8, Number.isFinite(fill.scale) ? fill.scale : 1))
+  const sxMul = Math.max(0.1, Math.min(8, Number.isFinite(fill.scaleX) ? fill.scaleX! : 1))
+  const syMul = Math.max(0.1, Math.min(8, Number.isFinite(fill.scaleY) ? fill.scaleY! : 1))
+  const cover = Math.max(shapeW / iw, shapeH / ih) * zoom
+  const dw = iw * cover * sxMul
+  const dh = ih * cover * syMul
+  const ox = Number.isFinite(fill.offsetX) ? fill.offsetX : 0
+  const oy = Number.isFinite(fill.offsetY) ? fill.offsetY : 0
+  const x = (shapeW - dw) / 2 + ox
+  const y = (shapeH - dh) / 2 + oy
+  return {
+    x,
+    y,
+    width: dw,
+    height: dh,
+    cx: x + dw / 2,
+    cy: y + dh / 2,
+    flipH: Boolean(fill.flipH),
+    flipV: Boolean(fill.flipV),
+    rotation: Number.isFinite(fill.rotation) ? fill.rotation! : 0,
+  }
+}
+
+/**
+ * Normalize a Konva top-left transformed box when CorelDRAW drag-across mirroring
+ * produces negative `scaleX` or `scaleY` — keeps the exact visual bounding center
+ * at any rotation angle with 0px jump.
+ */
+export function normalizeFlippedTransformBox(params: {
+  x: number
+  y: number
+  width: number
+  height: number
+  rawScaleX: number
+  rawScaleY: number
+  rotationDeg: number
+}): {
+  x: number
+  y: number
+  width: number
+  height: number
+  flippedH: boolean
+  flippedV: boolean
+} {
+  const flippedH = params.rawScaleX < 0
+  const flippedV = params.rawScaleY < 0
+  const newW = Math.max(4, params.width * Math.abs(params.rawScaleX))
+  const newH = Math.max(4, params.height * Math.abs(params.rawScaleY))
+  const rad = (params.rotationDeg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const localCx = (params.width * params.rawScaleX) / 2
+  const localCy = (params.height * params.rawScaleY) / 2
+  const cx = params.x + localCx * cos - localCy * sin
+  const cy = params.y + localCx * sin + localCy * cos
+  const nextX = cx - (newW / 2) * cos + (newH / 2) * sin
+  const nextY = cy - (newW / 2) * sin - (newH / 2) * cos
+  return {
+    x: nextX,
+    y: nextY,
+    width: newW,
+    height: newH,
+    flippedH,
+    flippedV,
+  }
+}
+
+/**
+ * Convert a Konva Transformer commit on a center-origin PowerClip ghost node
+ * back into `ShapeImageFill` parameters (`offsetX`, `offsetY`, `scale`, `scaleX`,
+ * `scaleY`, `flipH`, `flipV`, `rotation`).
+ */
+export function computePowerClipTransformPatch(params: {
+  shapeW: number
+  shapeH: number
+  fill: ShapeImageFill
+  currentRect: { width: number; height: number }
+  centerX: number
+  centerY: number
+  rawScaleX: number
+  rawScaleY: number
+  rotationDeg: number
+}): Partial<ShapeImageFill> {
+  const iw = Math.max(1, params.fill.naturalWidth || params.shapeW)
+  const ih = Math.max(1, params.fill.naturalHeight || params.shapeH)
+  const baseCover = Math.max(params.shapeW / iw, params.shapeH / ih)
+  const baseW = Math.max(1, iw * baseCover)
+  const baseH = Math.max(1, ih * baseCover)
+
+  const nextW = Math.max(8, params.currentRect.width * Math.abs(params.rawScaleX))
+  const nextH = Math.max(8, params.currentRect.height * Math.abs(params.rawScaleY))
+  const totalSX = nextW / baseW
+  const totalSY = nextH / baseH
+  const uniform = Math.max(0.2, Math.min(8, Math.sqrt(totalSX * totalSY)))
+  const relSX = Math.max(0.1, Math.min(8, totalSX / uniform))
+  const relSY = Math.max(0.1, Math.min(8, totalSY / uniform))
+  const isUniform = Math.abs(relSX - 1) < 0.015 && Math.abs(relSY - 1) < 0.015
+
+  return {
+    offsetX: Math.round(params.centerX - params.shapeW / 2),
+    offsetY: Math.round(params.centerY - params.shapeH / 2),
+    scale: Math.round(uniform * 1000) / 1000,
+    scaleX: isUniform ? 1 : Math.round(relSX * 1000) / 1000,
+    scaleY: isUniform ? 1 : Math.round(relSY * 1000) / 1000,
+    flipH: params.rawScaleX < 0 ? !params.fill.flipH : Boolean(params.fill.flipH),
+    flipV: params.rawScaleY < 0 ? !params.fill.flipV : Boolean(params.fill.flipV),
+    rotation: Math.round(params.rotationDeg * 10) / 10,
+  }
+}
+
+/** Set or clear CorelDRAW PowerClip `imageFill` on any ShapeElement. */
+export function applyShapePowerClip(
+  shape: ShapeElement,
+  fill: Partial<ShapeImageFill> | null
+): ShapeElement {
+  if (fill === null) {
+    return { ...shape, imageFill: null }
+  }
+  const prev = shape.imageFill
+  const src = fill.src ?? prev?.src
+  if (!src) return shape
+  const nextScaleX = fill.scaleX !== undefined ? Math.max(0.1, Math.min(8, fill.scaleX)) : (prev?.scaleX ?? 1)
+  const nextScaleY = fill.scaleY !== undefined ? Math.max(0.1, Math.min(8, fill.scaleY)) : (prev?.scaleY ?? 1)
+  return {
+    ...shape,
+    imageFill: {
+      src,
+      naturalWidth: Math.max(1, Math.round(fill.naturalWidth ?? prev?.naturalWidth ?? shape.width)),
+      naturalHeight: Math.max(1, Math.round(fill.naturalHeight ?? prev?.naturalHeight ?? shape.height)),
+      offsetX: Number.isFinite(fill.offsetX) ? fill.offsetX! : (prev?.offsetX ?? 0),
+      offsetY: Number.isFinite(fill.offsetY) ? fill.offsetY! : (prev?.offsetY ?? 0),
+      scale: Math.max(0.2, Math.min(8, Number.isFinite(fill.scale) ? fill.scale! : (prev?.scale ?? 1))),
+      ...(Math.abs(nextScaleX - 1) > 0.001 ? { scaleX: nextScaleX } : {}),
+      ...(Math.abs(nextScaleY - 1) > 0.001 ? { scaleY: nextScaleY } : {}),
+      ...(fill.flipH !== undefined ? { flipH: Boolean(fill.flipH) } : prev?.flipH ? { flipH: true } : {}),
+      ...(fill.flipV !== undefined ? { flipV: Boolean(fill.flipV) } : prev?.flipV ? { flipV: true } : {}),
+      ...(fill.rotation !== undefined && Number.isFinite(fill.rotation)
+        ? { rotation: fill.rotation }
+        : prev?.rotation
+          ? { rotation: prev.rotation }
+          : {}),
+    },
+  }
+}
+
+// ── Group Direct Editing (Canva-style color swatches + text batch) ──
+
+/** Extract unique hex colors present inside a GroupElement's children (for Canva-style color chips on a Group). */
+export function extractGroupColors(group: GroupElement): string[] {
+  const seen = new Set<string>()
+  const add = (v: unknown) => {
+    const h = normalizeHexColor(v)
+    if (h) seen.add(h)
+  }
+  const walk = (els: AnyElement[]) => {
+    for (const c of els) {
+      if (c.type === 'text') add(c.fill)
+      else if (isPowerClipShape(c)) {
+        add(c.fill)
+        add(c.stroke)
+        add(c.textColor)
+      } else if (c.type === 'line') {
+        add(c.stroke)
+        add(c.labelColor)
+      } else if (c.type === 'image') {
+        add(c.tintColor)
+        add(c.borderColor)
+      } else if (c.type === 'group') {
+        walk(c.children)
+      }
+    }
+  }
+  walk(group.children)
+  return [...seen]
+}
+
+/** Replace one color inside a GroupElement's children (supports 'transparent' as target). */
+export function replaceColorInGroup(group: GroupElement, fromColor: string, toColor: string): GroupElement {
+  const fromNorm = normalizeHexColor(fromColor)
+  const toNorm = toColor.trim().toLowerCase() === 'transparent' ? 'transparent' : normalizeHexColor(toColor)
+  if (!fromNorm || !toNorm || fromNorm === toNorm) return group
+  const swap = (v: string | null | undefined) => (v && normalizeHexColor(v) === fromNorm ? toNorm : v)
+  const walk = (els: AnyElement[]): AnyElement[] =>
+    els.map((c) => {
+      if (c.type === 'text') return { ...c, fill: swap(c.fill) ?? c.fill }
+      if (isPowerClipShape(c)) {
+        return {
+          ...c,
+          fill: swap(c.fill) ?? c.fill,
+          stroke: swap(c.stroke) ?? c.stroke,
+          ...(c.textColor ? { textColor: swap(c.textColor) ?? c.textColor } : {}),
+        }
+      }
+      if (c.type === 'line') {
+        return {
+          ...c,
+          stroke: swap(c.stroke) ?? c.stroke,
+          ...(c.labelColor ? { labelColor: swap(c.labelColor) ?? c.labelColor } : {}),
+        }
+      }
+      if (c.type === 'image') {
+        return {
+          ...c,
+          ...(c.tintColor ? { tintColor: toNorm === 'transparent' ? null : (swap(c.tintColor) ?? c.tintColor) } : {}),
+          ...(c.borderColor ? { borderColor: swap(c.borderColor) ?? c.borderColor } : {}),
+        }
+      }
+      if (c.type === 'group') return { ...c, children: walk(c.children) }
+      return c
+    })
+  return { ...group, children: walk(group.children) }
+}
+
+// ── Full-Resolution Non-Shrinking Crop Geometry ───────────────
+
+export interface FullResCropResult {
+  /** Source canvas raster size (high-res for SVGs so pixels never collapse to 300x169!) */
+  renderSrcW: number
+  renderSrcH: number
+  /** Crop rectangle in `renderSrcW × renderSrcH` pixel space */
+  cropX: number
+  cropY: number
+  cropW: number
+  cropH: number
+  /** Resulting element geometry on the slide (keeps exact visual scale & position!) */
+  nextX: number
+  nextY: number
+  nextWidth: number
+  nextHeight: number
+}
+
+/**
+ * Compute full-resolution crop pixels AND exact on-canvas position/size from normalized
+ * crop fractions `{ fx, fy, fw, fh }` in `[0..1]`.
+ *
+ * Fixes the classic bug where SVG images report `naturalWidth=300` in Chrome or where
+ * `element.width / element.naturalWidth` shrank the element on canvas after cropping!
+ */
+export function computeFullResCropGeometry(
+  el: Pick<ImageElement, 'x' | 'y' | 'width' | 'height' | 'naturalWidth' | 'naturalHeight' | 'src'>,
+  loadedNatW: number,
+  loadedNatH: number,
+  norm: { fx: number; fy: number; fw: number; fh: number }
+): FullResCropResult {
+  const safeLoadedW = Math.max(1, Math.round(loadedNatW || el.naturalWidth || el.width || 1))
+  const safeLoadedH = Math.max(1, Math.round(loadedNatH || el.naturalHeight || el.height || 1))
+  const ratio = safeLoadedW / safeLoadedH
+  const isSvg = /^data:image\/svg\+xml/i.test(el.src) || /\.svg(?:$|\?)/i.test(el.src)
+
+  // For SVGs (which Chrome defaults to 300×150 when no px attrs exist), upscale the raster
+  // target to crisp high-DPI (>= max(element.naturalWidth, element.width * 2, 1600) capped at 4096).
+  // For raster PNG/JPEG/WebP, keep full native pixels (never downscale!).
+  let renderSrcW = safeLoadedW
+  let renderSrcH = safeLoadedH
+  if (isSvg) {
+    const desiredW = Math.min(4096, Math.max(safeLoadedW, el.naturalWidth || 0, Math.round(el.width * 2), 1600))
+    renderSrcW = desiredW
+    renderSrcH = Math.max(1, Math.round(desiredW / ratio))
+  }
+
+  const fx = Math.max(0, Math.min(0.99, norm.fx))
+  const fy = Math.max(0, Math.min(0.99, norm.fy))
+  const fw = Math.max(0.01, Math.min(1 - fx, norm.fw))
+  const fh = Math.max(0.01, Math.min(1 - fy, norm.fh))
+
+  const cropX = Math.max(0, Math.round(fx * renderSrcW))
+  const cropY = Math.max(0, Math.round(fy * renderSrcH))
+  const cropW = Math.max(1, Math.min(renderSrcW - cropX, Math.round(fw * renderSrcW)))
+  const cropH = Math.max(1, Math.min(renderSrcH - cropY, Math.round(fh * renderSrcH)))
+
+  // Preserve exact on-canvas scale & position of the kept sub-region (never shrinks to naturalWidth!)
+  const nextX = Math.round(el.x + el.width * fx)
+  const nextY = Math.round(el.y + el.height * fy)
+  const nextWidth = Math.max(8, Math.round(el.width * fw))
+  const nextHeight = Math.max(8, Math.round(el.height * fh))
+
+  return { renderSrcW, renderSrcH, cropX, cropY, cropW, cropH, nextX, nextY, nextWidth, nextHeight }
+}
+

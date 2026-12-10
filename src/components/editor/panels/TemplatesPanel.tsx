@@ -367,13 +367,13 @@ const LazyPreview = memo(function LazyPreview({ page, width, height }: { page: i
   )
 })
 
-const TemplateCard = memo(function TemplateCard({ t, onApply, onPreview }: { t: TemplateDef; onApply: () => void; onPreview: () => void }) {
+const TemplateCard = memo(function TemplateCard({ t, onPreview }: { t: TemplateDef; onApply: () => void; onPreview: () => void }) {
   return (
     <div
       className="group relative text-left rounded-lg overflow-hidden border border-white/10 hover:border-[#7630D7] transition-all"
       aria-label={`Template ${t.name}`}
     >
-      <button className="block w-full" onClick={onPreview} aria-label={`Preview ${t.name}`}>
+      <button className="block w-full cursor-pointer" onClick={onPreview} aria-label={`Gunakan template ${t.name}`}>
         <div className="bg-[#0F1015]" style={{ aspectRatio: `${t.width} / ${t.height}` }}>
           <LazyPreview page={t.pages[0]} width={t.width} height={t.height} />
         </div>
@@ -385,21 +385,12 @@ const TemplateCard = memo(function TemplateCard({ t, onApply, onPreview }: { t: 
         </span>
       )}
       {t.pages.length > 1 && (
-        <span className="absolute bottom-10 left-1.5 rounded-md bg-black/75 backdrop-blur-sm px-1.5 py-0.5 text-[9px] font-bold text-white pointer-events-none">
+        <span className="absolute bottom-8 left-1.5 rounded-md bg-black/75 backdrop-blur-sm px-1.5 py-0.5 text-[9px] font-bold text-white pointer-events-none">
           1 of {t.pages.length}
         </span>
       )}
       <div className="px-2 py-1.5 text-[11px] font-medium truncate bg-[#16181D] text-white/80 flex items-center justify-between">
         <span className="truncate">{t.name}</span>
-      </div>
-      <div className="absolute inset-x-0 bottom-9 p-1.5 opacity-0 group-hover:opacity-100 transition-opacity bg-gradient-to-t from-black/70 to-transparent">
-        <button
-          onClick={onApply}
-          className="w-full h-8 rounded-lg bg-[#7630D7] hover:bg-[#8b5cf6] text-white text-[11px] font-bold transition-colors cursor-pointer"
-          aria-label={`Tambah ${t.name}`}
-        >
-          {t.pages.length > 1 ? `+ Tambah (${t.pages.length})` : '+ Tambah Slide'}
-        </button>
       </div>
     </div>
   )

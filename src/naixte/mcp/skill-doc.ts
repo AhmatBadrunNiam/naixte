@@ -61,11 +61,13 @@ Every edit you make via MCP updates the user's open browser canvas **live in rea
 - Financial tables must include comparison columns (Prior Period / Budget / Variance) plus an executive \`takeaway\`.
 - Prefer visual charts (\`chart_bar\`) and KPI cards (\`kpi_grid\`) over dense raw numbers.
 
-## Available MCP Tools (32)
+## Available MCP Tools (34)
 
 | Tool | Purpose |
 |---|---|
 | \`naixte_get_active_worksheet\` | Read the deck currently open in the user's browser canvas |
+| \`naixte_import_pdf\` | Import any PDF (base64 / https URL) into editable NAIXTE slides (rich spans, rounded cards, SVG icons, bars) |
+| \`naixte_repair_imported_deck\` | Clean broken legacy PDF imports live (removes solid vector-glyph boxes, restores colors & contrast, merges stacked cards) |
 | \`naixte_catalog_search\` | Search 382+ templates, 562+ icons/assets, and **14 brand themes** (incl. \`cfo-mckinsey-navy\`) in compact format |
 | \`naixte_list_fonts\` | Search 369 built-in Google Fonts by category (\`serif\`, \`display\`, \`sans\`, \`handwriting\`, \`mono\`) |
 | \`naixte_list_media\` | List photos uploaded by the human user in the browser Uploads panel (\`/api/media/<id>\`) so AI can reuse them immediately |
@@ -86,8 +88,8 @@ Every edit you make via MCP updates the user's open browser canvas **live in rea
 | \`naixte_export_deck\` | Headless server-side export to PowerPoint (\`.pptx\`), \`.svg\`, or **\`.png\`** with signed 30-min download URL |
 | \`naixte_deck_manage\` | Copy deck, merge multiple decks, reorder/insert/delete slides, \`list_slides_grid\`, \`set_page_meta\` (page title & lock), \`delete_deck\`, and organize folders |
 | \`naixte_find_replace_text\` | Find or Find-and-Replace text across entire deck (text, shape labels, connector labels, table cells, group children) in 1 call |
-| \`naixte_color_ops\` | Extract active Document Colors (\`list_colors\`) or Canva-style "Change All" color swap (\`change_all\`) across deck or selected slides |
-| \`naixte_power_edit\` | Precision Canva power tools: \`batch_style\` (multi-element style), \`quick_insert\` (18 presets), \`layers_inspect\` (search + overlapping filter), \`reorder_layer\`, \`tidy_up\` (auto row/col/grid align + equal spacing), \`edit_group_child\` (no ungroup needed), \`style_image\` (flip, radius, border, tint, shadow) |
+| \`naixte_color_ops\` | Extract active Document Colors (\`list_colors\`) or Canva-style "Change All" color swap (\`change_all\`, supports \`to_color:"transparent"\` for No Fill) across deck or selected slides |
+| \`naixte_power_edit\` | Precision Canva & CorelDRAW power tools: \`powerclip_shape\` (CorelDRAW PowerClip image clipped inside any shape with resize/scale/stretch/pan/rotate/mirror \`flip_h\`/\`flip_v\`), \`crop_image\` (full-resolution non-shrinking crop for BOTH standalone images AND PowerClip shapes), \`update_chart\` (Canva interactive hover dimming + data tooltips + donut \`slice_colors\`), \`batch_style\` (supports \`"transparent"\` No Fill & recursive Group editing), \`quick_insert\` (18 presets), \`layers_inspect\` (search + overlapping filter), \`reorder_layer\`, \`tidy_up\`, \`edit_group_child\`, \`style_image\` |
 | \`naixte_resize_deck\` | Smart Resize / Magic Switch (16:9 ↔ A4 ↔ 4:5 Carousel ↔ 9:16 Story ↔ custom px) with proportional scaling |
 | \`naixte_bulk_fill\` | Bulk Create / Autofill \`{{placeholder}}\` templates from JSON rows into 1 combined deck or N separate decks |
 | \`naixte_compose_freeform\` | Compose 1-slide posters OR **1–30 slide custom decks in 1 call (\`slides[]\` / \`append_to_design_id\`)** with \`type:"fishbone"\` (collision-free 5M/6M + 5-Why Ishikawa), \`type:"diagram"\` (15 smart-connector blueprints), \`type:"certificate_frame"\`, \`type:"signature_block"\`, \`type:"sketch_circle"\`, \`type:"device_mockup"\` (3D perspective MacBook/iPhone/iPad/Browser), \`type:"slide_preview"\`, \`type:"masked_image"\` (duotone/fadeToColor/clipCircle), \`type:"circular_stamp"\` (360°), \`type:"chip_group"\`, \`type:"curve_line"\`, \`type:"svg"\`, \`type:"polygon_custom"\`, \`type:"frame"\`, \`type:"icon"\` (\`brandColor:true\`), \`type:"stack"\` (\`justify:"center"\`, child \`pill\`), \`type:"styled_table"\`, \`type:"executive_line_chart"\`, \`type:"glass_card"\`, \`type:"sticker_text"\`, \`pattern:{kind:"grain"|"watermark"}\`, \`fillGradient\`, \`shadow\`, and \`save_as_template\` |

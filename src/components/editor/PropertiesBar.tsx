@@ -14,8 +14,9 @@ import {
   BarChart3, LineChart, PieChart, ScatterChart, List, ListOrdered, Languages, Shrink, Hexagon, Shapes, Zap, PaintRoller, Image as ImageIcon, X,
 } from 'lucide-react'
 import { useEditorStore, selectedElements, currentPageData } from '@/store/editor-store'
-import type { AudioElement, ChartElement, ChartSeries, ConnectorRouting, EmbedElement, FrameElement, ImageElement, LineElement, LineEndCap, PluginElement, ShapeElement, StickerElement, StrokeDashStyle, TableElement, TextElement, VideoElement, AnyElement, FrameShape, ChartKind } from '@/lib/types'
+import type { AudioElement, ChartElement, ChartSeries, ConnectorRouting, EmbedElement, FrameElement, GroupElement, ImageElement, LineElement, LineEndCap, PluginElement, ShapeElement, StickerElement, StrokeDashStyle, TableElement, TextElement, VideoElement, AnyElement, FrameShape, ChartKind } from '@/lib/types'
 import { effectiveDashStyle, effectiveEndCap, effectiveStartCap, toSmartPatch } from '@/lib/connectors'
+import { extractGroupColors } from '@/lib/canva-power-ops'
 import { FRAME_SHAPES, isGroup, CHART_KINDS, CHART_KIND_LABELS, createImageElement } from '@/lib/types'
 import { readImageFile } from './add-element'
 import { pageHoldDuration } from '@/lib/animations'
@@ -428,10 +429,14 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
               <ColorMenu
                 value={shape.fill}
                 gradient={shape.fillGradient ?? null}
+                opacity={shape.opacity}
+                onOpacity={(op, committed) => (committed ? update(ids, { opacity: op }) : updateLive(ids, { opacity: op }))}
                 onChange={(c, committed) => committed ? update(ids, { fill: c, fillGradient: null }) : updateLive(ids, { fill: c, fillGradient: null })}
                 onGradient={(g, committed) => { const patch = g ? { fillGradient: g, fill: g.from } : { fillGradient: null }; if (committed) update(ids, patch); else updateLive(ids, patch) }}
                 title="Fill"
               />
+              {/* CorelDRAW-style PowerClip: insert / pan / zoom an image clipped inside this shape */}
+              <PowerClipPopover shape={shape} />
               {/* border colour + width */}
               <ToolbarPopover trigger={(open) => (
                 <button className="cv-tbtn gap-1 !px-2.5" data-active={open} aria-label="Border" title="Border">
@@ -673,11 +678,92 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
           {sticker && (
             <SliderRowMini label="Size" value={sticker.fontSize} min={24} max={320} onChange={(v) => updateLive(ids, { fontSize: v, width: v * 1.3, height: v * 1.3 })} onCommit={() => update(ids, { fontSize: sticker.fontSize })} />
           )}
-          {group && (
-            <span className="text-[12px] font-semibold text-white/85 px-2 shrink-0 flex items-center gap-1.5">
-              <Layers size={13} /> Group
-            </span>
-          )}
+          {group && (() => {
+            const grp = group as GroupElement
+            const grpColors = extractGroupColors(grp).slice(0, 6)
+            const firstTextChild = grp.children.find((c) => c.type === 'text') as TextElement | undefined
+            const hasTextChild = grp.children.some((c) => c.type === 'text' || ('text' in c && Boolean((c as ShapeElement).text)))
+            return (
+              <>
+                <span className="text-[11.5px] font-semibold text-white/80 px-1.5 shrink-0 flex items-center gap-1">
+                  <Layers size={13} className="text-[#A855F7]" /> Group ({grp.children.length})
+                </span>
+                {/* Direct Group color chips — click any chip to recolor matching children without ungrouping! */}
+                {grpColors.map((hex) => (
+                  <ColorMenu
+                    key={hex}
+                    value={hex}
+                    onChange={(nextColor, committed) => {
+                      if (committed) state.replaceGroupColor(grp.id, hex, nextColor)
+                    }}
+                    title={`Ubah warna ${hex} di dalam Group`}
+                  />
+                ))}
+                {hasTextChild && (
+                  <>
+                    <Divider />
+                    <FontDropdown
+                      value={firstTextChild?.fontFamily ?? 'Poppins'}
+                      onChange={(f) => state.batchStyleSelection({ fontFamily: f })}
+                    />
+                    <div className="flex items-center shrink-0">
+                      <TBtn
+                        onClick={() => state.batchStyleSelection({ fontSize: Math.max(8, (firstTextChild?.fontSize ?? 18) - 2) })}
+                        title="Perkecil huruf di dalam Group"
+                        ariaLabel="Group decrease font size"
+                        className="!rounded-r-none"
+                      >
+                        <Minus size={13} />
+                      </TBtn>
+                      <span className="h-8 px-1.5 bg-white/[0.06] border-y border-white/10 text-white/85 text-[11.5px] flex items-center tabular-nums">
+                        {Math.round(firstTextChild?.fontSize ?? 18)}
+                      </span>
+                      <TBtn
+                        onClick={() => state.batchStyleSelection({ fontSize: Math.min(200, (firstTextChild?.fontSize ?? 18) + 2) })}
+                        title="Perbesar huruf di dalam Group"
+                        ariaLabel="Group increase font size"
+                        className="!rounded-l-none"
+                      >
+                        <Plus size={13} />
+                      </TBtn>
+                    </div>
+                    <TBtn
+                      onClick={() => state.batchStyleSelection({ bold: !(firstTextChild?.bold ?? false) })}
+                      dataActive={firstTextChild?.bold}
+                      title="Bold teks di dalam Group"
+                      ariaLabel="Group bold"
+                    >
+                      <Bold size={14} />
+                    </TBtn>
+                    <TBtn
+                      onClick={() => state.batchStyleSelection({ italic: !(firstTextChild?.italic ?? false) })}
+                      dataActive={firstTextChild?.italic}
+                      title="Italic teks di dalam Group"
+                      ariaLabel="Group italic"
+                    >
+                      <Italic size={14} />
+                    </TBtn>
+                  </>
+                )}
+                <Divider />
+                <button
+                  type="button"
+                  data-testid="group-edit-contents-btn"
+                  onClick={() => state.setEditingGroupId(state.editingGroupId === grp.id ? null : grp.id)}
+                  className={cn(
+                    'cv-tbtn gap-1 !px-2.5',
+                    state.editingGroupId === grp.id && '!bg-[#7630D7]/30 !text-[#E9D5FF]'
+                  )}
+                  title="Edit teks/warna masing-masing objek di dalam Group tanpa ungroup"
+                >
+                  <span className="text-[12px] font-medium">Edit isi</span>
+                </button>
+                <TBtn onClick={() => state.ungroupSelection()} title="Ungroup (Ctrl+Shift+G)" ariaLabel="Ungroup">
+                  <Ungroup size={14} />
+                </TBtn>
+              </>
+            )
+          })()}
           {(shape || sticker) && <ReplaceElementPopover el={first} />}
           <ToolbarPopover trigger={(open) => (
             <button className="cv-tbtn" data-active={open} aria-label="Transparency" title="Transparency">
@@ -2431,5 +2517,160 @@ function ImageShadowPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
         )}
       </div>
     </ToolbarPopover>
+  )
+}
+
+/** CorelDRAW-style PowerClip popover on any ShapeElement: upload/pick image inside shape, enter PowerClip edit mode, or clear */
+function PowerClipPopover({ shape }: { shape: ShapeElement }) {
+  const powerClipShapeId = useEditorStore((s) => s.powerClipShapeId)
+  const setPowerClipShapeId = useEditorStore((s) => s.setPowerClipShapeId)
+  const setShapePowerClip = useEditorStore((s) => s.setShapePowerClip)
+  const setPanel = useEditorStore((s) => s.setPanel)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const hasImg = Boolean(shape.imageFill?.src)
+  const isEditing = powerClipShapeId === shape.id
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const { src, w, h } = await readImageFile(file)
+      setShapePowerClip(shape.id, { src, naturalWidth: w, naturalHeight: h, offsetX: 0, offsetY: 0, scale: 1 })
+      setPowerClipShapeId(shape.id)
+    } catch { /* ignore */ }
+  }
+
+  return (
+    <>
+      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => void handleUpload(e)} />
+      <ToolbarPopover
+        width={248}
+        trigger={(open) => (
+          <button
+            className={cn(
+              'cv-tbtn gap-1 !px-2.5',
+              (hasImg || isEditing) && '!text-[#02C0CC] bg-[#02C0CC]/10'
+            )}
+            data-active={open || isEditing}
+            data-testid="powerclip-btn"
+            aria-label="PowerClip image inside shape"
+            title="PowerClip (CorelDRAW) — masukkan & potong gambar sesuai bentuk shape"
+          >
+            <ImageIcon size={13} />
+            <span className="text-[12px] hidden lg:inline">{hasImg ? 'Edit Clip' : 'PowerClip'}</span>
+          </button>
+        )}
+      >
+        {({ close }) => (
+          <div className="space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-white/55 px-1 pb-0.5">
+              PowerClip (Isi Gambar)
+            </div>
+            <p className="text-[10.5px] text-white/45 px-1 pb-1.5 leading-snug">
+              Masuk ke dalam shape untuk geser &amp; zoom gambar — saat selesai otomatis terpotong presisi sesuai bentuk shape.
+            </p>
+            {hasImg && (
+              <div className="space-y-1 pb-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPowerClipShapeId(isEditing ? null : shape.id)
+                    close()
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg bg-[#7630D7]/25 hover:bg-[#7630D7]/40 px-2.5 py-2 text-[12px] font-semibold text-white transition-colors text-left"
+                >
+                  <ImageIcon size={14} className="text-[#02C0CC] shrink-0" />
+                  <span>{isEditing ? 'Selesai edit PowerClip' : 'Masuk ke shape (Geser / Resize / Mirror)'}</span>
+                </button>
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      useEditorStore.getState().openCrop(shape.id)
+                      close()
+                    }}
+                    className="flex items-center justify-center gap-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] py-1.5 text-[11px] font-medium text-white/90"
+                    title="Crop gambar di dalam shape"
+                  >
+                    <Crop size={12} className="text-[#02C0CC]" /> Crop
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShapePowerClip(shape.id, { flipH: !shape.imageFill?.flipH })}
+                    className={cn(
+                      'flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors',
+                      shape.imageFill?.flipH ? 'bg-[#02C0CC]/25 text-[#67E8F9]' : 'bg-white/[0.07] hover:bg-white/[0.14] text-white/90'
+                    )}
+                    title="Mirror horizontal"
+                  >
+                    <FlipHorizontal size={12} /> Mirror H
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShapePowerClip(shape.id, { flipV: !shape.imageFill?.flipV })}
+                    className={cn(
+                      'flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors',
+                      shape.imageFill?.flipV ? 'bg-[#02C0CC]/25 text-[#67E8F9]' : 'bg-white/[0.07] hover:bg-white/[0.14] text-white/90'
+                    )}
+                    title="Mirror vertikal"
+                  >
+                    <FlipVertical size={12} /> Mirror V
+                  </button>
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                close()
+                fileRef.current?.click()
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-white/90 hover:bg-white/[0.09] transition-colors text-left"
+            >
+              <Upload size={14} className="text-[#02C0CC] shrink-0" />
+              <span>{hasImg ? 'Ganti gambar (Upload)…' : 'Upload gambar ke shape…'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPowerClipShapeId(shape.id)
+                setPanel('uploads')
+                close()
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-white/90 hover:bg-white/[0.09] transition-colors text-left"
+            >
+              <ImageIcon size={14} className="text-[#A855F7] shrink-0" />
+              <span>Pilih dari Uploads</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPowerClipShapeId(shape.id)
+                setPanel('photos')
+                close()
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-white/90 hover:bg-white/[0.09] transition-colors text-left"
+            >
+              <ImageIcon size={14} className="text-[#38BDF8] shrink-0" />
+              <span>Pilih dari Photos</span>
+            </button>
+            {hasImg && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShapePowerClip(shape.id, null)
+                  close()
+                }}
+                className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-red-300 hover:bg-red-500/15 transition-colors text-left mt-1 border-t border-white/10 pt-2"
+              >
+                <Trash2 size={13} className="shrink-0" />
+                <span>Keluarkan / Hapus gambar</span>
+              </button>
+            )}
+          </div>
+        )}
+      </ToolbarPopover>
+    </>
   )
 }

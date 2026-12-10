@@ -9,25 +9,45 @@
 
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const harness = path.join(repoRoot, 'scripts', 'test-release-pipeline.sh')
 
+function resolveBashBin(): string {
+  if (process.platform === 'win32') {
+    for (const candidate of [
+      'C:\\Program Files\\Git\\bin\\bash.exe',
+      'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+    ]) {
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return 'bash'
+}
+
+const bashBin = resolveBashBin()
+const toPosix = (p: string) => p.replace(/\\/g, '/')
+
 describe('release-image pipeline (scripts/release-tags.sh + workflow invariants)', () => {
-  it('passes every tag-rule fixture: version-tag protection, namespace enforcement, alias rules, prerelease isolation, injection', () => {
-    // execFileSync throws on non-zero exit — the harness exits 1 on
-    // any failed fixture and prints PASS/FAIL per line
-    const out = execFileSync('bash', [harness], { encoding: 'utf8', cwd: repoRoot })
-    expect(out).toContain('release-pipeline suite:')
-    const m = out.match(/release-pipeline suite: (\d+) passed, (\d+) failed/)
-    expect(m, `suite summary line missing in output:\n${out}`).not.toBeNull()
-    expect(Number(m![2]), `failing fixtures:\n${out}`).toBe(0)
-    // the suite must actually assert something (a gutted harness
-    // that asserts nothing would otherwise "pass")
-    expect(Number(m![1])).toBeGreaterThanOrEqual(60)
-  })
+  it(
+    'passes every tag-rule fixture: version-tag protection, namespace enforcement, alias rules, prerelease isolation, injection',
+    () => {
+      // execFileSync throws on non-zero exit — the harness exits 1 on
+      // any failed fixture and prints PASS/FAIL per line
+      const out = execFileSync(bashBin, [toPosix(harness)], { encoding: 'utf8', cwd: repoRoot })
+      expect(out).toContain('release-pipeline suite:')
+      const m = out.match(/release-pipeline suite: (\d+) passed, (\d+) failed/)
+      expect(m, `suite summary line missing in output:\n${out}`).not.toBeNull()
+      expect(Number(m![2]), `failing fixtures:\n${out}`).toBe(0)
+      // the suite must actually assert something (a gutted harness
+      // that asserts nothing would otherwise "pass")
+      expect(Number(m![1])).toBeGreaterThanOrEqual(60)
+    },
+    45_000,
+  )
 
   it('protects version tags from manual dispatch by construction (the documented tags a release owns)', () => {
     // spot-check the two highest-value rules inline, independent of
@@ -35,10 +55,10 @@ describe('release-image pipeline (scripts/release-tags.sh + workflow invariants)
     // alias — the exact defects B and C from the review
     const probe = (input: string): string =>
       execFileSync(
-        'bash',
+        bashBin,
         [
           '-c',
-          `set -eu; . "${path.join(repoRoot, 'scripts', 'release-tags.sh')}"; OUT=$(resolve_manual_tags "$1") && { echo "ACCEPTED"; printf '%s\\n' "$OUT"; } || echo "REJECTED"`,
+          `set -eu; . "${toPosix(path.join(repoRoot, 'scripts', 'release-tags.sh'))}"; OUT=$(resolve_manual_tags "$1") && { echo "ACCEPTED"; printf '%s\\n' "$OUT"; } || echo "REJECTED"`,
           'probe',
           input,
         ],

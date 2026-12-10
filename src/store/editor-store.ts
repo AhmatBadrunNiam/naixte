@@ -28,16 +28,26 @@ import type { Collaborator, CollabStatus } from '@/lib/collab/protocol'
 import { distributeEvenly } from '@/lib/distribute'
 import { syncBoundConnectors } from '@/lib/connectors'
 import {
+  type PresenterInkStroke,
+  loadPausedPresentationStorage,
+  savePausedPresentationStorage,
+  type PausedPresentationState,
+} from '@/naixte/presenter-sync'
+import {
   applyBatchStyleToElement,
+  applyShapePowerClip,
   cloneElementFresh,
   computeTidyUpPatches,
+  isPowerClipShape,
   movePageInList,
+  replaceColorInGroup,
   replaceColorInPages,
   replaceTextInPages,
   updateGroupChildInElements,
   updatePageMeta,
   type BatchStylePatch,
 } from '@/lib/canva-power-ops'
+import type { GroupElement, ShapeImageFill } from '@/lib/types'
 
 export type PanelId =
   | 'templates'
@@ -131,6 +141,22 @@ interface EditorState {
   previewOpen: boolean
   /** v0.18 (Wave 3): presenter view — fullscreen present + speaker notes */
   presentOpen: boolean
+  /** Paket Q: paused presentation state preserved when pressing Esc or switching to Full Editor */
+  pausedPresentation: PausedPresentationState | null
+  /** Live pen/highlighter annotations keyed by `${designId}` -> `${pageId}` -> strokes */
+  presenterInkByDesign: Record<string, Record<string, PresenterInkStroke[]>>
+  /** Paket Q/R/S: 2-tab Split Workspace with a single shared chrome/menu & 100% equal dual slots */
+  splitView: boolean
+  splitDesignId: string | null
+  splitPageIndex: number
+  splitRatio: number
+  activePane: 1 | 2
+  panePages: { 1: number; 2: number }
+  paneZooms: { 1: number; 2: number }
+  standbyDoc: StandbyWorkspaceDoc | null
+  splitSelectedIds: string[]
+  fileManagerOpen: boolean
+  fileManagerTargetPane: 1 | 2
   /** v0.18 (Wave 3): grid overlay (editor preference — never document data) */
   showGrid: boolean
   /** v0.18 (Wave 3): grid cell size in page px (8..160) */
@@ -187,7 +213,7 @@ interface EditorState {
   setAIPendingProvenance: (pending: { prompt: string; outcome: string; brief: DesignBrief } | null) => void
 
   // lifecycle
-  loadDesign: (d: DesignRecord) => void
+  loadDesign: (d: DesignRecord, opts?: { preserveSplit?: boolean }) => void
   rename: (name: string) => void
 
   // history
@@ -215,6 +241,11 @@ interface EditorState {
   setQuickInsertOpen: (open: boolean) => void
   editingGroupId: string | null
   setEditingGroupId: (id: string | null) => void
+  /** CorelDRAW PowerClip edit mode: when non-null, user is inside this shape panning/zooming or picking an image */
+  powerClipShapeId: string | null
+  setPowerClipShapeId: (id: string | null) => void
+  setShapePowerClip: (shapeId: string, fill: Partial<ShapeImageFill> | null, live?: boolean) => void
+  replaceGroupColor: (groupId: string, fromColor: string, toColor: string) => void
   reorderPage: (fromIndex: number, toIndex: number) => void
   setPageTitle: (pageIndex: number, title: string) => void
   setPageLocked: (pageIndex: number, locked: boolean) => void
@@ -268,10 +299,12 @@ interface EditorState {
 
   // zoom
   setZoom: (z: number) => void
+  setZoomForPane: (pane: 1 | 2, z: number) => void
   zoomIn: () => void
   zoomOut: () => void
   resetZoom: () => void
   fitToScreen: () => void
+  setPageForPane: (pane: 1 | 2, index: number) => void
   /** workspace viewport size (set by CanvasStage for fit-to-screen) */
   viewport: { width: number; height: number }
   setViewport: (v: { width: number; height: number }) => void
@@ -280,6 +313,29 @@ interface EditorState {
   setEditingMode: (m: 'editing' | 'viewing') => void
   setPreviewOpen: (open: boolean) => void
   setPresentOpen: (open: boolean) => void
+  pausePresentationToEdit: (snapshot: Omit<PausedPresentationState, 'designId'> & { editPageIndex?: number }) => void
+  resumePresentation: () => void
+  endPresentationSession: () => void
+  setPausedLiveSync: (liveSync: boolean) => void
+  setPausedIndex: (index: number, step?: number) => void
+  setPresenterPageInk: (designId: string, pageId: string, strokes: PresenterInkStroke[]) => void
+  toggleSplitView: () => void
+  setSplitTarget: (designId: string | null, pageIndex: number) => void
+  setSplitRatio: (ratio: number) => void
+  setActivePane: (pane: 1 | 2) => void
+  switchActivePane: (pane: 1 | 2, preselectElementId?: string) => void
+  setStandbyDoc: (doc: DesignRecord | null, pageIndex?: number) => void
+  setSplitSelectedIds: (ids: string[]) => void
+  setFileManagerOpen: (open: boolean, targetPane?: 1 | 2) => void
+  openSameDesignSplit: (pageIndex?: number) => void
+  updateElementsLiveAt: (pageIndex: number, ids: string[], patch: Partial<Record<string, unknown>>) => void
+  updateElementsAt: (pageIndex: number, ids: string[], patch: Partial<Record<string, unknown>>) => void
+  addElementAt: (el: AnyElement, pageIndex: number) => void
+  deleteElementsAt: (pageIndex: number, ids: string[]) => void
+  duplicateElementsAt: (pageIndex: number, ids: string[]) => string[]
+  setPageBackgroundAt: (pageIndex: number, bg: Background) => void
+  moveLayerAt: (pageIndex: number, id: string, dir: 'up' | 'down' | 'front' | 'back') => void
+  transferElementsBetweenPages: (fromPageIdx: number, toPageIdx: number, ids: string[]) => number
   setShowGrid: (on: boolean) => void
   setGridSize: (n: number) => void
   setSnapToGrid: (on: boolean) => void
@@ -371,6 +427,27 @@ const ZOOM_MIN = 0.05
 const ZOOM_MAX = 8
 const HISTORY_LIMIT = 60
 
+export interface StandbyWorkspaceDoc {
+  designId: string | null
+  designName: string
+  width: number
+  height: number
+  pages: PageData[]
+  currentPage: number
+  selectedIds: string[]
+  past: HistoryEntry[]
+  future: HistoryEntry[]
+  dirty: boolean
+  saving: boolean
+  savedAt: number | null
+  version: number
+  baseUpdatedAt: string | null
+  readOnly: boolean
+  zoom: number
+  brand: BrandKit
+  aiBrief: DesignBrief | null
+}
+
 export const useEditorStore = create<EditorState>((set, get) => ({
   designId: null,
   designName: 'Untitled design',
@@ -392,6 +469,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   editingMode: 'editing',
   previewOpen: false,
   presentOpen: false,
+  pausedPresentation: null,
+  presenterInkByDesign: {},
+  splitView: false,
+  splitDesignId: null,
+  splitPageIndex: 0,
+  splitRatio: 0.5,
+  activePane: 1,
+  panePages: { 1: 0, 2: 0 },
+  paneZooms: { 1: 1, 2: 1 },
+  standbyDoc: null,
+  splitSelectedIds: [],
+  fileManagerOpen: false,
+  fileManagerTargetPane: 2,
   showGrid: false,
   gridSize: 40,
   snapToGrid: false,
@@ -426,9 +516,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   findReplaceOpen: false,
   quickInsertOpen: false,
   editingGroupId: null,
+  powerClipShapeId: null,
   readOnly: false,
 
-  loadDesign: (d) => {
+  loadDesign: (d, opts) => {
+    const prev = get()
+    const keepSplit = Boolean(opts?.preserveSplit && prev.splitView)
+    const cleanSameDocSplit =
+      keepSplit && (!prev.standbyDoc || prev.standbyDoc.designId === d.id)
     set({
       designId: d.id,
       designName: d.name,
@@ -437,7 +532,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       pages: d.pages.length ? d.pages : [{ id: uid('page'), background: { type: 'solid', color: '#FFFFFF' }, elements: [] }],
       currentPage: 0,
       selectedIds: [],
-  pageSelected: false,
+      pageSelected: false,
       zoom: 1,
       past: [],
       future: [],
@@ -445,12 +540,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       savedAt: Date.now(),
       saving: false,
       previewOpen: false,
+      presentOpen: false,
+      pausedPresentation: loadPausedPresentationStorage(d.id),
       tool: 'select',
       cropTargetId: null,
       replacingElementId: null,
       readOnly: d.readOnly === true,
       baseUpdatedAt: d.updatedAt ?? null,
       offlineRestored: false,
+      splitView: keepSplit,
+      activePane: keepSplit ? prev.activePane : 1,
+      splitDesignId: cleanSameDocSplit ? null : keepSplit ? prev.standbyDoc?.designId ?? null : null,
+      standbyDoc: cleanSameDocSplit ? null : keepSplit ? prev.standbyDoc : null,
+      splitPageIndex: cleanSameDocSplit ? 0 : keepSplit ? prev.splitPageIndex : 0,
+      panePages: keepSplit
+        ? { ...prev.panePages, [prev.activePane]: 0 }
+        : { 1: 0, 2: 0 },
+      paneZooms: keepSplit ? prev.paneZooms : { 1: 1, 2: 1 },
+      splitSelectedIds: [],
       // v0.32: the stored brief contract rides the load — null for
       // designs without AI provenance (behaviour unchanged).
       // v0.32.1: hydrate from the PAYLOAD's brief (the GET returns
@@ -564,16 +671,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { past, future, pages, currentPage, version } = get()
     if (!past.length) return
     const prev = past[past.length - 1]
-    set({
+    const nextCur = Math.min(prev.currentPage, prev.pages.length - 1)
+    set((s) => ({
       pages: prev.pages,
-      currentPage: Math.min(prev.currentPage, prev.pages.length - 1),
+      currentPage: nextCur,
+      panePages: { ...s.panePages, [s.activePane]: nextCur },
       past: past.slice(0, -1),
       future: [...future, { pages, currentPage }],
       selectedIds: [],
-  pageSelected: false,
+      pageSelected: false,
       dirty: true,
       version: version + 1,
-    })
+    }))
     // undo restores snapshots — op-level undo replay is out of scope (see
     // COLLABORATION-ARCHITECTURE.md §7), so sync coarse. v0.10: the broadcast
     // copy is stamped fresh (deterministic winner vs concurrent edits); the
@@ -585,16 +694,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { past, future, pages, currentPage, version } = get()
     if (!future.length) return
     const next = future[future.length - 1]
-    set({
+    const nextCur = Math.min(next.currentPage, next.pages.length - 1)
+    set((s) => ({
       pages: next.pages,
-      currentPage: Math.min(next.currentPage, next.pages.length - 1),
+      currentPage: nextCur,
+      panePages: { ...s.panePages, [s.activePane]: nextCur },
       future: future.slice(0, -1),
       past: [...past, { pages, currentPage }],
       selectedIds: [],
-  pageSelected: false,
+      pageSelected: false,
       dirty: true,
       version: version + 1,
-    })
+    }))
     emit({ kind: 'pages:replace', pages: stampPages(next.pages, nowHlc()), width: get().width, height: get().height })
   },
 
@@ -615,6 +726,45 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setFindReplaceOpen: (open) => set({ findReplaceOpen: open }),
   setQuickInsertOpen: (open) => set({ quickInsertOpen: open }),
   setEditingGroupId: (id) => set({ editingGroupId: id }),
+  setPowerClipShapeId: (id) => set({ powerClipShapeId: id }),
+
+  setShapePowerClip: (shapeId, fill, live = false) => {
+    const { pages, currentPage, version } = get()
+    const page = pages[currentPage]
+    if (!page) return
+    const target = page.elements.find((e) => e.id === shapeId)
+    if (!target || !isPowerClipShape(target)) return
+    if (!live) get().pushHistory()
+    const h = nowHlc()
+    const updated = { ...applyShapePowerClip(target, fill), _m: h }
+    const next = pages.map((p, i) =>
+      i !== currentPage ? p : { ...p, elements: p.elements.map((e) => (e.id === shapeId ? updated : e)) }
+    )
+    set({
+      pages: next,
+      selectedIds: [shapeId],
+      dirty: true,
+      version: version + 1,
+      ...(fill === null ? { powerClipShapeId: null } : {}),
+    })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
+  replaceGroupColor: (groupId, fromColor, toColor) => {
+    const { pages, currentPage, version } = get()
+    const page = pages[currentPage]
+    if (!page) return
+    const target = page.elements.find((e) => e.id === groupId && e.type === 'group') as GroupElement | undefined
+    if (!target) return
+    get().pushHistory()
+    const h = nowHlc()
+    const updated = { ...replaceColorInGroup(target, fromColor, toColor), _m: h }
+    const next = pages.map((p, i) =>
+      i !== currentPage ? p : { ...p, elements: p.elements.map((e) => (e.id === groupId ? updated : e)) }
+    )
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
 
   reorderPage: (fromIndex, toIndex) => {
     const { pages, currentPage, version } = get()
@@ -625,8 +775,35 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (currentPage === fromIndex) nextCur = Math.max(0, Math.min(next.length - 1, toIndex))
     else if (fromIndex < currentPage && toIndex >= currentPage) nextCur = currentPage - 1
     else if (fromIndex > currentPage && toIndex <= currentPage) nextCur = currentPage + 1
+    const shiftIdx = (idx: number) => {
+      if (idx === fromIndex) return Math.max(0, Math.min(next.length - 1, toIndex))
+      if (fromIndex < idx && toIndex >= idx) return idx - 1
+      if (fromIndex > idx && toIndex <= idx) return idx + 1
+      return idx
+    }
+    const { activePane, panePages, standbyDoc, splitView, pausedPresentation, designId } = get()
+    const otherPane: 1 | 2 = activePane === 1 ? 2 : 1
+    const isSameDeck = splitView && (!standbyDoc || standbyDoc.designId === designId)
+    const nextPanePages = {
+      ...panePages,
+      [activePane]: nextCur,
+      ...(isSameDeck ? { [otherPane]: shiftIdx(panePages[otherPane]) } : {}),
+    }
+    const nextPaused =
+      pausedPresentation && pausedPresentation.designId === designId
+        ? { ...pausedPresentation, index: shiftIdx(pausedPresentation.index) }
+        : pausedPresentation
+    if (nextPaused && designId) savePausedPresentationStorage(nextPaused, designId)
     const h = nowHlc()
-    set({ pages: next, currentPage: nextCur, dirty: true, version: version + 1 })
+    set({
+      pages: next,
+      currentPage: nextCur,
+      panePages: nextPanePages,
+      ...(isSameDeck ? { splitPageIndex: nextPanePages[otherPane] } : {}),
+      ...(pausedPresentation ? { pausedPresentation: nextPaused } : {}),
+      dirty: true,
+      version: version + 1,
+    })
     emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
   },
 
@@ -817,17 +994,55 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   addElement: (el) => {
-    const { replacingElementId, pages, currentPage } = get()
-    if (replacingElementId && pages[currentPage]?.elements.some((e) => e.id === replacingElementId)) {
+    const {
+      replacingElementId,
+      powerClipShapeId,
+      pages,
+      currentPage,
+      splitView,
+      activePane,
+      panePages,
+      standbyDoc,
+      splitDesignId,
+      splitPageIndex,
+      designId,
+    } = get()
+    // Only route directly into the alternate slide if a legacy caller used setActivePane(2) without switchActivePane(2)
+    const isSameFileMode = splitView && (!standbyDoc || !splitDesignId || splitDesignId === designId)
+    const legacyAltSlideIdx = splitPageIndex >= 0 && splitPageIndex < pages.length ? splitPageIndex : panePages[2]
+    const routeLegacySplit =
+      isSameFileMode && activePane === 2 && currentPage !== legacyAltSlideIdx && legacyAltSlideIdx >= 0 && legacyAltSlideIdx < pages.length
+    const targetIdx = routeLegacySplit ? legacyAltSlideIdx : currentPage
+    // CorelDRAW PowerClip mode: picking any image from Uploads/Photos clips it straight into the active shape!
+    if (
+      powerClipShapeId &&
+      el.type === 'image' &&
+      pages[targetIdx]?.elements.some((e) => e.id === powerClipShapeId && isPowerClipShape(e))
+    ) {
+      get().setShapePowerClip(powerClipShapeId, {
+        src: el.src,
+        naturalWidth: el.naturalWidth,
+        naturalHeight: el.naturalHeight,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1,
+      })
+      return
+    }
+    if (replacingElementId && pages[targetIdx]?.elements.some((e) => e.id === replacingElementId)) {
       get().replaceElementInPlace(replacingElementId, el)
       return
     }
     get().pushHistory()
-    const next = editPage(pages, currentPage)
+    const next = editPage(pages, targetIdx)
     const stamped = { ...el, _m: nowHlc() } as AnyElement
-    next[currentPage].elements.push(stamped)
-    set({ pages: next, selectedIds: [stamped.id], pageSelected: false, replacingElementId: null, dirty: true, version: get().version + 1 })
-    emit({ kind: 'element:add', pageId: next[currentPage].id, element: stamped })
+    next[targetIdx].elements.push(stamped)
+    set(
+      routeLegacySplit
+        ? { pages: next, splitSelectedIds: [stamped.id], replacingElementId: null, dirty: true, version: get().version + 1 }
+        : { pages: next, selectedIds: [stamped.id], pageSelected: false, replacingElementId: null, dirty: true, version: get().version + 1 }
+    )
+    emit({ kind: 'element:add', pageId: next[targetIdx].id, element: stamped })
   },
 
   updateElementsLive: (ids, patch) => {
@@ -1139,55 +1354,127 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   addPage: () => {
     get().pushHistory()
-    const { pages } = get()
+    const { pages, activePane, panePages } = get()
     const page: PageData = { id: uid('page'), background: { type: 'solid', color: '#FFFFFF' }, elements: [] }
-    set({ pages: [...pages, page], currentPage: pages.length, selectedIds: [] })
+    const newIdx = pages.length
+    set({
+      pages: [...pages, page],
+      currentPage: newIdx,
+      panePages: { ...panePages, [activePane]: newIdx },
+      selectedIds: [],
+    })
     emit({ kind: 'page:add', page })
   },
 
   appendPages: (newPages) => {
     if (!Array.isArray(newPages) || !newPages.length) return
     get().pushHistory()
-    const { pages } = get()
+    const { pages, activePane, panePages } = get()
     const stamped = stampPages(newPages, nowHlc())
     const next = [...pages, ...stamped]
-    set({ pages: next, currentPage: pages.length, selectedIds: [] })
+    const newIdx = pages.length
+    set({
+      pages: next,
+      currentPage: newIdx,
+      panePages: { ...panePages, [activePane]: newIdx },
+      selectedIds: [],
+    })
     emit({ kind: 'pages:replace', pages: next, width: get().width, height: get().height })
   },
 
   deletePage: (index) => {
-    const { pages } = get()
+    const { pages, activePane, panePages, splitView, standbyDoc, designId, pausedPresentation } = get()
     if (pages.length <= 1) return
     get().autoVersion('page delete')
     get().pushHistory()
     const removedId = pages[index].id
     const next = [...pages]
     next.splice(index, 1)
-    set({ pages: next, currentPage: Math.min(index, next.length - 1), selectedIds: [] })
+    const shiftAfterDelete = (idx: number) =>
+      Math.max(0, Math.min(next.length - 1, idx > index ? idx - 1 : idx === index ? Math.min(index, next.length - 1) : idx))
+    const nextCur = Math.min(index, next.length - 1)
+    const otherPane: 1 | 2 = activePane === 1 ? 2 : 1
+    const isSameDeck = splitView && (!standbyDoc || standbyDoc.designId === designId)
+    const nextPanePages = {
+      ...panePages,
+      [activePane]: nextCur,
+      ...(isSameDeck ? { [otherPane]: shiftAfterDelete(panePages[otherPane]) } : {}),
+    }
+    const nextPaused =
+      pausedPresentation && pausedPresentation.designId === designId
+        ? { ...pausedPresentation, index: shiftAfterDelete(pausedPresentation.index), step: 0 }
+        : pausedPresentation
+    if (nextPaused && designId) savePausedPresentationStorage(nextPaused, designId)
+    set({
+      pages: next,
+      currentPage: nextCur,
+      panePages: nextPanePages,
+      ...(isSameDeck ? { splitPageIndex: nextPanePages[otherPane] } : {}),
+      ...(pausedPresentation ? { pausedPresentation: nextPaused } : {}),
+      selectedIds: [],
+    })
     emit({ kind: 'page:delete', pageId: removedId })
   },
 
   duplicatePage: (index) => {
     get().pushHistory()
-    const { pages } = get()
+    const { pages, activePane, panePages, splitView, standbyDoc, designId, pausedPresentation } = get()
     const next = [...pages]
     const copy = clonePage(pages[index])
     copy.id = uid('page')
     copy.elements = copy.elements.map((e) => ({ ...e, id: uid(e.type) }))
     next.splice(index + 1, 0, copy)
-    set({ pages: next, currentPage: index + 1, selectedIds: [] })
+    const nextCur = index + 1
+    const otherPane: 1 | 2 = activePane === 1 ? 2 : 1
+    const isSameDeck = splitView && (!standbyDoc || standbyDoc.designId === designId)
+    const nextOtherIdx = isSameDeck
+      ? panePages[otherPane] >= nextCur
+        ? panePages[otherPane] + 1
+        : panePages[otherPane]
+      : panePages[otherPane]
+    const nextPaused =
+      pausedPresentation && pausedPresentation.designId === designId && pausedPresentation.index >= nextCur
+        ? { ...pausedPresentation, index: pausedPresentation.index + 1 }
+        : pausedPresentation
+    if (nextPaused && designId) savePausedPresentationStorage(nextPaused, designId)
+    set({
+      pages: next,
+      currentPage: nextCur,
+      panePages: { ...panePages, [activePane]: nextCur, ...(isSameDeck ? { [otherPane]: nextOtherIdx } : {}) },
+      ...(isSameDeck ? { splitPageIndex: nextOtherIdx } : {}),
+      ...(pausedPresentation ? { pausedPresentation: nextPaused } : {}),
+      selectedIds: [],
+    })
     emit({ kind: 'page:add', page: copy, afterId: next[index].id })
   },
 
-  setCurrentPage: (index) => set({ currentPage: index, selectedIds: [], pageSelected: false, replacingElementId: null }),
+  setCurrentPage: (index) =>
+    set((s) => {
+      const safe = Math.max(0, Math.min(index, Math.max(0, s.pages.length - 1)))
+      return {
+        currentPage: safe,
+        panePages: { ...s.panePages, [s.activePane]: safe },
+        selectedIds: [],
+        pageSelected: false,
+        replacingElementId: null,
+      }
+    }),
 
   setPageBackground: (bg) => {
+    const { splitView, activePane, splitDesignId, splitPageIndex, designId, standbyDoc, currentPage, panePages } = get()
+    // Only route to splitPageIndex if legacy test used setActivePane(2) without switching slot
+    const isSameFileMode = splitView && (!standbyDoc || !splitDesignId || splitDesignId === designId)
+    if (isSameFileMode && activePane === 2 && currentPage !== splitPageIndex) {
+      get().setPageBackgroundAt(splitPageIndex, bg)
+      return
+    }
+    const targetIdx = currentPage ?? panePages[activePane] ?? 0
     get().pushHistory()
-    const { pages, currentPage, version } = get()
+    const { pages, version } = get()
     const h = nowHlc()
-    const next = pages.map((p, i) => (i !== currentPage ? p : { ...p, background: bg, _pm: h }))
+    const next = pages.map((p, i) => (i !== targetIdx ? p : { ...p, background: bg, _pm: h }))
     set({ pages: next, dirty: true, version: version + 1 })
-    emit({ kind: 'page:background', pageId: next[currentPage].id, background: bg })
+    emit({ kind: 'page:background', pageId: next[targetIdx].id, background: bg })
   },
 
   applyTemplate: (t) => {
@@ -1207,15 +1494,65 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'pages:replace', pages: stampPages(pages, nowHlc()), width: t.width, height: t.height })
   },
 
-  setZoom: (z) => set({ zoom: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)) }),
-  zoomIn: () => set({ zoom: Math.min(ZOOM_MAX, get().zoom * 1.2) }),
-  zoomOut: () => set({ zoom: Math.max(ZOOM_MIN, get().zoom / 1.2) }),
-  resetZoom: () => set({ zoom: 1 }),
+  setZoom: (z) => {
+    const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
+    set((s) => ({
+      zoom: clamped,
+      paneZooms: { ...s.paneZooms, [s.activePane]: clamped },
+    }))
+  },
+  setZoomForPane: (pane, z) => {
+    const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
+    set((s) => ({
+      paneZooms: { ...s.paneZooms, [pane]: clamped },
+      ...(s.activePane === pane || !s.splitView ? { zoom: clamped } : {}),
+    }))
+  },
+  zoomIn: () => {
+    const clamped = Math.min(ZOOM_MAX, get().zoom * 1.2)
+    set((s) => ({ zoom: clamped, paneZooms: { ...s.paneZooms, [s.activePane]: clamped } }))
+  },
+  zoomOut: () => {
+    const clamped = Math.max(ZOOM_MIN, get().zoom / 1.2)
+    set((s) => ({ zoom: clamped, paneZooms: { ...s.paneZooms, [s.activePane]: clamped } }))
+  },
+  resetZoom: () => set((s) => ({ zoom: 1, paneZooms: { ...s.paneZooms, [s.activePane]: 1 } })),
   fitToScreen: () => {
     const { width, height, viewport } = get()
-    if (!viewport.width || !viewport.height) { set({ zoom: 1 }); return }
+    if (!viewport.width || !viewport.height) {
+      get().setZoom(1)
+      return
+    }
     const z = Math.min((viewport.width - 96) / width, (viewport.height - 96) / height)
-    set({ zoom: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)) })
+    get().setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)))
+  },
+  setPageForPane: (pane, index) => {
+    const s = get()
+    const hasDistinctStandby = Boolean(s.standbyDoc && s.standbyDoc.designId && s.standbyDoc.designId !== s.designId)
+    if (s.splitView && hasDistinctStandby && pane !== s.activePane && s.standbyDoc) {
+      const safe = Math.max(0, Math.min(index, Math.max(0, s.standbyDoc.pages.length - 1)))
+      set({
+        standbyDoc: { ...s.standbyDoc, currentPage: safe, selectedIds: [] },
+        panePages: { ...s.panePages, [pane]: safe },
+        splitPageIndex: safe,
+      })
+      return
+    }
+    const safe = Math.max(0, Math.min(index, Math.max(0, s.pages.length - 1)))
+    if (!s.splitView || pane === s.activePane) {
+      set({
+        currentPage: safe,
+        panePages: { ...s.panePages, [pane]: safe },
+        selectedIds: [],
+        pageSelected: false,
+        replacingElementId: null,
+      })
+      return
+    }
+    set({
+      panePages: { ...s.panePages, [pane]: safe },
+      splitPageIndex: safe,
+    })
   },
   viewport: { width: 0, height: 0 },
   setViewport: (v) => set({ viewport: v }),
@@ -1223,6 +1560,458 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setEditingMode: (m) => set({ editingMode: m }),
   setPreviewOpen: (open) => set({ previewOpen: open }),
   setPresentOpen: (open) => set({ presentOpen: open }),
+  pausePresentationToEdit: (snapshot) => {
+    const { designId, pages, activePane, panePages } = get()
+    if (!designId) {
+      set({ presentOpen: false })
+      return
+    }
+    const safeIdx = Math.max(0, Math.min(snapshot.index, Math.max(0, pages.length - 1)))
+    const editIdx =
+      typeof snapshot.editPageIndex === 'number'
+        ? Math.max(0, Math.min(snapshot.editPageIndex, Math.max(0, pages.length - 1)))
+        : safeIdx
+    const state: PausedPresentationState = {
+      designId,
+      index: safeIdx,
+      step: snapshot.step,
+      startedAt: snapshot.startedAt,
+      liveSync: snapshot.liveSync,
+      audienceOpen: snapshot.audienceOpen,
+    }
+    savePausedPresentationStorage(state, designId)
+    set({
+      presentOpen: false,
+      pausedPresentation: state,
+      currentPage: editIdx,
+      panePages: { ...panePages, [activePane]: editIdx },
+      selectedIds: [],
+      pageSelected: false,
+    })
+  },
+  resumePresentation: () => {
+    const { pausedPresentation, currentPage } = get()
+    if (pausedPresentation) {
+      set({
+        presentOpen: true,
+        pausedPresentation: { ...pausedPresentation, index: pausedPresentation.index ?? currentPage },
+      })
+    } else {
+      set({ presentOpen: true })
+    }
+  },
+  endPresentationSession: () => {
+    const { designId, presenterInkByDesign } = get()
+    if (designId) savePausedPresentationStorage(null, designId)
+    if (designId && presenterInkByDesign[designId]) {
+      const nextInk = { ...presenterInkByDesign }
+      delete nextInk[designId]
+      set({ presentOpen: false, pausedPresentation: null, presenterInkByDesign: nextInk })
+    } else {
+      set({ presentOpen: false, pausedPresentation: null })
+    }
+  },
+  setPresenterPageInk: (dId, pageId, strokes) =>
+    set((s) => ({
+      presenterInkByDesign: {
+        ...s.presenterInkByDesign,
+        [dId]: {
+          ...(s.presenterInkByDesign[dId] ?? {}),
+          [pageId]: strokes,
+        },
+      },
+    })),
+  setPausedLiveSync: (liveSync) => {
+    const { pausedPresentation, designId } = get()
+    if (!pausedPresentation || !designId) return
+    const updated = { ...pausedPresentation, liveSync }
+    savePausedPresentationStorage(updated, designId)
+    set({ pausedPresentation: updated })
+  },
+  setPausedIndex: (index, step = 0) => {
+    const { pausedPresentation, designId, pages } = get()
+    if (!pausedPresentation || !designId) return
+    const safeIdx = Math.max(0, Math.min(index, Math.max(0, pages.length - 1)))
+    const updated = { ...pausedPresentation, index: safeIdx, step }
+    savePausedPresentationStorage(updated, designId)
+    set({ pausedPresentation: updated })
+  },
+  toggleSplitView: () => {
+    const { splitView, pages, currentPage, designId, splitDesignId, panePages, standbyDoc } = get()
+    if (splitView) {
+      if (typeof window !== 'undefined' && standbyDoc?.dirty && !standbyDoc.readOnly && standbyDoc.designId) {
+        void fetch(`/api/designs/${encodeURIComponent(standbyDoc.designId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: standbyDoc.designName,
+            pages: standbyDoc.pages,
+            baseUpdatedAt: standbyDoc.baseUpdatedAt,
+          }),
+        }).catch(() => {})
+      }
+      set({
+        splitView: false,
+        activePane: 1,
+        splitDesignId: null,
+        standbyDoc: null,
+        panePages: { 1: currentPage, 2: currentPage },
+        paneZooms: { 1: get().zoom, 2: get().zoom },
+        splitSelectedIds: [],
+      })
+      return
+    }
+    const defaultIdx = pages.length > 1 ? (currentPage + 1) % pages.length : 0
+    set({
+      splitView: true,
+      activePane: 1,
+      splitDesignId: splitDesignId === designId ? null : splitDesignId,
+      splitPageIndex: defaultIdx,
+      panePages: { ...panePages, 1: currentPage, 2: defaultIdx },
+      paneZooms: { 1: get().zoom, 2: get().zoom },
+      splitSelectedIds: [],
+    })
+  },
+  setSplitTarget: (designId, pageIndex) =>
+    set((s) => {
+      const nextIdx = Math.max(0, pageIndex)
+      const inactivePane: 1 | 2 = s.activePane === 1 ? 2 : 1
+      return {
+        splitDesignId: designId,
+        splitPageIndex: nextIdx,
+        panePages: { ...s.panePages, [inactivePane]: nextIdx },
+        standbyDoc:
+          s.standbyDoc && s.standbyDoc.designId === designId
+            ? { ...s.standbyDoc, currentPage: nextIdx }
+            : designId === null || designId === s.designId
+              ? null
+              : s.standbyDoc,
+        splitSelectedIds: [],
+      }
+    }),
+  setSplitRatio: (ratio) =>
+    set({
+      splitRatio: Math.min(0.72, Math.max(0.32, ratio)),
+    }),
+  setActivePane: (pane) => set({ activePane: pane }),
+  setStandbyDoc: (doc, pageIndex = 0) =>
+    set((s) => {
+      if (!doc) return { standbyDoc: null }
+      const safePages = doc.pages?.length
+        ? doc.pages
+        : [{ id: uid('page'), background: { type: 'solid', color: '#FFFFFF' } as Background, elements: [] }]
+      const safeIdx = Math.max(0, Math.min(pageIndex, safePages.length - 1))
+      const inactivePane: 1 | 2 = s.activePane === 1 ? 2 : 1
+      return {
+        standbyDoc: {
+          designId: doc.id,
+          designName: doc.name,
+          width: doc.width,
+          height: doc.height,
+          pages: safePages,
+          currentPage: safeIdx,
+          selectedIds: [],
+          past: [],
+          future: [],
+          dirty: false,
+          saving: false,
+          savedAt: Date.now(),
+          version: 0,
+          baseUpdatedAt: doc.updatedAt ?? null,
+          readOnly: Boolean(doc.readOnly),
+          zoom: 1,
+          brand: DEFAULT_BRAND,
+          aiBrief: doc.aiProvenance?.brief ?? null,
+        },
+        splitDesignId: doc.id,
+        splitPageIndex: safeIdx,
+        panePages: { ...s.panePages, [inactivePane]: safeIdx },
+      }
+    }),
+  switchActivePane: (targetPane, preselectElementId) => {
+    const s = get()
+    if (s.activePane === targetPane) {
+      if (preselectElementId) set({ selectedIds: [preselectElementId], pageSelected: false })
+      return
+    }
+    const prevPane = s.activePane
+    const hasDistinctStandby = Boolean(s.standbyDoc && s.standbyDoc.designId && s.standbyDoc.designId !== s.designId)
+
+    if (hasDistinctStandby && s.standbyDoc) {
+      const nextStandby: StandbyWorkspaceDoc = {
+        designId: s.designId,
+        designName: s.designName,
+        width: s.width,
+        height: s.height,
+        pages: s.pages,
+        currentPage: s.currentPage,
+        selectedIds: s.selectedIds,
+        past: s.past,
+        future: s.future,
+        dirty: s.dirty,
+        saving: s.saving,
+        savedAt: s.savedAt,
+        version: s.version,
+        baseUpdatedAt: s.baseUpdatedAt,
+        readOnly: s.readOnly,
+        zoom: s.zoom,
+        brand: s.brand,
+        aiBrief: s.aiBrief,
+      }
+      const nextActive = s.standbyDoc
+      // Silently persist previous pane if dirty and mark standbyDoc clean on success
+      if (typeof window !== 'undefined' && nextStandby.dirty && !nextStandby.readOnly && nextStandby.designId) {
+        const bgId = nextStandby.designId
+        void fetch(`/api/designs/${encodeURIComponent(bgId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: nextStandby.designName,
+            pages: nextStandby.pages,
+            baseUpdatedAt: nextStandby.baseUpdatedAt,
+          }),
+        })
+          .then(async (r) => {
+            if (!r.ok) return
+            const saved = (await r.json().catch(() => null)) as { updatedAt?: string } | null
+            const cur = get()
+            if (cur.standbyDoc?.designId === bgId) {
+              set({
+                standbyDoc: {
+                  ...cur.standbyDoc,
+                  dirty: false,
+                  savedAt: Date.now(),
+                  ...(saved?.updatedAt ? { baseUpdatedAt: saved.updatedAt } : {}),
+                },
+              })
+            }
+          })
+          .catch(() => {})
+      }
+      set({
+        activePane: targetPane,
+        designId: nextActive.designId,
+        designName: nextActive.designName,
+        width: nextActive.width,
+        height: nextActive.height,
+        pages: nextActive.pages,
+        currentPage: nextActive.currentPage,
+        selectedIds: preselectElementId ? [preselectElementId] : nextActive.selectedIds,
+        pageSelected: false,
+        past: nextActive.past,
+        future: nextActive.future,
+        dirty: nextActive.dirty,
+        saving: false,
+        savedAt: nextActive.savedAt,
+        version: nextActive.version,
+        baseUpdatedAt: nextActive.baseUpdatedAt,
+        readOnly: nextActive.readOnly,
+        zoom: s.paneZooms[targetPane] ?? nextActive.zoom,
+        brand: nextActive.brand,
+        aiBrief: nextActive.aiBrief,
+        standbyDoc: { ...nextStandby, saving: false },
+        splitDesignId: nextStandby.designId,
+        splitPageIndex: nextStandby.currentPage,
+        panePages: {
+          ...s.panePages,
+          [prevPane]: nextStandby.currentPage,
+          [targetPane]: nextActive.currentPage,
+        },
+      })
+      return
+    }
+
+    // Same-File Mode: both screens edit pages[] cleanly; active pane locks onto its page index & preserves zoom
+    const nextIdx = Math.max(0, Math.min(s.panePages[targetPane], Math.max(0, s.pages.length - 1)))
+    set({
+      activePane: targetPane,
+      currentPage: nextIdx,
+      zoom: s.paneZooms[targetPane] ?? s.zoom,
+      splitPageIndex: s.currentPage,
+      panePages: { ...s.panePages, [prevPane]: s.currentPage, [targetPane]: nextIdx },
+      selectedIds: preselectElementId ? [preselectElementId] : [],
+      pageSelected: false,
+    })
+  },
+  setSplitSelectedIds: (ids) => set({ splitSelectedIds: ids }),
+  setFileManagerOpen: (open, targetPane) =>
+    set((s) => ({
+      fileManagerOpen: open,
+      fileManagerTargetPane: targetPane ?? s.fileManagerTargetPane,
+    })),
+  openSameDesignSplit: (pageIndex) => {
+    const { pages, currentPage, activePane, splitView, zoom, paneZooms } = get()
+    const targetActivePane: 1 | 2 = splitView ? activePane : 1
+    const defaultIdx =
+      typeof pageIndex === 'number'
+        ? Math.max(0, Math.min(pageIndex, Math.max(0, pages.length - 1)))
+        : pages.length > 1
+          ? (currentPage + 1) % pages.length
+          : 0
+    const otherPane: 1 | 2 = targetActivePane === 1 ? 2 : 1
+    set({
+      splitView: true,
+      activePane: targetActivePane,
+      splitDesignId: null,
+      standbyDoc: null,
+      splitPageIndex: defaultIdx,
+      panePages: { ...get().panePages, [targetActivePane]: currentPage, [otherPane]: defaultIdx },
+      paneZooms: splitView ? paneZooms : { 1: zoom, 2: zoom },
+      splitSelectedIds: [],
+      fileManagerOpen: false,
+    })
+  },
+  updateElementsLiveAt: (pageIndex, ids, patch) => {
+    const { pages, version } = get()
+    if (pageIndex < 0 || pageIndex >= pages.length || !ids.length) return
+    const stampedPatch = { ...patch, _m: nowHlc() } as Partial<Record<string, unknown>>
+    const idSet = new Set(ids)
+    const geomMoved =
+      'x' in patch || 'y' in patch || 'width' in patch || 'height' in patch || 'rotation' in patch
+    const next = pages.map((p, i) => {
+      if (i !== pageIndex) return p
+      const mapped = p.elements.map((e) => (idSet.has(e.id) ? ({ ...e, ...stampedPatch } as AnyElement) : e))
+      const synced = geomMoved ? syncBoundConnectors(mapped, idSet) : mapped
+      return { ...p, elements: synced }
+    })
+    set({ pages: next, version: version + 1, dirty: true })
+    emit({ kind: 'elements:update', pageId: next[pageIndex].id, ids: [...ids], patch: stampedPatch })
+  },
+  updateElementsAt: (pageIndex, ids, patch) => {
+    get().pushHistory()
+    get().updateElementsLiveAt(pageIndex, ids, patch)
+  },
+  addElementAt: (el, pageIndex) => {
+    const { pages, version } = get()
+    if (pageIndex < 0 || pageIndex >= pages.length) return
+    get().pushHistory()
+    const next = editPage(pages, pageIndex)
+    const stamped = { ...el, _m: nowHlc() } as AnyElement
+    next[pageIndex].elements.push(stamped)
+    set({
+      pages: next,
+      splitSelectedIds: [stamped.id],
+      activePane: 2,
+      dirty: true,
+      version: version + 1,
+    })
+    emit({ kind: 'element:add', pageId: next[pageIndex].id, element: stamped })
+  },
+  deleteElementsAt: (pageIndex, ids) => {
+    const { pages, version } = get()
+    if (!ids.length || pageIndex < 0 || pageIndex >= pages.length) return
+    get().pushHistory()
+    const next = editPage(pages, pageIndex)
+    const deleted = new Set(ids)
+    next[pageIndex].elements = next[pageIndex].elements
+      .filter((e) => !deleted.has(e.id))
+      .map((e) => {
+        if (e.type !== 'line') return e
+        const clearStart = e.startBinding && deleted.has(e.startBinding.elementId)
+        const clearEnd = e.endBinding && deleted.has(e.endBinding.elementId)
+        if (!clearStart && !clearEnd) return e
+        return {
+          ...e,
+          ...(clearStart ? { startBinding: null } : {}),
+          ...(clearEnd ? { endBinding: null } : {}),
+        }
+      })
+    const h = nowHlc()
+    const tombs: Record<string, string> = {}
+    for (const id of ids) tombs[id] = h
+    next[pageIndex] = { ...next[pageIndex], tombstones: { ...(next[pageIndex].tombstones ?? {}), ...tombs } }
+    set({ pages: next, splitSelectedIds: [], dirty: true, version: version + 1 })
+    emit({ kind: 'element:delete', pageId: next[pageIndex].id, ids: [...ids] })
+  },
+  duplicateElementsAt: (pageIndex, ids) => {
+    const { pages, version } = get()
+    if (!ids.length || pageIndex < 0 || pageIndex >= pages.length) return []
+    get().pushHistory()
+    const page = pages[pageIndex]
+    const originals = page.elements.filter((e) => ids.includes(e.id))
+    const idMap = new Map<string, string>()
+    for (const e of originals) idMap.set(e.id, uid(e.type))
+    const clones = originals.map((e) => {
+      const copy = { ...clone(e), id: idMap.get(e.id)!, x: e.x + 28, y: e.y + 28, _m: nowHlc() } as AnyElement
+      if (copy.type === 'line') {
+        if (copy.startBinding) {
+          const mapped = idMap.get(copy.startBinding.elementId)
+          copy.startBinding = mapped ? { ...copy.startBinding, elementId: mapped } : null
+        }
+        if (copy.endBinding) {
+          const mapped = idMap.get(copy.endBinding.elementId)
+          copy.endBinding = mapped ? { ...copy.endBinding, elementId: mapped } : null
+        }
+      }
+      return copy
+    })
+    const next = editPage(pages, pageIndex)
+    next[pageIndex].elements = [...next[pageIndex].elements, ...clones]
+    const newIds = clones.map((c) => c.id)
+    set({ pages: next, splitSelectedIds: newIds, dirty: true, version: version + 1 })
+    emit({ kind: 'elements:add', pageId: next[pageIndex].id, elements: clones })
+    return newIds
+  },
+  setPageBackgroundAt: (pageIndex, bg) => {
+    const { pages, version } = get()
+    if (pageIndex < 0 || pageIndex >= pages.length) return
+    get().pushHistory()
+    const next = editPage(pages, pageIndex)
+    next[pageIndex].background = bg
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'page:background', pageId: next[pageIndex].id, background: bg })
+  },
+  moveLayerAt: (pageIndex, id, dir) => {
+    const { pages, version } = get()
+    if (pageIndex < 0 || pageIndex >= pages.length) return
+    get().pushHistory()
+    const next = editPage(pages, pageIndex)
+    const els = next[pageIndex].elements
+    const i = els.findIndex((e) => e.id === id)
+    if (i === -1) return
+    let j = i
+    if (dir === 'up') j = Math.min(els.length - 1, i + 1)
+    if (dir === 'down') j = Math.max(0, i - 1)
+    if (dir === 'front') j = els.length - 1
+    if (dir === 'back') j = 0
+    els.splice(j, 0, ...els.splice(i, 1))
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'elements:reorder', pageId: next[pageIndex].id, orderedIds: els.map((e) => e.id) })
+  },
+  transferElementsBetweenPages: (fromPageIdx, toPageIdx, ids) => {
+    const { pages, currentPage, version } = get()
+    if (
+      !ids.length ||
+      fromPageIdx < 0 ||
+      fromPageIdx >= pages.length ||
+      toPageIdx < 0 ||
+      toPageIdx >= pages.length
+    ) {
+      return 0
+    }
+    const src = pages[fromPageIdx]
+    const originals = src.elements.filter((e) => ids.includes(e.id))
+    if (!originals.length) return 0
+    get().pushHistory()
+    const offset = fromPageIdx === toPageIdx ? 28 : 0
+    const clones = originals.map((e) => ({
+      ...clone(e),
+      id: uid(e.type),
+      x: e.x + offset,
+      y: e.y + offset,
+      _m: nowHlc(),
+    })) as AnyElement[]
+    const next = editPage(pages, toPageIdx)
+    next[toPageIdx].elements = [...next[toPageIdx].elements, ...clones]
+    const newIds = clones.map((c) => c.id)
+    set(
+      toPageIdx === currentPage
+        ? { pages: next, selectedIds: newIds, dirty: true, version: version + 1 }
+        : { pages: next, splitSelectedIds: newIds, dirty: true, version: version + 1 }
+    )
+    emit({ kind: 'elements:add', pageId: next[toPageIdx].id, elements: clones })
+    return clones.length
+  },
   setShowGrid: (on) => set({ showGrid: on }),
   setGridSize: (n) => set({ gridSize: Math.min(160, Math.max(8, Math.round(n))) }),
   setSnapToGrid: (on) => set({ snapToGrid: on }),

@@ -9,11 +9,12 @@ import { cn } from '@/lib/utils'
 const PRESETS = [300, 200, 125, 100, 75, 50, 25, 10]
 
 /** canva-style zoom bar: −  [percent ▾]  +  fit — dropdown = 128px listbox, 40px items */
-export function ZoomControls() {
-  const zoom = useEditorStore((s) => s.zoom)
-  const zoomIn = useEditorStore((s) => s.zoomIn)
-  const zoomOut = useEditorStore((s) => s.zoomOut)
-  const setZoom = useEditorStore((s) => s.setZoom)
+export function ZoomControls({ pane }: { pane?: 1 | 2 } = {}) {
+  const splitView = useEditorStore((s) => s.splitView)
+  const paneZooms = useEditorStore((s) => s.paneZooms)
+  const storeZoom = useEditorStore((s) => s.zoom)
+  const setZoomForPane = useEditorStore((s) => s.setZoomForPane)
+  const storeSetZoom = useEditorStore((s) => s.setZoom)
   const fitToScreen = useEditorStore((s) => s.fitToScreen)
   // v0.18 (Wave 3): grid overlay + snap-to-grid
   const showGrid = useEditorStore((s) => s.showGrid)
@@ -22,6 +23,19 @@ export function ZoomControls() {
   const setSnapToGrid = useEditorStore((s) => s.setSnapToGrid)
   const gridSize = useEditorStore((s) => s.gridSize)
   const setGridSize = useEditorStore((s) => s.setGridSize)
+
+  const zoom = pane && splitView ? (paneZooms[pane] ?? storeZoom) : storeZoom
+  const setZoom = (z: number) => {
+    if (pane && splitView) setZoomForPane(pane, z)
+    else storeSetZoom(z)
+  }
+  const zoomIn = () => setZoom(zoom * 1.2)
+  const zoomOut = () => setZoom(zoom / 1.2)
+  const runFit = () => {
+    const fitter = pane ? canvasBridge.paneFitters[pane] : canvasBridge.fitToScreen
+    if (fitter) fitter()
+    else fitToScreen()
+  }
 
   const [open, setOpen] = useState(false)
   const percent = Math.round(zoom * 100)
@@ -66,10 +80,7 @@ export function ZoomControls() {
       <span className="h-5 w-px bg-white/15 mx-0.5" aria-hidden="true" />
       <button
         className="h-10 w-10 rounded-xl flex items-center justify-center text-white/75 hover:bg-white/10 hover:text-white"
-        onClick={() => {
-          if (canvasBridge.fitToScreen) canvasBridge.fitToScreen()
-          else fitToScreen()
-        }}
+        onClick={runFit}
         aria-label="Fit to screen"
         title="Fit to screen"
       >
@@ -149,8 +160,7 @@ export function ZoomControls() {
               aria-selected={isFit}
               className="cv-menu-item !h-10 !justify-between"
               onClick={() => {
-          if (canvasBridge.fitToScreen) canvasBridge.fitToScreen()
-          else fitToScreen()
+          runFit()
           setOpen(false)
         }}
             >

@@ -1,6 +1,7 @@
 import type { AnyElement, PageData, TextElement } from '@/lib/types'
 import { exportPageToSVG } from '@/lib/svg-export'
 import { pageSize } from '@/lib/editor-utils'
+import { repairImportedPdfPage } from '@/naixte/pdf-repair'
 
 export type SlideIssueKind = 'overlap' | 'text_overflow' | 'off_canvas' | 'tiny_font' | 'crowded'
 
@@ -418,9 +419,11 @@ export function autoFixSlidePage(
   designHeight: number
 ): { page: PageData; fixesApplied: number } {
   const { width: W, height: H } = pageSize(page, designWidth, designHeight)
-  const copy = JSON.parse(JSON.stringify(page)) as PageData
+  const pdfRepaired = repairImportedPdfPage(page)
+  const copy = pdfRepaired.page
   const margin = 24
-  let fixesApplied = 0
+  let fixesApplied =
+    pdfRepaired.removedGlyphRects + pdfRepaired.mergedCardPairs + pdfRepaired.fixedContrastTexts
 
   for (const el of copy.elements) {
     if (!el.visible) continue

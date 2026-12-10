@@ -12,6 +12,7 @@ const NO_SHADOW: ShadowConfig = { enabled: false, color: '#000000', blur: 0, off
 export interface StyledTableCellInput {
   text: string
   color?: string
+  fill?: string
   bold?: boolean
   align?: 'left' | 'center' | 'right'
   mono?: boolean
@@ -27,6 +28,7 @@ export interface StyledTableSpec {
   x: number
   y: number
   width: number
+  height?: number
   headers: string[]
   rows: StyledTableRowInput[]
   colWidths?: number[]
@@ -38,25 +40,43 @@ export interface StyledTableSpec {
   fontSize?: number
 }
 
+function normalizeColWidths(raw: number[] | undefined, cols: number, totalW: number): number[] {
+  if (!raw || raw.length !== cols) {
+    return Array.from({ length: cols }, () => Math.floor(totalW / cols))
+  }
+  const clean = raw.map((v) => (Number.isFinite(v) && v > 0 ? v : 0))
+  const sum = clean.reduce((a, b) => a + b, 0)
+  if (sum <= 0) return Array.from({ length: cols }, () => Math.floor(totalW / cols))
+  // Auto-detect normalized fractional ratios (e.g. [0.28, 0.16, 0.34, 0.22])
+  if (sum <= 1.05 && clean.every((v) => v <= 1)) {
+    return clean.map((v) => Math.max(40, Math.round((v / sum) * totalW)))
+  }
+  return clean.map((v) => Math.max(24, Math.round(v)))
+}
+
 /**
  * Builds an executive McKinsey-grade styled table with custom column widths,
  * per-column alignments, alternating row bands, highlighted total rows, and
- * per-cell semantic red/green text colors (all native editable shapes & text).
+ * per-cell semantic red/green fills & text colors (all native editable shapes & text).
  */
 export function buildStyledTableElements(spec: StyledTableSpec): { elements: AnyElement[]; height: number } {
   const headers = spec.headers.length ? spec.headers : ['Col 1', 'Col 2']
   const cols = headers.length
   const totalW = Math.max(200, Math.round(spec.width))
-  const colWidths =
-    spec.colWidths && spec.colWidths.length === cols
-      ? spec.colWidths
-      : Array.from({ length: cols }, () => Math.floor(totalW / cols))
+  const colWidths = normalizeColWidths(spec.colWidths, cols, totalW)
   const actualW = colWidths.reduce((a, b) => a + b, 0)
   const colAligns = spec.colAligns ?? []
   const headerFill = spec.headerFill || '#0F2942'
   const headerTextColor = spec.headerTextColor || '#FFFFFF'
-  const headerH = Math.max(36, Math.round(spec.headerHeight ?? 54))
-  const defaultRowH = Math.max(40, Math.round(spec.rowHeight ?? 72))
+  const headerH = Math.max(40, Math.round(spec.headerHeight ?? 58))
+  const rowCount = Math.max(1, spec.rows.length)
+  const computedRowH =
+    spec.rowHeight !== undefined
+      ? spec.rowHeight
+      : spec.height && spec.height > headerH + rowCount * 36
+        ? Math.floor((spec.height - headerH) / rowCount)
+        : 72
+  const defaultRowH = Math.max(40, Math.round(computedRowH))
   const fontSize = Math.max(11, Math.round(spec.fontSize ?? 18))
   const prefix = spec.name || 'stbl'
 
@@ -141,13 +161,29 @@ export function buildStyledTableElements(spec: StyledTableSpec): { elements: Any
             ? rawCell
             : { text: '' }
       const fs = cell.fontSize ?? fontSize
+      if (cell.fill) {
+        elements.push(
+          createShapeElement('rect', {
+            name: `${prefix}-cbg-${r}-${c}`,
+            x: rcx + 4,
+            y: curY + 4,
+            width: Math.max(16, colWidths[c] - 8),
+            height: Math.max(20, rowH - 8),
+            fill: cell.fill,
+            stroke: 'transparent',
+            strokeWidth: 0,
+            cornerRadius: 8,
+            shadow: NO_SHADOW,
+          })
+        )
+      }
       elements.push(
         createTextElement({
           name: `${prefix}-c-${r}-${c}`,
           x: rcx + 14,
-          y: curY + 12,
+          y: curY + Math.max(8, Math.round((rowH - fs * 1.4) / 2)),
           width: Math.max(24, colWidths[c] - 28),
-          height: Math.max(20, rowH - 18),
+          height: Math.max(20, rowH - 16),
           text: String(cell.text ?? ''),
           fontFamily: cell.mono ? 'JetBrains Mono' : 'Inter',
           fontSize: fs,

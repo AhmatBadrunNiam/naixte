@@ -34,6 +34,7 @@ import {
   type MotionPresetId,
   type PageData,
   type ShadowConfig,
+  type ShapeElement,
   type TableCell,
   type TextEffect,
   type TextElement,
@@ -41,7 +42,10 @@ import {
 } from '@/lib/types'
 import { naixteQuery } from '@/naixte/db/pg'
 import { auditBrandCompliance } from '@/naixte/brand-guard'
+import { extractPdfBuffer } from '@/naixte/pdf-import'
+import { repairImportedPdfPage } from '@/naixte/pdf-repair'
 import { autoFixSlidePage, estimateTextHeight, inspectDeckLayout, type InspectDesignType } from '@/naixte/slide-inspector'
+import { safeFetch } from '@/lib/mcp/ssrf-guard'
 import {
   exportDesignHeadlessPptx,
   exportDesignHeadlessSvg,
@@ -105,12 +109,15 @@ import {
 import {
   applyBatchStyleToElement,
   applyImageStyle,
+  applyShapePowerClip,
   buildQuickInsertElements,
+  computeFullResCropGeometry,
   computeTidyUpPatches,
   extractDocumentColors,
   filterLayersByQuery,
   findOverlappingLayers,
   findTextInPages,
+  isPowerClipShape,
   QUICK_INSERT_ITEMS,
   reorderElementsArray,
   replaceColorInPages,
@@ -3082,12 +3089,17 @@ export function buildNaixteTools(): NaixteToolDef[] {
               x: common.x,
               y: common.y,
               width: common.width || 1600,
+              ...(raw.height !== undefined && Number(raw.height) > 60 ? { height: Number(raw.height) } : {}),
               headers: Array.isArray(raw.headers) ? raw.headers.map(String) : ['Col 1', 'Col 2'],
               rows: Array.isArray(raw.rows) ? (raw.rows as StyledTableRowInput[]) : [],
               ...(Array.isArray(raw.colWidths) ? { colWidths: raw.colWidths.map(Number) } : {}),
               ...(Array.isArray(raw.colAligns) ? { colAligns: raw.colAligns as ('left' | 'center' | 'right')[] } : {}),
               ...(typeof raw.headerFill === 'string' ? { headerFill: raw.headerFill } : typeof raw.fill === 'string' ? { headerFill: raw.fill } : {}),
-              ...(typeof raw.headerTextColor === 'string' ? { headerTextColor: raw.headerTextColor } : {}),
+              ...(typeof raw.headerTextColor === 'string'
+                ? { headerTextColor: raw.headerTextColor }
+                : typeof raw.headerColor === 'string'
+                  ? { headerTextColor: raw.headerColor }
+                  : {}),
               ...(typeof raw.rowHeight === 'number' ? { rowHeight: raw.rowHeight } : {}),
               ...(typeof raw.headerHeight === 'number' ? { headerHeight: raw.headerHeight } : {}),
               ...(typeof raw.fontSize === 'number' ? { fontSize: raw.fontSize } : {}),
@@ -3767,7 +3779,10 @@ export function buildNaixteTools(): NaixteToolDef[] {
         }
 
         const designType =
-          args.design_type === 'presentation' || args.design_type === 'poster' || args.design_type === 'social'
+          args.design_type === 'presentation' ||
+          args.design_type === 'poster' ||
+          args.design_type === 'social' ||
+          args.design_type === 'diagram'
             ? (args.design_type as InspectDesignType)
             : 'auto'
         const report = inspectDeckLayout(pages, design.width, design.height, {
@@ -5930,6 +5945,9 @@ export function buildNaixteTools(): NaixteToolDef[] {
               'tidy_up',
               'edit_group_child',
               'style_image',
+              'powerclip_shape',
+              'crop_image',
+              'update_chart',
             ],
           },
           // batch_style & tidy_up
@@ -5968,6 +5986,39 @@ export function buildNaixteTools(): NaixteToolDef[] {
           child_index: { type: 'number', description: 'For edit_group_child: 0-based child index if child_id omitted' },
           child_patch: { type: 'object', description: 'For edit_group_child: partial patch to apply to child (set delete_child:true to remove child)' },
           delete_child: { type: 'boolean', description: 'For edit_group_child: remove the child from the group' },
+          // powerclip_shape (CorelDRAW PowerClip: scale, stretch, pan, rotate, mirror)
+          image_src: { type: 'string', description: 'For powerclip_shape: image URL, /api/media/<id>, or dataURL to clip inside the shape' },
+          scale: { type: 'number', description: 'For powerclip_shape: zoom multiplier inside shape (default 1, range 0.2..8)' },
+          scale_x: { type: 'number', description: 'For powerclip_shape: horizontal stretch multiplier (default 1, range 0.1..8)' },
+          scale_y: { type: 'number', description: 'For powerclip_shape: vertical stretch multiplier (default 1, range 0.1..8)' },
+          offset_x: { type: 'number', description: 'For powerclip_shape: horizontal pan offset inside shape (px)' },
+          offset_y: { type: 'number', description: 'For powerclip_shape: vertical pan offset inside shape (px)' },
+          flip_h: { type: 'boolean', description: 'For powerclip_shape: mirror inner image horizontally (CorelDRAW flip)' },
+          flip_v: { type: 'boolean', description: 'For powerclip_shape: mirror inner image vertically' },
+          rotation: { type: 'number', description: 'For powerclip_shape: rotate inner image inside shape (degrees)' },
+          clear: { type: 'boolean', description: 'For powerclip_shape: set true to remove PowerClip image from shape' },
+          // crop_image (full-resolution crop without pixel shrink — works on ImageElement OR PowerClip ShapeElement!)
+          crop: {
+            type: 'object',
+            description: 'For crop_image: normalized crop fractions { fx, fy, fw, fh } in [0..1] (e.g. { fx: 0.1, fy: 0, fw: 0.8, fh: 1 })',
+            properties: {
+              fx: { type: 'number' },
+              fy: { type: 'number' },
+              fw: { type: 'number' },
+              fh: { type: 'number' },
+            },
+          },
+          // update_chart (interactive Canva chart tooltips & slice colors)
+          slice_colors: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'For update_chart (donut): per-slice hex colors (e.g. ["#1E8E64", "#E2E8F0"])',
+          },
+          interactive_tooltip: { type: 'boolean', description: 'For update_chart: enable Canva-style hover dimming & data tooltip (default true)' },
+          labels: { type: 'array', items: { type: 'string' }, description: 'For update_chart: category labels' },
+          hole: { type: 'number', description: 'For update_chart (donut): inner hole ratio 0..0.85' },
+          show_values: { type: 'boolean', description: 'For update_chart: show value/percent labels' },
+          show_legend: { type: 'boolean', description: 'For update_chart: show legend' },
         },
       },
       handler: async (args, auth) => {
@@ -6120,6 +6171,139 @@ export function buildNaixteTools(): NaixteToolDef[] {
           page.elements = page.elements.map((e) => (e.id === elId ? styled : e))
           summary = `Styled image ${elId} on slide ${slideNum}`
           details = { element_id: elId }
+        } else if (action === 'powerclip_shape') {
+          const elId = String(args.element_id ?? '').trim()
+          const target = page.elements.find((e) => e.id === elId)
+          if (!target || !isPowerClipShape(target)) {
+            return errText(`Shape element not found on slide ${slideNum}: ${elId}`)
+          }
+          if (args.clear === true) {
+            const cleared = applyShapePowerClip(target, null)
+            page.elements = page.elements.map((e) => (e.id === elId ? cleared : e))
+            summary = `Cleared PowerClip image from shape ${elId} on slide ${slideNum}`
+            details = { element_id: elId, cleared: true }
+          } else {
+            const src = typeof args.image_src === 'string' && args.image_src.trim() ? args.image_src.trim() : target.imageFill?.src
+            if (!src) return errText('image_src is required for powerclip_shape')
+            let natW = target.imageFill?.naturalWidth ?? Math.round(target.width)
+            let natH = target.imageFill?.naturalHeight ?? Math.round(target.height)
+            if (typeof args.image_src === 'string' && args.image_src.trim()) {
+              try {
+                const probed = await probeImageDimensions(src)
+                if (probed && probed.width > 0 && probed.height > 0) {
+                  natW = probed.width
+                  natH = probed.height
+                }
+              } catch { /* fallback to shape box dims */ }
+            }
+            const clipped = applyShapePowerClip(target, {
+              src,
+              naturalWidth: natW,
+              naturalHeight: natH,
+              ...(typeof args.scale === 'number' ? { scale: args.scale } : {}),
+              ...(typeof args.scale_x === 'number' ? { scaleX: args.scale_x } : {}),
+              ...(typeof args.scale_y === 'number' ? { scaleY: args.scale_y } : {}),
+              ...(typeof args.offset_x === 'number' ? { offsetX: args.offset_x } : {}),
+              ...(typeof args.offset_y === 'number' ? { offsetY: args.offset_y } : {}),
+              ...(typeof args.flip_h === 'boolean' ? { flipH: args.flip_h } : {}),
+              ...(typeof args.flip_v === 'boolean' ? { flipV: args.flip_v } : {}),
+              ...(typeof args.rotation === 'number' ? { rotation: args.rotation } : {}),
+            })
+            page.elements = page.elements.map((e) => (e.id === elId ? clipped : e))
+            summary = `Applied CorelDRAW PowerClip image to shape ${elId} on slide ${slideNum}`
+            details = { element_id: elId, imageFill: clipped.imageFill }
+          }
+        } else if (action === 'crop_image') {
+          const elId = String(args.element_id ?? '').trim()
+          const rawTarget = page.elements.find((e) => e.id === elId)
+          const isImg = rawTarget?.type === 'image'
+          const isPcShape = Boolean(rawTarget && isPowerClipShape(rawTarget) && rawTarget.imageFill?.src)
+          if (!rawTarget || (!isImg && !isPcShape)) {
+            return errText(`Image or PowerClip Shape element not found on slide ${slideNum}: ${elId}`)
+          }
+          const cropObj = (args.crop && typeof args.crop === 'object' ? args.crop : {}) as {
+            fx?: number
+            fy?: number
+            fw?: number
+            fh?: number
+          }
+          const srcToCrop = isImg ? (rawTarget as ImageElement).src : (rawTarget as ShapeElement).imageFill!.src
+          const loaded = await loadImageSourceBytes(srcToCrop)
+          if (!loaded) return errText(`Could not load source image bytes for ${elId}`)
+          const probed = await probeImageDimensions(srcToCrop)
+          const refEl = isImg
+            ? (rawTarget as ImageElement)
+            : {
+                x: rawTarget.x,
+                y: rawTarget.y,
+                width: rawTarget.width,
+                height: rawTarget.height,
+                naturalWidth: (rawTarget as ShapeElement).imageFill!.naturalWidth,
+                naturalHeight: (rawTarget as ShapeElement).imageFill!.naturalHeight,
+                src: srcToCrop,
+              }
+          const geom = computeFullResCropGeometry(refEl, probed?.width || refEl.naturalWidth, probed?.height || refEl.naturalHeight, {
+            fx: Number(cropObj.fx ?? 0),
+            fy: Number(cropObj.fy ?? 0),
+            fw: Number(cropObj.fw ?? 1),
+            fh: Number(cropObj.fh ?? 1),
+          })
+          const processed = await processImageSharp({
+            bytes: loaded.bytes,
+            crop: { left: geom.cropX, top: geom.cropY, width: geom.cropW, height: geom.cropH },
+          })
+          const stored = await storeBinaryMedia({
+            bytes: processed.bytes,
+            declaredMime: 'image/png',
+            filename: `${elId}-cropped.png`,
+            ownerId: auth.userId,
+            saveToCatalog: false,
+          })
+          if (isImg) {
+            const updatedImg: ImageElement = {
+              ...(rawTarget as ImageElement),
+              src: stored.url,
+              naturalWidth: processed.width,
+              naturalHeight: processed.height,
+              x: geom.nextX,
+              y: geom.nextY,
+              width: geom.nextWidth,
+              height: geom.nextHeight,
+            }
+            page.elements = page.elements.map((e) => (e.id === elId ? updatedImg : e))
+            summary = `Cropped image ${elId} at full resolution (${processed.width}×${processed.height}px) on slide ${slideNum}`
+            details = { element_id: elId, src: stored.url, pixel_width: processed.width, pixel_height: processed.height, width: geom.nextWidth, height: geom.nextHeight }
+          } else {
+            const updatedShape = applyShapePowerClip(rawTarget as ShapeElement, {
+              src: stored.url,
+              naturalWidth: processed.width,
+              naturalHeight: processed.height,
+              offsetX: 0,
+              offsetY: 0,
+              scale: 1,
+              scaleX: 1,
+              scaleY: 1,
+            })
+            page.elements = page.elements.map((e) => (e.id === elId ? updatedShape : e))
+            summary = `Cropped PowerClip image inside shape ${elId} at full resolution (${processed.width}×${processed.height}px) on slide ${slideNum}`
+            details = { element_id: elId, src: stored.url, pixel_width: processed.width, pixel_height: processed.height, imageFill: updatedShape.imageFill }
+          }
+        } else if (action === 'update_chart') {
+          const elId = String(args.element_id ?? '').trim()
+          const target = page.elements.find((e) => e.id === elId && e.type === 'chart')
+          if (!target || target.type !== 'chart') return errText(`Chart element not found on slide ${slideNum}: ${elId}`)
+          const updatedChart = {
+            ...target,
+            ...(Array.isArray(args.slice_colors) ? { sliceColors: (args.slice_colors as unknown[]).map(String) } : {}),
+            ...(typeof args.interactive_tooltip === 'boolean' ? { interactiveTooltip: args.interactive_tooltip } : {}),
+            ...(Array.isArray(args.labels) ? { labels: (args.labels as unknown[]).map(String) } : {}),
+            ...(typeof args.hole === 'number' ? { hole: Math.max(0, Math.min(0.85, args.hole)) } : {}),
+            ...(typeof args.show_values === 'boolean' ? { showValues: args.show_values } : {}),
+            ...(typeof args.show_legend === 'boolean' ? { showLegend: args.show_legend } : {}),
+          }
+          page.elements = page.elements.map((e) => (e.id === elId ? updatedChart : e))
+          summary = `Updated interactive chart ${elId} on slide ${slideNum}`
+          details = { element_id: elId, interactive_tooltip: updatedChart.interactiveTooltip !== false }
         } else {
           return errText(`Unknown action for naixte_power_edit: ${action}`)
         }
@@ -6135,6 +6319,183 @@ export function buildNaixteTools(): NaixteToolDef[] {
           slide: slideNum,
           rollback_version_id: snap.id,
           ...details,
+        })
+      },
+    },
+
+    {
+      name: 'naixte_import_pdf',
+      description:
+        'Convert a PDF (base64 or public https URL) into fully editable NAIXTE slides (native text boxes with rich spans, rounded cards, chart bars, lines, SVG vector icons, and embedded images). Creates a new deck or overwrites target_design_id live on canvas.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pdf_base64: { type: 'string', description: 'Base64-encoded PDF bytes (max ~12 MB via JSON-RPC)' },
+          pdf_url: { type: 'string', description: 'Public https:// URL to PDF file (SSRF-guarded)' },
+          title: { type: 'string', description: 'Deck title (default: "Imported PDF")' },
+          target_design_id: { type: 'string', description: 'Optional existing design ID to replace live on canvas with rollback snapshot' },
+        },
+      },
+      handler: async (args, auth) => {
+        const b64Raw = typeof args.pdf_base64 === 'string' ? args.pdf_base64.trim() : ''
+        const urlRaw = typeof args.pdf_url === 'string' ? args.pdf_url.trim() : ''
+        if (!b64Raw && !urlRaw) return errText('Provide either pdf_base64 or pdf_url')
+
+        let buffer: Buffer
+        if (b64Raw) {
+          const cleanB64 = b64Raw.replace(/^data:application\/pdf;base64,/i, '')
+          buffer = Buffer.from(cleanB64, 'base64')
+        } else {
+          if (!/^https?:\/\//i.test(urlRaw)) return errText('pdf_url must use http:// or https://')
+          const fetched = await safeFetch(urlRaw, { method: 'GET', signal: AbortSignal.timeout(25_000) })
+          if (!fetched.ok) return errText(`Failed to fetch PDF (${fetched.status})`)
+          buffer = Buffer.from(await fetched.arrayBuffer())
+        }
+
+        const extracted = await extractPdfBuffer(buffer)
+        if (!extracted.pages.length) return errText('PDF contained 0 pages')
+
+        const title = (typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Imported PDF').slice(0, 120)
+        const targetId = typeof args.target_design_id === 'string' ? args.target_design_id.trim() : ''
+        const width = Math.max(320, Math.round(extracted.width || 1920))
+        const height = Math.max(240, Math.round(extracted.height || 1080))
+
+        if (targetId) {
+          const existing = await loadOwnedDesign(targetId, auth)
+          if (!existing) return errText(`Target design not found or access denied: ${targetId}`)
+          const snap = await db.designVersion.create({
+            data: {
+              designId: existing.id,
+              label: `Pre-PDF Import (${title})`,
+              name: existing.name,
+              width: existing.width,
+              height: existing.height,
+              pages: existing.pages as object,
+            },
+          })
+          await db.design.update({
+            where: { id: existing.id },
+            data: {
+              name: title,
+              width,
+              height,
+              pages: extracted.pages as unknown as object,
+            },
+          })
+          await emitLivePagesReplace(existing.id, extracted.pages)
+          await syncDeckIndex(existing.id, existing.ownerId, title, width, height, extracted.pages, null)
+          await logAudit(auth, 'naixte_import_pdf', existing.id, snap.id, `Imported PDF (${extracted.pages.length} slides) live into ${existing.id}`)
+          return okJson({
+            ok: true,
+            design_id: existing.id,
+            title,
+            size: `${width}x${height}`,
+            slideCount: extracted.pages.length,
+            rollback_version_id: snap.id,
+            url: `/design/${existing.id}`,
+          })
+        }
+
+        const ownerId = await resolveOwnerIdForCreate(auth)
+        const created = await db.design.create({
+          data: {
+            name: title,
+            width,
+            height,
+            pages: extracted.pages as unknown as object,
+            source: 'pdf-import',
+            ...(ownerId ? { ownerId } : {}),
+          },
+        })
+        await syncDeckIndex(created.id, ownerId, title, width, height, extracted.pages, null)
+        await logAudit(auth, 'naixte_import_pdf', created.id, null, `Created editable PDF deck (${extracted.pages.length} slides)`)
+        return okJson({
+          ok: true,
+          design_id: created.id,
+          title,
+          size: `${width}x${height}`,
+          slideCount: extracted.pages.length,
+          url: `/design/${created.id}`,
+        })
+      },
+    },
+
+    {
+      name: 'naixte_repair_imported_deck',
+      description:
+        'Repairs legacy/broken PDF imports on live canvas: strips solid vector-glyph rectangles covering text lines, samples real ink colors & restores dark-card contrast, deduplicates stacked cards, saves a rollback snapshot, and broadcasts live SSE update.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          design_id: { type: 'string', description: 'Optional; defaults to active worksheet in browser' },
+          slide_numbers: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Optional 1-based slide numbers (defaults to all slides)',
+          },
+        },
+      },
+      handler: async (args, auth) => {
+        let designId = typeof args.design_id === 'string' ? args.design_id.trim() : ''
+        if (!designId) {
+          const active = await getActiveWorksheetForAuth(auth)
+          if (active?.design_id) designId = active.design_id
+        }
+        if (!designId) return errText('design_id is required (no active worksheet found)')
+
+        const design = await loadOwnedDesign(designId, auth)
+        if (!design) return errText(`Design not found or access denied: ${designId}`)
+
+        const pages = (Array.isArray(design.pages) ? design.pages : []) as unknown as PageData[]
+        if (!pages.length) return errText('Design has no slides to repair')
+
+        const targetSet = new Set(
+          Array.isArray(args.slide_numbers) && args.slide_numbers.length > 0
+            ? args.slide_numbers.map((n) => Math.floor(Number(n)) - 1).filter((idx) => idx >= 0 && idx < pages.length)
+            : pages.map((_, idx) => idx)
+        )
+
+        let removedGlyphRects = 0
+        let mergedCardPairs = 0
+        let fixedContrastTexts = 0
+
+        const nextPages = pages.map((p, idx) => {
+          if (!targetSet.has(idx)) return p
+          const res = repairImportedPdfPage(p)
+          removedGlyphRects += res.removedGlyphRects
+          mergedCardPairs += res.mergedCardPairs
+          fixedContrastTexts += res.fixedContrastTexts
+          return res.page
+        })
+
+        const totalRepaired = removedGlyphRects + mergedCardPairs + fixedContrastTexts
+        let rollbackVersionId: string | null = null
+        if (totalRepaired > 0) {
+          const snap = await db.designVersion.create({
+            data: {
+              designId: design.id,
+              label: `Pre-PDF Repair (${removedGlyphRects} glyph rects cleaned)`,
+              name: design.name,
+              width: design.width,
+              height: design.height,
+              pages: pages as unknown as object,
+            },
+          })
+          rollbackVersionId = snap.id
+          await db.design.update({ where: { id: design.id }, data: { pages: nextPages as unknown as object } })
+          await emitLivePagesReplace(design.id, nextPages)
+          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, nextPages, null)
+          await logAudit(auth, 'naixte_repair_imported_deck', design.id, snap.id, `Cleaned ${removedGlyphRects} glyph rects, ${mergedCardPairs} card pairs, ${fixedContrastTexts} contrast texts`)
+        }
+
+        return okJson({
+          ok: true,
+          design_id: design.id,
+          repaired_total: totalRepaired,
+          removed_glyph_rects: removedGlyphRects,
+          merged_card_pairs: mergedCardPairs,
+          fixed_contrast_texts: fixedContrastTexts,
+          rollback_version_id: rollbackVersionId,
         })
       },
     },

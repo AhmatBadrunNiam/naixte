@@ -14,6 +14,7 @@ export const canvasBridge: {
   zoom: number
   pan: { x: number; y: number }
   fitToScreen: (() => void) | null
+  paneFitters: Partial<Record<1 | 2, () => void>>
   refreshTransformer: (() => void) | null
   captureThumbnail: (() => Promise<string | null>) | null
 } = {
@@ -24,6 +25,7 @@ export const canvasBridge: {
   zoom: 1,
   pan: { x: 0, y: 0 },
   fitToScreen: null,
+  paneFitters: {},
   refreshTransformer: null,
   captureThumbnail: null,
 }

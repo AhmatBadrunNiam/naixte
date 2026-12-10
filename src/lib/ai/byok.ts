@@ -165,19 +165,62 @@ export function pickUserSlot(
   return null
 }
 
-/** DB-backed picker — the one the request path uses. */
+type UserProviderRow = {
+  id: string
+  label: string
+  baseUrl: string
+  apiKey: string
+  slots: string
+  models: unknown
+}
+
+const USER_PROVIDERS_TTL_MS = 15_000
+const userProvidersCache = new Map<string, { rows: UserProviderRow[]; expiresAt: number }>()
+const userProvidersInFlight = new Map<string, Promise<UserProviderRow[]>>()
+
+/** Clear cached BYOK rows for a user after any write. */
+export function invalidateUserProviderCache(userId: string): void {
+  userProvidersCache.delete(userId)
+  userProvidersInFlight.delete(userId)
+}
+
+async function fetchUserProviderRowsCached(userId: string): Promise<UserProviderRow[]> {
+  const now = Date.now()
+  const hit = userProvidersCache.get(userId)
+  if (hit && hit.expiresAt > now) return hit.rows
+
+  const pending = userProvidersInFlight.get(userId)
+  if (pending) return pending
+
+  const p = db.userAIProvider
+    .findMany({
+      where: { userId },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, label: true, baseUrl: true, apiKey: true, slots: true, models: true },
+    })
+    .then((rows) => {
+      userProvidersCache.set(userId, { rows, expiresAt: Date.now() + USER_PROVIDERS_TTL_MS })
+      userProvidersInFlight.delete(userId)
+      return rows
+    })
+    .catch((err) => {
+      userProvidersInFlight.delete(userId)
+      throw err
+    })
+
+  userProvidersInFlight.set(userId, p)
+  return p
+}
+
+/** DB-backed picker — coalesces concurrent slot probes (e.g. /api/ai/capabilities) into 1 query. */
 export async function resolveUserSlot(slot: AiSlot, userId: string): Promise<UserResolvedSlot | null> {
-  const rows = await db.userAIProvider.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'asc' },
-    select: { id: true, label: true, baseUrl: true, apiKey: true, slots: true, models: true },
-  })
+  const rows = await fetchUserProviderRowsCached(userId)
   return pickUserSlot(slot, rows)
 }
 
 /** Which slots does this user cover? (capabilities integration) */
 export async function userCoveredSlots(userId: string): Promise<AiSlot[]> {
-  const rows = await db.userAIProvider.findMany({ where: { userId }, select: { slots: true } })
+  const rows = await fetchUserProviderRowsCached(userId)
   const set = new Set<AiSlot>()
   for (const r of rows) for (const s of parseSlots(r.slots)) set.add(s)
   return [...set]
@@ -204,6 +247,7 @@ export async function saveUserProvider(
       models: value.models as object,
     },
   })
+  invalidateUserProviderCache(userId)
   return {
     ok: true,
     value: {
@@ -242,6 +286,7 @@ export async function updateUserProvider(
       models: value.models as object,
     },
   })
+  invalidateUserProviderCache(userId)
   return {
     ok: true,
     value: {
@@ -262,5 +307,6 @@ export async function deleteUserProvider(userId: string, id: string): Promise<bo
   const existing = await db.userAIProvider.findFirst({ where: { id, userId } })
   if (!existing) return false
   await db.userAIProvider.delete({ where: { id } })
+  invalidateUserProviderCache(userId)
   return true
 }

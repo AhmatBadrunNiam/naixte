@@ -30,6 +30,7 @@ import type {
   GroupElement,
 } from '@/lib/types'
 import { svgImageFilterParts } from '@/lib/image-filters'
+import { computePowerClipImageRect } from '@/lib/canva-power-ops'
 import { chartPrimitives } from '@/lib/chart-geometry'
 import { arcForCurve, embedLayout, frameClipPathD, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
 import { layoutRichLines, normalizeSpans } from '@/lib/rich-text'
@@ -375,6 +376,47 @@ function richTextSvg(t: TextElement, spans: TextSpan[], ctx: SvgContext): string
   return `  <text ${sharedAttrs}${transform} xml:space="preserve">${tspans}</text>`
 }
 
+/** Render a CorelDRAW PowerClip shape (image clipped to exact shape geometry) in SVG export. */
+function svgPowerClipShape(
+  s: ShapeElement,
+  clipShapeInner: string,
+  baseFillSvg: string,
+  strokeTopSvg: string,
+  ctx: SvgContext,
+  rotOriginX: number,
+  rotOriginY: number,
+  labelCx?: number,
+  labelCy?: number,
+): string {
+  const fill = s.imageFill!
+  const href = safeHref(fill.src)
+  if (!href) return baseFillSvg
+  const clipId = refId('pclip')
+  ctx.defs.push(`  <clipPath id="${clipId}">${clipShapeInner}</clipPath>`)
+  const r = computePowerClipImageRect(s.width, s.height, fill)
+  const rot = s.rotation ? ` transform="rotate(${s.rotation} ${rotOriginX} ${rotOriginY})"` : ''
+  const imgCx = s.x + r.cx
+  const imgCy = s.y + r.cy
+  const innerParts: string[] = []
+  if (r.rotation) innerParts.push(`rotate(${r.rotation} ${imgCx.toFixed(2)} ${imgCy.toFixed(2)})`)
+  if (r.flipH || r.flipV) {
+    innerParts.push(
+      `translate(${imgCx.toFixed(2)} ${imgCy.toFixed(2)}) scale(${r.flipH ? -1 : 1} ${r.flipV ? -1 : 1}) translate(${(-imgCx).toFixed(2)} ${(-imgCy).toFixed(2)})`,
+    )
+  }
+  const innerTransform = innerParts.length ? ` transform="${innerParts.join(' ')}"` : ''
+  const parts: string[] = []
+  parts.push(`  <g${opacityAttr(s)}${shadowAttrs(s, ctx)}${rot}>`)
+  if (baseFillSvg) parts.push(`    ${baseFillSvg}`)
+  parts.push(
+    `    <g clip-path="url(#${clipId})"><image href="${esc(href)}" xlink:href="${esc(href)}" x="${(s.x + r.x).toFixed(2)}" y="${(s.y + r.y).toFixed(2)}" width="${r.width.toFixed(2)}" height="${r.height.toFixed(2)}" preserveAspectRatio="none"${innerTransform} /></g>`,
+  )
+  if (strokeTopSvg) parts.push(`    ${strokeTopSvg}`)
+  parts.push(`  </g>`)
+  if (s.text) parts.push(svgShapeLabel(s, labelCx, labelCy))
+  return parts.join('\n')
+}
+
 function serializeElement(el: AnyElement, ctx: SvgContext): string {
   if (!el.visible) return ''
   const transformBase = rotationTransform(el)
@@ -513,6 +555,13 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const gradFill = s.fillGradient ? gradientRefFor(s, ctx) : fill
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
+      if (s.imageFill?.src) {
+        const rxAttr = s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''
+        const clipInner = `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} />`
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="${gradFill}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr} />` : ''
+        return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, s.x, s.y)
+      }
       const shapeSvg = `  <rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''}${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s)}` : shapeSvg
     }
@@ -524,6 +573,12 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const gradFill = s.fillGradient ? gradientRefFor(s, ctx) : s.fill
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
+      if (s.imageFill?.src) {
+        const clipInner = `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" />`
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" fill="${gradFill}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr} />` : ''
+        return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, cx, cy, cx, cy)
+      }
       const shapeSvg = `  <ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s, cx, cy)}` : shapeSvg
     }
@@ -534,6 +589,12 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const gradFill = s.fillGradient ? gradientRefFor(s, ctx) : s.fill
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
+      if (s.imageFill?.src) {
+        const clipInner = `<polygon points="${pts}" />`
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${pts}" fill="${gradFill}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${pts}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
+        return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, s.x, s.y)
+      }
       const shapeSvg = `  <polygon points="${pts}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s)}` : shapeSvg
     }
@@ -547,6 +608,13 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
       const pts = stretchPts(starPointsEx(s.numPoints ?? 5, s.innerRatio), s.x, s.y, s.width, s.height)
+      if (s.imageFill?.src) {
+        const ptsStr = ptsToSvg(pts)
+        const clipInner = `<polygon points="${ptsStr}" />`
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${ptsStr}" fill="${gradFill}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${ptsStr}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
+        return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, cx, cy, cx, cy)
+      }
       const shapeSvg = `  <polygon points="${ptsToSvg(pts)}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s, cx, cy)}` : shapeSvg
     }
@@ -560,6 +628,13 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
       const pts = stretchPts(shapePolygonPoints(s.sides ?? 6), s.x, s.y, s.width, s.height)
+      if (s.imageFill?.src) {
+        const ptsStr = ptsToSvg(pts)
+        const clipInner = `<polygon points="${ptsStr}" />`
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${ptsStr}" fill="${gradFill}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${ptsStr}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
+        return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, cx, cy, cx, cy)
+      }
       const shapeSvg = `  <polygon points="${ptsToSvg(pts)}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s, cx, cy)}` : shapeSvg
     }
@@ -574,6 +649,13 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
       // scale baked into the data: stroke-width stays uniform design px
       const d = transformPathDataToPixels(sanitizePathData(s.pathData), 0, 0, sx, sy)
+      if (s.imageFill?.src) {
+        const dAtPos = transformPathDataToPixels(sanitizePathData(s.pathData), s.x, s.y, sx, sy)
+        const clipInner = `<path d="${dAtPos}" />`
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<path d="${dAtPos}" fill="${gradFill}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<path d="${dAtPos}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr} />` : ''
+        return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, s.x, s.y)
+      }
       return `  <path d="${d}" transform="translate(${s.x} ${s.y})${s.rotation ? ` rotate(${s.rotation} 0 0)` : ''}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)} />`
     }
 

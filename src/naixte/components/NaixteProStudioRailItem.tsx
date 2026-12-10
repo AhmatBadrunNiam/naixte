@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Award,
   CheckCircle2,
@@ -67,6 +68,21 @@ export function NaixteProStudioRailItem({ vertical = true }: { vertical?: boolea
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<ProTab>('mockups')
   const [busy, setBusy] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onOtherDrawer = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== 'pro-studio') setOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('naixte:drawer-open', onOtherDrawer)
+    if (open) window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('naixte:drawer-open', onOtherDrawer)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
 
   const pages = useEditorStore((s) => s.pages)
   const currentPage = useEditorStore((s) => s.currentPage)
@@ -399,7 +415,13 @@ export function NaixteProStudioRailItem({ vertical = true }: { vertical?: boolea
       <Tip label="NAIXTE Pro Studio" side={vertical ? 'right' : 'top'}>
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={() =>
+            setOpen((v) => {
+              const next = !v
+              if (next) window.dispatchEvent(new CustomEvent('naixte:drawer-open', { detail: 'pro-studio' }))
+              return next
+            })
+          }
           data-testid="naixte-pro-studio-btn"
           className={cn(
             'flex flex-col items-center justify-center gap-1 transition-colors',
@@ -414,7 +436,7 @@ export function NaixteProStudioRailItem({ vertical = true }: { vertical?: boolea
         </button>
       </Tip>
 
-      {open && (
+      {open && typeof document !== 'undefined' && createPortal(
         <aside
           className="fixed top-14 left-[72px] bottom-0 w-[356px] bg-[#1E2028] border-r border-white/10 text-white z-40 flex flex-col shadow-2xl"
           aria-label="NAIXTE Pro Studio Drawer"
@@ -923,7 +945,8 @@ export function NaixteProStudioRailItem({ vertical = true }: { vertical?: boolea
               </div>
             )}
           </div>
-        </aside>
+        </aside>,
+        document.body
       )}
     </>
   )

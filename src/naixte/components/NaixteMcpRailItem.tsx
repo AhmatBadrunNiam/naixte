@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Activity,
   BookOpen,
@@ -95,6 +96,7 @@ const QUICK_REFLOW_LAYOUTS = [
   { id: 'comparison_matrix', label: '3 Pilar Matrix', hint: 'Opsi / paket' },
   { id: 'timeline', label: 'Timeline', hint: 'Roadmap fase' },
   { id: 'split_hero', label: 'Split 50/50', hint: 'Narasi + visual' },
+  { id: 'golden_circle', label: 'Golden Circle', hint: 'Why / How / What' },
   { id: 'agenda', label: 'Agenda', hint: 'Daftar bernomor' },
   { id: 'quote', label: 'Quote', hint: 'Pernyataan inti' },
   { id: 'closing', label: 'Closing', hint: 'Penutup & CTA' },
@@ -102,18 +104,32 @@ const QUICK_REFLOW_LAYOUTS = [
 
 const MCP_TOOLS_CATALOG = [
   { name: 'naixte_get_active_worksheet', desc: 'Baca ID & outline lembar kerja yang sedang terbuka di browser' },
-  { name: 'naixte_catalog_search', desc: 'Cari 382+ template, 562+ icon/aset, & 13 tema secara super hemat token' },
-  { name: 'naixte_build_deck_batch', desc: 'Bangun 1–30 slide PPT dalam 1 call (16 layout incl. Waterfall & Radar, live)' },
-  { name: 'naixte_retheme_deck', desc: '1-klik ganti tema seluruh deck (warna, kartu, tabel, grafik, font) live' },
-  { name: 'naixte_reflow_slide', desc: 'Ubah bentuk 1 slide (bullets ↔ bento ↔ waterfall ↔ radar) tanpa ketik ulang' },
-  { name: 'naixte_brand_guard', desc: 'Audit kepatuhan Brand Kit (0–100%), toggle Brand Lock, & 1-klik Auto-Fix' },
-  { name: 'naixte_deck_approval', desc: 'Atur status persetujuan deck (Draft → Review → Approved + snapshot)' },
-  { name: 'naixte_compose_freeform', desc: 'Susun poster kreatif bebas (starburst, kotak miring, grid/dots pattern, script, SVG) live' },
-  { name: 'naixte_save_asset', desc: 'Simpan ilustrasi SVG vektor / icon / foto baru ke katalog aset AI' },
-  { name: 'naixte_deck_outline', desc: 'Baca struktur teks & slot deck tanpa raw koordinat berat' },
-  { name: 'naixte_patch_slides', desc: 'Edit teks/notes/tambah/hapus slide + auto snapshot rollback' },
-  { name: 'naixte_rollback_deck', desc: 'Kembalikan lembar kerja ke versi snapshot sebelumnya (live)' },
+  { name: 'naixte_catalog_search', desc: 'Cari 382+ template, 562+ icon/aset, & 14 tema (incl. CFO Navy)' },
+  { name: 'naixte_list_fonts', desc: 'Cari 369 Google Fonts berdasarkan kategori (serif/display/sans/script)' },
+  { name: 'naixte_list_media', desc: 'Daftar foto upload dari panel Uploads browser (/api/media/<id>)' },
+  { name: 'naixte_upload_media', desc: 'Ingest gambar PNG/JPEG/WebP (URL atau base64 s.d. 12 MB)' },
+  { name: 'naixte_image_process', desc: 'Proses foto server-side: duotone, fade, cutout, clip circle, grain' },
+  { name: 'naixte_image_edit', desc: 'Edit foto AI & hapus background via provider aktif' },
+  { name: 'naixte_generate_image', desc: 'Generate gambar AI via BYOK/Admin provider ke /api/media/<id>' },
+  { name: 'naixte_stock_photo_search', desc: 'Cari stok foto Pexels/Pixabay + auto-ingest' },
   { name: 'naixte_deck_list', desc: 'Daftar semua PPT milik akun dalam format ringkas' },
+  { name: 'naixte_deck_outline', desc: 'Baca struktur teks, slot, element ID, & snapshot rollback' },
+  { name: 'naixte_build_deck_batch', desc: 'Bangun 1–30 slide PPT 1-shot (17 layout + motion_preset)' },
+  { name: 'naixte_compose_freeform', desc: 'Susun poster, Fishbone 5M, 15 bagan, sertifikat, mockup 3D, stempel 360°' },
+  { name: 'naixte_animate_deck', desc: 'Koreografi 6 Motion Presets, 32 efek (KPI count_up, blur_in, loop) & 17 transisi' },
+  { name: 'naixte_patch_slides', desc: 'Edit teks/notes/elemen/animasi secara presisi + auto snapshot rollback' },
+  { name: 'naixte_rollback_deck', desc: 'Kembalikan lembar kerja ke versi snapshot sebelumnya (live)' },
+  { name: 'naixte_inspect_slide', desc: 'QA layout 0-token + auto_fix + PNG vision Google Fonts asli' },
+  { name: 'naixte_comments', desc: 'Pin, balas, dan selesaikan komentar langsung di kanvas' },
+  { name: 'naixte_export_deck', desc: 'Ekspor headless server-side ke PPTX, SVG, atau PNG' },
+  { name: 'naixte_deck_manage', desc: 'Copy, merge, susun/sisip/hapus slide, hapus deck, & folder' },
+  { name: 'naixte_resize_deck', desc: 'Smart Resize proporsional (16:9 ↔ A4 ↔ 4:5 ↔ 9:16 ↔ custom)' },
+  { name: 'naixte_bulk_fill', desc: 'Mail-merge massal template {{placeholder}} dari data baris' },
+  { name: 'naixte_retheme_deck', desc: '1-klik ganti tema seluruh deck (warna, kartu, tabel, grafik, font)' },
+  { name: 'naixte_reflow_slide', desc: 'Ubah bentuk 1 slide (bullets ↔ bento ↔ waterfall ↔ radar ↔ golden_circle)' },
+  { name: 'naixte_brand_guard', desc: 'Audit kepatuhan Brand Kit (0–100%), Brand Lock, & Auto-Fix' },
+  { name: 'naixte_deck_approval', desc: 'Atur status persetujuan deck (Draft → Review → Approved + snapshot)' },
+  { name: 'naixte_save_asset', desc: 'Simpan ilustrasi SVG vektor / icon / foto ke katalog aset AI' },
   { name: 'naixte_brand_upsert', desc: 'Simpan/ubah Brand Kit (palet, font, format Rupiah)' },
   { name: 'naixte_template_register', desc: 'Daftarkan template baru ke katalog terindeks AI' },
 ]
@@ -152,6 +168,8 @@ bearer_token_env_var = "NAIXTE_MCP_TOKEN"
   )
 }
 
+let lastActiveWorksheetSyncKey = ''
+
 /**
  * Mounted right below `Apps` in LeftRail (1-line upstream-safe hook).
  *
@@ -182,10 +200,14 @@ export function NaixteMcpRailItem({ vertical = true }: { vertical?: boolean }) {
 
   const tokenStorageKey = data?.user?.id ? `naixte_mcp_token:${data.user.id}` : null
 
-  // Always keep active worksheet registered in Supabase whenever design changes
+  // Always keep active worksheet registered in Supabase whenever design changes (deduped across StrictMode double-mounts)
   useEffect(() => {
     if (!designId) return
+    const syncKey = `${designId}|${designName || 'Untitled design'}|${slideCount}`
+    if (lastActiveWorksheetSyncKey === syncKey) return
     const timer = window.setTimeout(() => {
+      if (lastActiveWorksheetSyncKey === syncKey) return
+      lastActiveWorksheetSyncKey = syncKey
       void fetch('/api/naixte/connector', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -195,10 +217,28 @@ export function NaixteMcpRailItem({ vertical = true }: { vertical?: boolean }) {
           title: designName || 'Untitled design',
           slideCount,
         }),
-      }).catch(() => {})
+      }).catch(() => {
+        if (lastActiveWorksheetSyncKey === syncKey) lastActiveWorksheetSyncKey = ''
+      })
     }, 400)
     return () => window.clearTimeout(timer)
   }, [designId, designName, slideCount])
+
+  // Mutual exclusion with Pro Studio drawer + Escape key closes drawer cleanly
+  useEffect(() => {
+    const onOtherDrawer = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== 'mcp') setOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('naixte:drawer-open', onOtherDrawer)
+    if (open) window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('naixte:drawer-open', onOtherDrawer)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
 
   const loadConnector = useCallback(
     async (silent = false) => {
@@ -500,7 +540,13 @@ export function NaixteMcpRailItem({ vertical = true }: { vertical?: boolean }) {
       <Tip label="MCP Connector & AI Skill" side={vertical ? 'right' : 'top'}>
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={() =>
+            setOpen((v) => {
+              const next = !v
+              if (next) window.dispatchEvent(new CustomEvent('naixte:drawer-open', { detail: 'mcp' }))
+              return next
+            })
+          }
           className={cn(
             'relative flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer',
             vertical ? 'w-[72px] h-[72px] rounded-2xl mt-0.5' : 'w-16 h-11 shrink-0 rounded-xl',
@@ -517,7 +563,7 @@ export function NaixteMcpRailItem({ vertical = true }: { vertical?: boolean }) {
         </button>
       </Tip>
 
-      {open && (
+      {open && typeof document !== 'undefined' && createPortal(
         <aside
           aria-label="NAIXTE MCP Connector"
           className="fixed left-[72px] top-[52px] bottom-0 z-40 w-[390px] max-w-[calc(100vw-72px)] bg-[#1B1D26] border-r border-white/10 shadow-2xl flex flex-col text-zinc-100"
@@ -1062,7 +1108,8 @@ export function NaixteMcpRailItem({ vertical = true }: { vertical?: boolean }) {
               </div>
             )}
           </div>
-        </aside>
+        </aside>,
+        document.body
       )}
     </>
   )

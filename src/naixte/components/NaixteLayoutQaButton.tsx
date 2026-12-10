@@ -40,6 +40,7 @@ export function NaixteLayoutQaButton() {
   const height = useEditorStore((s) => s.height)
   const setSelection = useEditorStore((s) => s.setSelection)
   const updateElements = useEditorStore((s) => s.updateElements)
+  const deleteElementsAt = useEditorStore((s) => s.deleteElementsAt)
 
   const runInspect = useCallback(async () => {
     const page = pages[currentPage]
@@ -97,7 +98,13 @@ export function NaixteLayoutQaButton() {
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
 
       const fixedEls = Array.isArray(data.elements) ? (data.elements as AnyElement[]) : []
+      const keepIds = new Set(fixedEls.map((e) => e.id))
+      const removedIds = page.elements.filter((e) => !keepIds.has(e.id)).map((e) => e.id)
       let applied = 0
+      if (removedIds.length > 0) {
+        deleteElementsAt(currentPage, removedIds)
+        applied += removedIds.length
+      }
       for (const nextEl of fixedEls) {
         const orig = page.elements.find((e) => e.id === nextEl.id)
         if (!orig) continue
@@ -109,6 +116,13 @@ export function NaixteLayoutQaButton() {
         if (orig.type === 'text' && nextEl.type === 'text') {
           if (orig.fontSize !== nextEl.fontSize) patch.fontSize = nextEl.fontSize
           if (orig.autoFit !== nextEl.autoFit) patch.autoFit = nextEl.autoFit
+          if (orig.fill !== nextEl.fill) patch.fill = nextEl.fill
+        }
+        if ((orig.type === 'rect' || orig.type === 'ellipse') && orig.type === nextEl.type) {
+          if (orig.fill !== nextEl.fill) patch.fill = nextEl.fill
+          if (orig.stroke !== nextEl.stroke) patch.stroke = nextEl.stroke
+          if (orig.strokeWidth !== nextEl.strokeWidth) patch.strokeWidth = nextEl.strokeWidth
+          if (orig.cornerRadius !== nextEl.cornerRadius) patch.cornerRadius = nextEl.cornerRadius
         }
         if (Object.keys(patch).length > 0) {
           updateElements([nextEl.id], patch)

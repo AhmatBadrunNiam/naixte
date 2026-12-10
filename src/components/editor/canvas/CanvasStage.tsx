@@ -7,6 +7,7 @@ import type { KonvaEventObject } from 'konva/lib/Node'
 import { useEditorStore, currentPageData } from '@/store/editor-store'
 import { gradientProps, computeSnap, clamp, pageSize, type GuideLine } from '@/lib/editor-utils'
 import { canvasBridge } from './canvas-bridge'
+import { CanvasSinkProvider, type CanvasActionSink } from './canvas-sink'
 import { ElementNode } from './element-node'
 import { useLoadedImage } from './use-loaded-image'
 import { Rulers } from './rulers'
@@ -22,7 +23,7 @@ import {
   type AnchorPoint,
 } from '@/lib/connectors'
 import { combinedBounds, isFullContainMarquee, selectMarqueeIds } from '@/lib/marquee'
-import { computeSpacingBadges, type SpacingBadge } from '@/lib/canva-power-ops'
+import { computePowerClipImageRect, computePowerClipTransformPatch, computeSpacingBadges, isPowerClipShape, type SpacingBadge } from '@/lib/canva-power-ops'
 import { CanvasContextMenu, type ContextMenuState } from './context-menu'
 import { CollabOverlay } from './CollabOverlay'
 import { CommentPins } from './CommentPins'
@@ -38,32 +39,114 @@ import {
   type SpanStylePatch,
 } from '@/lib/rich-text'
 import type { TextSpan } from '@/lib/types'
-import { Bold, Check, CopyPlus, Italic, Link2, Lock, LockOpen, MoreHorizontal, Strikethrough, Trash2, Underline, X } from 'lucide-react'
+import { Bold, Check, CopyPlus, Crop, FlipHorizontal2, FlipVertical2, ImagePlus, Italic, Link2, Lock, LockOpen, MoreHorizontal, RotateCcw, Strikethrough, Trash2, Underline, X } from 'lucide-react'
 
 /** canva-measured tokens */
 const GUIDE_COLOR = '#9954FF' // rgb(153,84,255) — measured 2026-09-03
 const SELECTION_COLOR = '#7630D7' // rgb(118,48,215) — measured
 
-export default function CanvasStage() {
+export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage | null>(null)
   const layerRef = useRef<Konva.Layer | null>(null)
   const trRef = useRef<Konva.Transformer | null>(null)
   const nodesRef = useRef<Map<string, Konva.Node>>(new Map())
 
-  const pages = useEditorStore((s) => s.pages)
-  const currentPage = useEditorStore((s) => s.currentPage)
-  const width = useEditorStore((s) => s.width)
-  const height = useEditorStore((s) => s.height)
-  const zoom = useEditorStore((s) => s.zoom)
-  const setZoom = useEditorStore((s) => s.setZoom)
+  const splitView = useEditorStore((s) => s.splitView)
+  const activePane = useEditorStore((s) => s.activePane)
+  const standbyDoc = useEditorStore((s) => s.standbyDoc)
+  const panePages = useEditorStore((s) => s.panePages)
+  const paneZooms = useEditorStore((s) => s.paneZooms)
+  const mainDesignId = useEditorStore((s) => s.designId)
+  const mainPages = useEditorStore((s) => s.pages)
+  const mainCurrentPage = useEditorStore((s) => s.currentPage)
+  const mainWidth = useEditorStore((s) => s.width)
+  const mainHeight = useEditorStore((s) => s.height)
+  const mainZoom = useEditorStore((s) => s.zoom)
+  const storeSetZoom = useEditorStore((s) => s.setZoom)
+  const setZoomForPane = useEditorStore((s) => s.setZoomForPane)
   const setViewport = useEditorStore((s) => s.setViewport)
   const clearSelection = useEditorStore((s) => s.clearSelection)
   const setSelection = useEditorStore((s) => s.setSelection)
   const setPageSelected = useEditorStore((s) => s.setPageSelected)
   const selectToggle = useEditorStore((s) => s.selectToggle)
-  const selectedIds = useEditorStore((s) => s.selectedIds)
-  const pageSelected = useEditorStore((s) => s.pageSelected)
+  const mainSelectedIds = useEditorStore((s) => s.selectedIds)
+  const mainPageSelected = useEditorStore((s) => s.pageSelected)
+
+  const isStandbyOtherFile = Boolean(
+    pane &&
+      splitView &&
+      pane !== activePane &&
+      standbyDoc &&
+      standbyDoc.designId &&
+      standbyDoc.designId !== mainDesignId
+  )
+  const isFocusedPane = !pane || !splitView || activePane === pane
+
+  const pages = isStandbyOtherFile && standbyDoc ? standbyDoc.pages : mainPages
+  const currentPage =
+    isStandbyOtherFile && standbyDoc
+      ? Math.max(0, Math.min(standbyDoc.currentPage, Math.max(0, standbyDoc.pages.length - 1)))
+      : pane && splitView
+        ? Math.max(0, Math.min(panePages[pane] ?? mainCurrentPage, Math.max(0, mainPages.length - 1)))
+        : mainCurrentPage
+  const width = isStandbyOtherFile && standbyDoc ? standbyDoc.width : mainWidth
+  const height = isStandbyOtherFile && standbyDoc ? standbyDoc.height : mainHeight
+  const zoom = pane && splitView ? (paneZooms[pane] ?? mainZoom) : mainZoom
+  const selectedIds = isFocusedPane ? mainSelectedIds : []
+  const pageSelected = isFocusedPane ? mainPageSelected : false
+
+  const setZoom = useCallback(
+    (z: number) => {
+      if (pane && splitView) setZoomForPane(pane, z)
+      else storeSetZoom(z)
+    },
+    [pane, splitView, setZoomForPane, storeSetZoom]
+  )
+
+  const ensurePaneFocused = useCallback(() => {
+    if (!pane) return
+    const st = useEditorStore.getState()
+    if (st.splitView && st.activePane !== pane) {
+      st.switchActivePane(pane)
+    }
+  }, [pane])
+
+  const paneSink = useMemo<CanvasActionSink>(
+    () => ({
+      getSelectedIds: () => {
+        const st = useEditorStore.getState()
+        if (pane && st.splitView && st.activePane !== pane) return []
+        return st.selectedIds
+      },
+      setSelection: (ids) => {
+        ensurePaneFocused()
+        useEditorStore.getState().setSelection(ids)
+      },
+      selectToggle: (id) => {
+        ensurePaneFocused()
+        useEditorStore.getState().selectToggle(id)
+      },
+      pushHistory: () => {
+        ensurePaneFocused()
+        useEditorStore.getState().pushHistory()
+      },
+      updateElementsLive: (ids, patch) => {
+        ensurePaneFocused()
+        useEditorStore.getState().updateElementsLive(ids, patch)
+      },
+      duplicateElementsForAltDrag: (ids) => {
+        ensurePaneFocused()
+        return useEditorStore.getState().duplicateElementsForAltDrag(ids)
+      },
+      hasCopiedStyle: () => Boolean(useEditorStore.getState().copiedStyle),
+      applyCopiedStyleTo: (targetId) => {
+        ensurePaneFocused()
+        useEditorStore.getState().applyCopiedStyleTo(targetId)
+      },
+    }),
+    [pane, ensurePaneFocused]
+  )
   const tool = useEditorStore((s) => s.tool)
   const copiedStyle = useEditorStore((s) => s.copiedStyle)
   const drawColor = useEditorStore((s) => s.drawColor)
@@ -72,7 +155,7 @@ export default function CanvasStage() {
   // v0.3.1: rulers & manual guides (v0.3.2: per-page)
   const showRulers = useEditorStore((s) => s.showRulers)
   const allGuides = useEditorStore((s) => s.manualGuides)
-  const currentPageId = useEditorStore((s) => s.pages[s.currentPage]?.id)
+  const currentPageId = pages[currentPage]?.id
   const manualGuides = useMemo(
     () => allGuides.filter((g) => g.pageId === currentPageId),
     [allGuides, currentPageId]
@@ -88,6 +171,14 @@ export default function CanvasStage() {
   const setEditingGroupId = useEditorStore((s) => s.setEditingGroupId)
   const updateGroupChild = useEditorStore((s) => s.updateGroupChild)
   const setPageLocked = useEditorStore((s) => s.setPageLocked)
+  const powerClipShapeId = useEditorStore((s) => s.powerClipShapeId)
+  const setPowerClipShapeId = useEditorStore((s) => s.setPowerClipShapeId)
+  const setShapePowerClip = useEditorStore((s) => s.setShapePowerClip)
+  const setPanel = useEditorStore((s) => s.setPanel)
+  const openCrop = useEditorStore((s) => s.openCrop)
+  const powerClipDragRef = useRef<{ startX: number; startY: number; baseOffX: number; baseOffY: number } | null>(null)
+  const pcNodeRef = useRef<Konva.Group | null>(null)
+  const pcTrRef = useRef<Konva.Transformer | null>(null)
 
   const [containerSize, setContainerSize] = useState({ w: 0, h: 0 })
   const [pan, setPan] = useState({ x: 0, y: 0 })
@@ -230,10 +321,10 @@ export default function CanvasStage() {
     }
   }, [])
 
-  // report viewport size to the store (zoom menu "Fit")
+  // report viewport size to the store (zoom menu "Fit") — only for focused pane
   useEffect(() => {
-    setViewport({ width: containerSize.w, height: containerSize.h })
-  }, [containerSize, setViewport])
+    if (isFocusedPane) setViewport({ width: containerSize.w, height: containerSize.h })
+  }, [containerSize, setViewport, isFocusedPane])
 
   // ── space key tracking (space+drag = pan) ──────────────────
   useEffect(() => {
@@ -276,10 +367,15 @@ export default function CanvasStage() {
     userZoomedRef.current = false
   }, [containerSize, pw, ph, setZoom, showRulers])
 
+  // Re-fit smoothly whenever Split View toggles open/closed
+  useEffect(() => {
+    userZoomedRef.current = false
+  }, [splitView])
+
   // fit on mount & on design size change & on resize (if user hasn't zoomed);
   // when already zoomed, shift pan by half the container delta so opening/closing
   // side panels keeps the zoomed slide centered cleanly inside the full viewport.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prev = prevContainerRef.current
     prevContainerRef.current = containerSize
     if (containerSize.w < 50) return
@@ -296,30 +392,39 @@ export default function CanvasStage() {
       }
       return
     }
-    const raf = requestAnimationFrame(() => fitToScreen())
-    return () => cancelAnimationFrame(raf)
-  }, [containerSize.w, containerSize.h, pw, ph, fitToScreen])
+    fitToScreen()
+  }, [containerSize, pw, ph, splitView, fitToScreen])
 
   // ── bridge registration ────────────────────────────────────
   useEffect(() => {
+    canvasBridge.paneFitters[pane ?? 1] = fitToScreen
+    if (!isFocusedPane) {
+      return () => {
+        delete canvasBridge.paneFitters[pane ?? 1]
+      }
+    }
     canvasBridge.stage = stageRef.current
     canvasBridge.layer = layerRef.current
     canvasBridge.pageWidth = pw
     canvasBridge.pageHeight = ph
     canvasBridge.fitToScreen = fitToScreen
     return () => {
-      canvasBridge.stage = null
-      canvasBridge.layer = null
-      canvasBridge.fitToScreen = null
+      delete canvasBridge.paneFitters[pane ?? 1]
+      if (canvasBridge.stage === stageRef.current) {
+        canvasBridge.stage = null
+        canvasBridge.layer = null
+        canvasBridge.fitToScreen = null
+      }
     }
-  }, [pw, ph, fitToScreen])
+  }, [pw, ph, fitToScreen, isFocusedPane, pane])
 
-  // keep bridge pan/zoom fresh
+  // keep bridge pan/zoom fresh for focused pane
   useEffect(() => {
+    if (!isFocusedPane) return
     canvasBridge.zoom = zoom
     canvasBridge.pan = pan
     prevPanRef.current = pan
-  }, [zoom, pan])
+  }, [zoom, pan, isFocusedPane])
 
   // ── zoom change anchoring (buttons / keyboard) ─────────────
   useEffect(() => {
@@ -343,6 +448,12 @@ export default function CanvasStage() {
   const refreshTransformer = useCallback(() => {
     const tr = trRef.current
     if (!tr || tr.isTransforming()) return
+    // Hide box Transformer while inside CorelDRAW PowerClip image pan/zoom mode
+    if (powerClipShapeId) {
+      tr.nodes([])
+      tr.getLayer()?.batchDraw()
+      return
+    }
     // A single selected line uses interactive endpoint/bend handles instead of the box Transformer
     if (selectedIds.length === 1) {
       const only = page.elements.find((e) => e.id === selectedIds[0])
@@ -359,7 +470,7 @@ export default function CanvasStage() {
     })
     tr.nodes(unlocked)
     tr.getLayer()?.batchDraw()
-  }, [selectedIds, page])
+  }, [selectedIds, page, powerClipShapeId])
 
   useEffect(() => {
     refreshTransformer()
@@ -392,12 +503,16 @@ export default function CanvasStage() {
         return nextSizes
       })
     })
-    canvasBridge.refreshTransformer = refreshTransformer
+    if (isFocusedPane) {
+      canvasBridge.refreshTransformer = refreshTransformer
+    }
     return () => {
       cancelAnimationFrame(raf)
-      canvasBridge.refreshTransformer = null
+      if (canvasBridge.refreshTransformer === refreshTransformer) {
+        canvasBridge.refreshTransformer = null
+      }
     }
-  }, [refreshTransformer, fontEpoch, selectedIds, page])
+  }, [refreshTransformer, fontEpoch, selectedIds, page, isFocusedPane])
 
   // ── node registry ──────────────────────────────────────────
   const registerNode = useCallback((id: string, node: Konva.Node | null) => {
@@ -492,6 +607,7 @@ export default function CanvasStage() {
 
   // ── text editing ───────────────────────────────────────────
   const startEditText = useCallback((id: string, cell?: { row: number; col: number }) => {
+    ensurePaneFocused()
     const state = useEditorStore.getState()
     const p = currentPageData(state)
     const el = p.elements.find((e) => e.id === id)
@@ -515,8 +631,15 @@ export default function CanvasStage() {
       el.type === 'ellipse' ||
       el.type === 'triangle' ||
       el.type === 'star' ||
-      el.type === 'polygon'
+      el.type === 'polygon' ||
+      el.type === 'path'
     ) {
+      // CorelDRAW PowerClip: double-clicking a shape that holds a clipped image enters inner pan/zoom edit mode
+      if ((el as ShapeElement).imageFill?.src) {
+        state.setPowerClipShapeId(el.id)
+        return
+      }
+      if (el.type === 'path') return
       state.pushHistory()
       setEditingShapeId(id)
       setEditValue((el as ShapeElement).text ?? '')
@@ -540,7 +663,7 @@ export default function CanvasStage() {
     setSelState(null)
     setHasSelRange(false)
     setLinkOpen(false)
-  }, [])
+  }, [setActiveGroupChildId, setEditValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen])
 
   const commitEditText = useCallback(async () => {
     const cellRef = editingCell
@@ -578,6 +701,7 @@ export default function CanvasStage() {
     setHasSelRange(false)
     setLinkOpen(false)
     const final = textEditRef.current
+    ensurePaneFocused()
     useEditorStore.getState().updateElementsLive([id], { text: final.value, spans: final.spans })
     // sync measured height after the Konva text re-renders
     requestAnimationFrame(() =>
@@ -588,7 +712,7 @@ export default function CanvasStage() {
         }
       })
     )
-  }, [editingTextId, editingCell, editingShapeId, editValue])
+  }, [editingTextId, editingCell, editingShapeId, editValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen])
 
   // ── v0.5: local cursor broadcast (throttled inside the session) ─
   useEffect(() => {
@@ -643,6 +767,7 @@ export default function CanvasStage() {
     const w = Math.abs(a.x1 - a.x0), h = Math.abs(a.y1 - a.y0)
     if (w < 4 && h < 4) {
       if (fromRightGrab) return
+      ensurePaneFocused()
       // Clicking directly on the paper background selects the page (Canva Edit/Replace bar);
       // clicking the outer workspace outside the paper deselects everything.
       if (marqueeStartedOnPageBgRef.current) {
@@ -652,6 +777,7 @@ export default function CanvasStage() {
       }
       return
     }
+    ensurePaneFocused()
     const hits = selectMarqueeIds(page.elements, a)
     if (hits.length) setSelection(hits)
     else clearSelection()
@@ -712,6 +838,7 @@ export default function CanvasStage() {
   }
 
   const handleStageMouseDown = (e: KonvaEventObject<MouseEvent>) => {
+    ensurePaneFocused()
     if (editingMode !== 'editing') return
     // v0.5: comments mode — clicking the canvas drops a comment pin
     // (clicking an element anchors the pin to that element — canva behaviour)
@@ -773,6 +900,10 @@ export default function CanvasStage() {
     }
 
     if (e.evt.button === 0) {
+      if (useEditorStore.getState().powerClipShapeId) {
+        useEditorStore.getState().setPowerClipShapeId(null)
+        return
+      }
       if (useEditorStore.getState().copiedStyle) {
         useEditorStore.getState().clearCopiedStyle()
         return
@@ -954,6 +1085,7 @@ export default function CanvasStage() {
   const handleContextMenu = (e: KonvaEventObject<PointerEvent>) => {
     e.evt.preventDefault()
     if (performance.now() < suppressContextMenuUntilRef.current) return
+    ensurePaneFocused()
     if (editingMode !== 'editing') return
     const curSelected = useEditorStore.getState().selectedIds
     // composite elements (image, chart, group…) hit an inner shape: walk up to
@@ -1152,6 +1284,28 @@ export default function CanvasStage() {
     return page.elements.find((e) => e.id === hid && e.visible !== false) ?? null
   }, [interactive, hoveredMeta, selectedIds, page.elements])
 
+  const powerClipShape = useMemo(() => {
+    if (!interactive || !powerClipShapeId) return null
+    const found = page.elements.find((e) => e.id === powerClipShapeId)
+    return found && isPowerClipShape(found) ? (found as ShapeElement) : null
+  }, [interactive, powerClipShapeId, page.elements])
+  const powerClipImage = useLoadedImage(powerClipShape?.imageFill?.src)
+
+  // Attach dedicated CorelDRAW PowerClip Transformer (resize, rotate, drag-mirror) to the ghost image
+  useEffect(() => {
+    const tr = pcTrRef.current
+    const node = pcNodeRef.current
+    if (!tr) return
+    if (powerClipShape?.imageFill?.src && powerClipImage && node) {
+      tr.nodes([node])
+      tr.forceUpdate()
+      tr.getLayer()?.batchDraw()
+    } else {
+      tr.nodes([])
+      tr.getLayer()?.batchDraw()
+    }
+  }, [powerClipShape, powerClipImage, zoom])
+
   /** v0.15 (R1): apply a rich-text style patch to the CURRENT textarea
    *  selection (one live element patch — the editing session already owns
    *  a single history entry from beginEditText, so undo stays one step). */
@@ -1170,7 +1324,7 @@ export default function CanvasStage() {
       setSelState(styleStateInRange(next, cur.value, start, end))
       setHasSelRange(start !== end)
     },
-    [editingTextId],
+    [editingTextId, setEditSpans, setSelState, setHasSelRange],
   )
 
   // v0.6: table cell overlay geometry
@@ -1269,7 +1423,8 @@ export default function CanvasStage() {
       }}
     >
       {containerSize.w > 0 && (
-        <Stage
+        <CanvasSinkProvider value={paneSink}>
+          <Stage
           ref={stageRef}
           width={containerSize.w}
           height={containerSize.h}
@@ -1343,13 +1498,22 @@ export default function CanvasStage() {
                 ref={trRef}
                 keepRatio
                 rotateEnabled
-                flipEnabled={false}
+                flipEnabled
                 enabledAnchors={
                   singleSelectedText
                     ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']
                     : undefined
                 }
-                boundBoxFunc={(oldBox, newBox) => (newBox.width < 8 || newBox.height < 8 ? oldBox : newBox)}
+                boundBoxFunc={(oldBox, newBox) => {
+                  if (Math.abs(newBox.width) < 10 || Math.abs(newBox.height) < 10) return oldBox
+                  // CorelDRAW drag-across mirror: dragging right handle past left edge flips images & PowerClip shapes
+                  const allowFlip =
+                    selectedEls.length === 1 &&
+                    (selectedEls[0].type === 'image' ||
+                      (isPowerClipShape(selectedEls[0]) && Boolean((selectedEls[0] as ShapeElement).imageFill?.src)))
+                  if (!allowFlip && (newBox.width < 10 || newBox.height < 10)) return oldBox
+                  return newBox
+                }}
                 // canva-measured selection chrome: #7630D7 2px border + white circle handles
                 borderStroke={SELECTION_COLOR}
                 borderStrokeWidth={2 / zoom}
@@ -1518,6 +1682,136 @@ export default function CanvasStage() {
                     </Group>
                   )
                 })}
+              {/* CorelDRAW PowerClip interactive edit overlay: drag + resize corners/sides + rotate + drag-across mirror */}
+              {powerClipShape && (() => {
+                const fill = powerClipShape.imageFill
+                const centered = powerClipShape.type === 'ellipse' || powerClipShape.type === 'star' || powerClipShape.type === 'polygon'
+                const gx = centered ? powerClipShape.x + powerClipShape.width / 2 : powerClipShape.x
+                const gy = centered ? powerClipShape.y + powerClipShape.height / 2 : powerClipShape.y
+                const ox = centered ? powerClipShape.width / 2 : 0
+                const oy = centered ? powerClipShape.height / 2 : 0
+                const effFill = fill
+                  ? {
+                      ...fill,
+                      naturalWidth: fill.naturalWidth || powerClipImage?.naturalWidth || 1000,
+                      naturalHeight: fill.naturalHeight || powerClipImage?.naturalHeight || 1000,
+                    }
+                  : null
+                const r = effFill && powerClipImage
+                  ? computePowerClipImageRect(powerClipShape.width, powerClipShape.height, effFill)
+                  : null
+                return (
+                  <Group x={gx} y={gy} offsetX={ox} offsetY={oy} rotation={powerClipShape.rotation}>
+                    {r && powerClipImage && effFill && (
+                      <>
+                        <Group
+                          ref={pcNodeRef}
+                          x={r.cx}
+                          y={r.cy}
+                          offsetX={r.width / 2}
+                          offsetY={r.height / 2}
+                          width={r.width}
+                          height={r.height}
+                          rotation={r.rotation}
+                          draggable
+                          onMouseDown={(e) => { e.cancelBubble = true }}
+                          onDragStart={(e) => {
+                            useEditorStore.getState().pushHistory()
+                            powerClipDragRef.current = {
+                              startX: e.target.x(),
+                              startY: e.target.y(),
+                              baseOffX: effFill.offsetX ?? 0,
+                              baseOffY: effFill.offsetY ?? 0,
+                            }
+                          }}
+                          onDragMove={(e) => {
+                            const st = powerClipDragRef.current
+                            if (!st) return
+                            const dx = e.target.x() - st.startX
+                            const dy = e.target.y() - st.startY
+                            setShapePowerClip(
+                              powerClipShape.id,
+                              {
+                                offsetX: Math.round(st.baseOffX + dx),
+                                offsetY: Math.round(st.baseOffY + dy),
+                              },
+                              true,
+                            )
+                          }}
+                          onDragEnd={() => {
+                            powerClipDragRef.current = null
+                          }}
+                          onTransformStart={() => {
+                            useEditorStore.getState().pushHistory()
+                          }}
+                          onTransformEnd={(e) => {
+                            const node = e.target
+                            const rawSx = node.scaleX()
+                            const rawSy = node.scaleY()
+                            const patch = computePowerClipTransformPatch({
+                              shapeW: powerClipShape.width,
+                              shapeH: powerClipShape.height,
+                              fill: effFill,
+                              currentRect: { width: r.width, height: r.height },
+                              centerX: node.x(),
+                              centerY: node.y(),
+                              rawScaleX: rawSx,
+                              rawScaleY: rawSy,
+                              rotationDeg: node.rotation(),
+                            })
+                            node.scaleX(1)
+                            node.scaleY(1)
+                            setShapePowerClip(powerClipShape.id, patch, true)
+                          }}
+                        >
+                          <KonvaImage
+                            image={powerClipImage}
+                            width={r.width}
+                            height={r.height}
+                            scaleX={r.flipH ? -1 : 1}
+                            scaleY={r.flipV ? -1 : 1}
+                            offsetX={r.flipH ? r.width : 0}
+                            offsetY={r.flipV ? r.height : 0}
+                            opacity={0.42}
+                            stroke="#02C0CC"
+                            strokeWidth={1.5 / zoom}
+                            dash={[6 / zoom, 4 / zoom]}
+                          />
+                        </Group>
+                        <Transformer
+                          ref={pcTrRef}
+                          flipEnabled
+                          keepRatio={false}
+                          boundBoxFunc={(oldBox, newBox) =>
+                            Math.abs(newBox.width) < 12 || Math.abs(newBox.height) < 12 ? oldBox : newBox
+                          }
+                          borderStroke="#02C0CC"
+                          borderStrokeWidth={2 / zoom}
+                          anchorStroke="#02C0CC"
+                          anchorFill="#FFFFFF"
+                          anchorSize={10 / zoom}
+                          anchorCornerRadius={5 / zoom}
+                          anchorStrokeWidth={1.5 / zoom}
+                          rotateAnchorOffset={24 / zoom}
+                          rotationSnaps={[0, 45, 90, 135, 180, 225, 270, 315]}
+                          rotationSnapTolerance={4}
+                        />
+                      </>
+                    )}
+                    <Rect
+                      x={0}
+                      y={0}
+                      width={powerClipShape.width}
+                      height={powerClipShape.height}
+                      stroke="#02C0CC"
+                      strokeWidth={2 / zoom}
+                      dash={[6 / zoom, 4 / zoom]}
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                  </Group>
+                )
+              })()}
               {/* Smart connector anchor dots (visible while dragging an endpoint) */}
               {draggingHandle &&
                 selectedLine &&
@@ -1812,6 +2106,7 @@ export default function CanvasStage() {
             </Group>
           </Layer>
         </Stage>
+        </CanvasSinkProvider>
       )}
 
       {/* v0.5: remote collaborator cursors + selections (DOM overlay, never blocks input) */}
@@ -1836,7 +2131,7 @@ export default function CanvasStage() {
       )}
 
       {/* canva-style right-click context menu */}
-      {ctxMenu && (
+      {isFocusedPane && ctxMenu && (
         <CanvasContextMenu
           state={ctxMenu}
           onClose={() => setCtxMenu(null)}
@@ -1844,7 +2139,7 @@ export default function CanvasStage() {
       )}
 
       {/* v0.15 (R1): rich-text editing — floating selection toolbar */}
-      {editingText && textareaStyle && (editingText.curve ?? 0) === 0 && (
+      {isFocusedPane && editingText && textareaStyle && (editingText.curve ?? 0) === 0 && (
         <div
           className="cv-rich-toolbar"
           role="toolbar"
@@ -2106,10 +2401,127 @@ export default function CanvasStage() {
         )
       })()}
 
+      {/* CorelDRAW PowerClip floating edit pill (resize, mirror, crop, zoom, replace, finish inside shape) */}
+      {powerClipShape && (() => {
+        const fill = powerClipShape.imageFill
+        const cx = pan.x + (powerClipShape.x + powerClipShape.width / 2) * zoom
+        const top = Math.max(66, Math.min(containerSize.h - 110, pan.y + powerClipShape.y * zoom - 56))
+        const left = Math.max(230, Math.min(containerSize.w - 230, cx))
+        return (
+          <div
+            data-testid="powerclip-edit-bar"
+            className="absolute z-30 -translate-x-1/2 flex items-center gap-1.5 rounded-full border border-[#02C0CC]/50 bg-[#14171F]/95 px-3 py-1.5 text-white shadow-[0_12px_34px_rgba(0,0,0,0.55)] backdrop-blur-md"
+            style={{ left, top }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <span className="h-2 w-2 rounded-full bg-[#02C0CC] shrink-0" />
+            <span className="text-[11px] font-semibold text-[#67E8F9] whitespace-nowrap">PowerClip</span>
+            {fill?.src ? (
+              <>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={4}
+                  step={0.05}
+                  value={fill.scale ?? 1}
+                  onChange={(e) => setShapePowerClip(powerClipShape.id, { scale: Number(e.target.value) }, true)}
+                  className="w-20 accent-[#02C0CC]"
+                  aria-label="PowerClip zoom"
+                />
+                <span className="text-[10.5px] font-mono text-white/80 w-9 text-right">{Math.round((fill.scale ?? 1) * 100)}%</span>
+                <span className="h-3.5 w-px bg-white/15" />
+                <button
+                  type="button"
+                  data-testid="powerclip-crop-btn"
+                  onClick={() => openCrop(powerClipShape.id)}
+                  className="flex h-6 items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2 text-[11px] font-medium whitespace-nowrap"
+                  title="Crop gambar di dalam shape (Full-Res)"
+                >
+                  <Crop size={12} /> Crop
+                </button>
+                <button
+                  type="button"
+                  data-testid="powerclip-fliph-btn"
+                  onClick={() => setShapePowerClip(powerClipShape.id, { flipH: !fill.flipH })}
+                  className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors ${fill.flipH ? 'bg-[#02C0CC]/25 text-[#67E8F9]' : 'hover:bg-white/10 text-white/75 hover:text-white'}`}
+                  title="Mirror Horizontal (atau tarik handle kanan ke kiri)"
+                  aria-label="Mirror horizontal"
+                >
+                  <FlipHorizontal2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  data-testid="powerclip-flipv-btn"
+                  onClick={() => setShapePowerClip(powerClipShape.id, { flipV: !fill.flipV })}
+                  className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors ${fill.flipV ? 'bg-[#02C0CC]/25 text-[#67E8F9]' : 'hover:bg-white/10 text-white/75 hover:text-white'}`}
+                  title="Mirror Vertikal (atau tarik handle bawah ke atas)"
+                  aria-label="Mirror vertical"
+                >
+                  <FlipVertical2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShapePowerClip(powerClipShape.id, {
+                      offsetX: 0,
+                      offsetY: 0,
+                      scale: 1,
+                      scaleX: 1,
+                      scaleY: 1,
+                      flipH: false,
+                      flipV: false,
+                      rotation: 0,
+                    })
+                  }
+                  className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-white/10 text-white/75 hover:text-white"
+                  title="Reset posisi, ukuran, mirror & rotasi"
+                  aria-label="Reset PowerClip"
+                >
+                  <RotateCcw size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPanel('uploads')}
+                  className="flex h-6 items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2 text-[11px] font-medium whitespace-nowrap"
+                  title="Ganti gambar dari Uploads/Photos"
+                >
+                  <ImagePlus size={12} /> Ganti
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShapePowerClip(powerClipShape.id, null)
+                    setPowerClipShapeId(null)
+                  }}
+                  className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-red-500/20 text-red-300"
+                  title="Keluarkan gambar dari shape"
+                  aria-label="Remove PowerClip image"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </>
+            ) : (
+              <span className="text-[11px] text-white/80 whitespace-nowrap">
+                Klik gambar di panel Uploads / Photos untuk masuk ke shape
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="powerclip-finish-btn"
+              onClick={() => setPowerClipShapeId(null)}
+              className="rounded-full bg-[#02C0CC] hover:bg-[#06D3E0] px-2.5 py-0.5 text-[11px] font-bold text-[#0F1116] transition-colors whitespace-nowrap"
+            >
+              Selesai
+            </button>
+          </div>
+        )
+      })()}
+
       {/* Canva-style floating quick-action pill directly above selected object(s) */}
       {interactive &&
         selectionBounds &&
         selectedEls.length > 0 &&
+        !powerClipShape &&
         !editingText &&
         !editingShapeEl &&
         !editingCell &&
@@ -2197,7 +2609,7 @@ export default function CanvasStage() {
         })()}
 
       {/* Inline shape / connector label editing overlay */}
-      {editingShapeEl && shapeEditStyle && (
+      {isFocusedPane && editingShapeEl && shapeEditStyle && (
         <textarea
           className="cv-textarea-overlay"
           style={shapeEditStyle}
@@ -2229,7 +2641,7 @@ export default function CanvasStage() {
       )}
 
       {/* v0.6: table cell editing overlay */}
-      {editingTable && editingCell && cellStyle && (
+      {isFocusedPane && editingTable && editingCell && cellStyle && (
         <textarea
           className="cv-textarea-overlay"
           style={cellStyle}

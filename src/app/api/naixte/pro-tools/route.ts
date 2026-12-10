@@ -177,7 +177,7 @@ async function __naixte_pro_tools_post(req: NextRequest) {
       const w = Math.max(200, Number(body.width) || 1920)
       const h = Math.max(200, Number(body.height) || 1080)
       const slideNum = Math.max(1, Number(body.slideNumber) || 1)
-      const designType = (['auto', 'presentation', 'poster', 'social'].includes(String(body.designType))
+      const designType = (['auto', 'presentation', 'poster', 'social', 'diagram'].includes(String(body.designType))
         ? String(body.designType)
         : 'auto') as InspectDesignType
       const report = inspectSlidePage(body.page as PageData, slideNum, w, h, { designType })

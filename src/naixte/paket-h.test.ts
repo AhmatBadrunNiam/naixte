@@ -28,6 +28,30 @@ describe('Paket H — Styled Tables, Executive Line Charts & Nested SVG Text Fix
     expect(report.warningCount).toBe(0)
   })
 
+  it('normalizes fractional colWidths, scales row height to spec.height, and renders cell.fill boxes', () => {
+    const tbl = buildStyledTableElements({
+      x: 72,
+      y: 204,
+      width: 1000,
+      height: 458,
+      colWidths: [0.3, 0.7],
+      headers: ['Tab', 'Kegunaan'],
+      rows: [
+        ['Ringkasan', { text: 'Putusan direksi', fill: '#FEF2F2', color: '#DC2626', bold: true }],
+        ['Arus Kas', 'Proyeksi 13 minggu'],
+      ],
+    })
+    const hdr = tbl.elements.find((e) => e.name === 'stbl-hdr-bg')
+    const col1 = tbl.elements.find((e) => e.name === 'stbl-hdr-0')
+    const col2 = tbl.elements.find((e) => e.name === 'stbl-hdr-1')
+    const cellBg = tbl.elements.find((e) => e.name === 'stbl-cbg-0-1')
+    expect(hdr?.width).toBe(1000)
+    expect(col1?.width).toBeGreaterThan(250)
+    expect(col2?.width).toBeGreaterThan(650)
+    expect(cellBg?.type).toBe('rect')
+    expect(tbl.height).toBe(458)
+  })
+
   it('builds an executive_line_chart with dashed referenceLines and native editable text labels', () => {
     const els = buildExecutiveLineChartElements({
       x: 96,

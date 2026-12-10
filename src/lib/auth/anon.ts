@@ -50,10 +50,14 @@ export function anonHashFrom(req: NextRequest): string | null {
 
 /** (Re)attach the anon cookie to a response. */
 export function setAnonCookie(res: NextResponse, token: string): void {
+  const isHttps =
+    typeof process !== 'undefined' &&
+    process.env.NODE_ENV === 'production' &&
+    process.env.NEXT_PUBLIC_SITE_URL?.startsWith('https://')
   res.cookies.set(ANON_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: Boolean(isHttps),
     path: '/',
     maxAge: ANON_TTL_DAYS * 24 * 60 * 60,
   })

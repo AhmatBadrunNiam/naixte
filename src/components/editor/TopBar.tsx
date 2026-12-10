@@ -1,7 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Home, MessageCircle, Play, Presentation, Share2, ChevronDown, Undo2, Redo2, Download, Cloud, Check, Loader2, Ruler, History, Languages, Wand2, Zap, MousePointer2, Brush, Eye, BookMarked, Search, LayoutGrid } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Home, MessageCircle, Play, Presentation, Share2, ChevronDown, Undo2, Redo2, Download, Cloud, Check, Loader2, Ruler, History, Languages, Wand2, Zap, MousePointer2, Brush, Eye, BookMarked, Search, LayoutGrid, Columns2, ExternalLink, FolderKanban, FileUp } from 'lucide-react'
+import { toast } from '@/hooks/use-toast'
+import { openAudienceWindow } from '@/naixte/presenter-sync'
 import { Github } from '@/components/icons/BrandIcons'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore } from '@/store/editor-store'
@@ -48,6 +50,12 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
   const toggleComments = useEditorStore((s) => s.toggleComments)
   const animateOpen = useEditorStore((s) => s.animateOpen)
   const toggleAnimate = useEditorStore((s) => s.toggleAnimate)
+  const splitView = useEditorStore((s) => s.splitView)
+  const toggleSplitView = useEditorStore((s) => s.toggleSplitView)
+  const setFileManagerOpen = useEditorStore((s) => s.setFileManagerOpen)
+  const pausedPresentation = useEditorStore((s) => s.pausedPresentation)
+  const resumePresentation = useEditorStore((s) => s.resumePresentation)
+  const currentPage = useEditorStore((s) => s.currentPage)
   const designId = useEditorStore((s) => s.designId)
   const unreadCount = useCommentsStore((s) => s.unreadIds.size)
 
@@ -58,6 +66,27 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
   const [translateOpen, setTranslateOpen] = useState(false)
   const [saveTplOpen, setSaveTplOpen] = useState(false)
   const [magicLayersOpen, setMagicLayersOpen] = useState(false)
+  const pdfInputRef = useRef<HTMLInputElement>(null)
+  const openEditor = useAppStore((s) => s.openEditor)
+
+  const handleImportPdf = async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    toast({ title: `Mengonversi "${file.name}" ke format editable…` })
+    try {
+      const res = await fetch('/api/naixte/import-pdf', { method: 'POST', body: fd })
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string }
+        throw new Error(errBody.error || 'Gagal mengimpor PDF')
+      }
+      const doc = (await res.json()) as import('@/lib/types').DesignRecord
+      openEditor(doc)
+      useEditorStore.getState().loadDesign(doc)
+      toast({ title: `"${doc.name}" berhasil dibuka (${doc.pages.length} halaman editable)` })
+    } catch (err) {
+      toast({ title: err instanceof Error ? err.message : 'Gagal mengimpor PDF', variant: 'destructive' })
+    }
+  }
 
   // Allow EditPagePanel tools to open the same TopBar dialogs cleanly
   useEffect(() => {
@@ -71,16 +100,17 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
     return () => window.removeEventListener('canvix:open-dialog', onOpen)
   }, [])
 
-  const item = 'h-10 px-3 rounded-xl text-white/95 hover:bg-white/15 transition-colors text-sm font-semibold flex items-center gap-1.5 select-none'
+  const item =
+    'h-9 px-2.5 rounded-lg text-white/95 hover:bg-white/15 transition-colors text-[12.5px] font-semibold flex items-center gap-1 select-none whitespace-nowrap shrink-0'
 
   // v0.11.6 (F3): one derivation drives the label — the top bar and the
   // Tools panel can no longer disagree about the canvas mode
   const mode = interactionMode(editingMode, tool)
 
   return (
-    <header className="h-14 cv-topbar-gradient flex items-center gap-1 px-2 sm:px-3 z-40 shrink-0 shadow-[0_1px_0_rgba(0,0,0,0.15)]">
-      <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/15 hover:text-white shrink-0" onClick={goDashboard} aria-label="Back to home" title="Home">
-        <Home size={19} />
+    <header className="h-14 cv-topbar-gradient flex items-center gap-1 px-2 sm:px-3 z-40 shrink-0 shadow-[0_1px_0_rgba(0,0,0,0.15)] overflow-x-auto cv-scroll-dark">
+      <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/15 hover:text-white shrink-0 h-9 w-9" onClick={goDashboard} aria-label="Back to home" title="Home">
+        <Home size={18} />
       </Button>
 
       {/* File menu */}
@@ -93,6 +123,13 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
         <DropdownMenuContent align="start" className="w-56 bg-[#16181D] border-white/10 text-white">
           <DropdownMenuItem className="gap-2" onClick={goDashboard}>
             <Home size={15} /> Home
+          </DropdownMenuItem>
+          <DropdownMenuItem className="gap-2" onClick={() => setFileManagerOpen(true, splitView ? 2 : 1)}>
+            <FolderKanban size={15} className="text-[#02C0CC]" /> File &amp; Multi-Screen Manager…
+            <span className="ml-auto text-[10px] text-white/40 font-semibold">Ctrl+K</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem className="gap-2" onClick={() => pdfInputRef.current?.click()}>
+            <FileUp size={15} className="text-emerald-400" /> Import PDF (Editable)…
           </DropdownMenuItem>
           <DropdownMenuItem className="gap-2" onClick={() => void onSave()}>
             <Cloud size={15} /> Save changes
@@ -141,12 +178,12 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
       </DropdownMenu>
 
       {/* Magic Layers */}
-      <button className={cn(item, 'hidden sm:flex')} onClick={() => setMagicLayersOpen(true)} aria-label="Magic Layers">
+      <button className={cn(item, 'hidden 2xl:flex')} onClick={() => setMagicLayersOpen(true)} aria-label="Magic Layers">
         <Wand2 size={13} className="text-white/80" /> Magic Layers
       </button>
 
       {/* Magic Resize */}
-      <button className={cn(item, 'hidden md:flex')} onClick={() => setResizeOpen(true)} aria-label="Magic Resize">
+      <button className={cn(item, 'hidden 2xl:flex')} onClick={() => setResizeOpen(true)} aria-label="Magic Resize">
         Magic Resize
       </button>
 
@@ -174,45 +211,45 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
       </DropdownMenu>
 
       {/* title + save state */}
-      <div className="flex items-center gap-2 min-w-0 ml-1">
+      <div className="flex items-center gap-1.5 min-w-[90px] flex-1 overflow-hidden ml-0.5">
         <input
           value={name}
           onChange={(e) => rename(e.target.value)}
           onBlur={() => void onSave()}
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          className="text-sm font-semibold bg-transparent text-white outline-none rounded-lg px-2 py-1.5 hover:bg-white/15 focus:bg-white/20 min-w-0 w-32 sm:w-48 truncate placeholder:text-white/60"
+          className="text-[13px] font-semibold bg-transparent text-white outline-none rounded-lg px-2 py-1 hover:bg-white/15 focus:bg-white/20 min-w-[88px] w-full max-w-[180px] truncate placeholder:text-white/60"
           aria-label="Design name"
           maxLength={80}
           placeholder="Untitled design"
         />
-        <span className="hidden md:inline-flex items-center gap-1 text-xs text-white/85 shrink-0">
+        <span className="hidden xl:inline-flex items-center gap-1 text-[11px] text-white/80 shrink-0 whitespace-nowrap">
           {saving ? (
             <>
-              <Loader2 size={12} className="animate-spin" /> Saving…
+              <Loader2 size={11} className="animate-spin" /> Saving…
             </>
           ) : dirty ? (
             <>
-              <Cloud size={12} /> Unsaved
+              <Cloud size={11} /> Unsaved
             </>
           ) : savedAt ? (
             <>
-              <Check size={12} /> All changes saved
+              <Check size={11} /> Saved
             </>
           ) : null}
         </span>
       </div>
 
-      <div className="ml-auto flex items-center gap-0.5 sm:gap-1 shrink-0">
+      <div className="ml-auto flex items-center gap-0.5 shrink-0">
         {/* v0.5: collaborators + connection status */}
         <PresenceAvatars />
-        <Button variant="ghost" size="icon" className="rounded-lg text-white hover:bg-white/15 hover:text-white" onClick={undo} disabled={!canUndo} aria-label="Undo" title="Undo (Ctrl+Z)">
-          <Undo2 size={17} />
+        <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-white hover:bg-white/15 hover:text-white shrink-0" onClick={undo} disabled={!canUndo} aria-label="Undo" title="Undo (Ctrl+Z)">
+          <Undo2 size={16} />
         </Button>
-        <Button variant="ghost" size="icon" className="rounded-lg text-white hover:bg-white/15 hover:text-white" onClick={redo} disabled={!canRedo} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
-          <Redo2 size={17} />
+        <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-white hover:bg-white/15 hover:text-white shrink-0" onClick={redo} disabled={!canRedo} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
+          <Redo2 size={16} />
         </Button>
-        <Button variant="ghost" size="icon" className={cn('relative rounded-lg hover:bg-white/15 hover:text-white', commentsOpen ? 'text-white bg-white/15' : 'text-white')} onClick={() => { toggleComments(); if (!commentsOpen && designId) markAllCommentsRead(designId) }} aria-label="Comments" title="Comments">
-          <MessageCircle size={17} className={cn(commentsOpen && 'fill-white/20')} />
+        <Button variant="ghost" size="icon" className={cn('relative h-8 w-8 rounded-lg hover:bg-white/15 hover:text-white shrink-0', commentsOpen ? 'text-white bg-white/15' : 'text-white')} onClick={() => { toggleComments(); if (!commentsOpen && designId) markAllCommentsRead(designId) }} aria-label="Comments" title="Comments">
+          <MessageCircle size={16} className={cn(commentsOpen && 'fill-white/20')} />
           {unreadCount > 0 && (
             <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#FF5C8A] text-white text-[9px] font-bold flex items-center justify-center">
               {unreadCount > 9 ? '9+' : unreadCount}
@@ -220,27 +257,86 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
           )}
         </Button>
         <NaixteLayoutQaButton />
-        <button className={cn(item, 'hidden sm:flex')} onClick={toggleAnimate} aria-label="Animate" title="Animate">
+        {/* Paket R: Quick File Manager & Multi-Screen Picker Shortcut */}
+        <button
+          className={cn(item, 'hidden sm:flex')}
+          onClick={() => setFileManagerOpen(true, splitView ? 2 : 1)}
+          aria-label="Kelola File & Multi-Tab"
+          title="File & Multi-Screen Workspace Manager (Ctrl+K)"
+          data-testid="quick-file-manager-btn"
+        >
+          <FolderKanban size={14} className="text-[#67E8F9]" /> <span className="hidden lg:inline">Files</span>
+        </button>
+        {/* Paket Q: 2-Tab Split Workspace in 1 Single Menu */}
+        <button
+          className={cn(item, 'hidden sm:flex', splitView && 'bg-white/20 ring-1 ring-cyan-300/60')}
+          onClick={toggleSplitView}
+          aria-label="Split workspace 2 tab"
+          aria-pressed={splitView}
+          title="Split 2 Tab Lembar Kerja dalam 1 Menu (Ctrl+\\)"
+          data-testid="split-workspace-btn"
+        >
+          <Columns2 size={14} className={cn(splitView && 'text-[#67E8F9]')} /> Split
+        </button>
+        <button className={cn(item, 'hidden lg:flex')} onClick={toggleAnimate} aria-label="Animate" title="Animate">
           <Zap size={13} className={cn(animateOpen && 'text-[#02C0CC]')} /> Animate
         </button>
-        <button className={cn(item, 'hidden sm:flex')} onClick={() => setPreviewOpen(true)} aria-label="Preview design" title="Preview">
+        <button className={cn(item, 'hidden lg:flex')} onClick={() => setPreviewOpen(true)} aria-label="Preview design" title="Preview">
           <Play size={14} /> Preview
         </button>
-        {/* v0.18 (Wave 3): present with speaker notes */}
-        <button
-          className={cn(item, 'hidden md:flex')}
-          onClick={() => useEditorStore.getState().setPresentOpen(true)}
-          aria-label="Present with speaker notes"
-          title="Present with speaker notes"
-          data-testid="present-notes-button"
-        >
-          <Presentation size={14} /> Present
-        </button>
-        <Button size="sm" className="btn-cv-white h-10 px-4 sm:px-5 gap-1.5 font-semibold" onClick={() => setShareOpen(true)}>
-          <Share2 size={15} /> <span className="hidden sm:inline">Share</span>
+        {/* Paket Q: Dual-Screen Presenter & Persistent Resume */}
+        <div className="hidden md:flex items-center rounded-xl overflow-hidden bg-white/[0.06] border border-white/10 shrink-0">
+          <button
+            className="h-8 px-2.5 text-white/95 hover:bg-white/15 transition-colors text-[12.5px] font-semibold flex items-center gap-1 select-none cursor-pointer whitespace-nowrap"
+            onClick={() => resumePresentation()}
+            aria-label="Present with speaker notes"
+            title={pausedPresentation ? `Lanjutkan Presentasi di Slide ${pausedPresentation.index + 1}` : 'Present with speaker notes'}
+            data-testid="present-notes-button"
+          >
+            <Presentation size={14} className={cn(pausedPresentation && 'text-[#67E8F9]')} />
+            <span>{pausedPresentation ? `Lanjutkan (${pausedPresentation.index + 1})` : 'Present'}</span>
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="h-8 px-1.5 text-white/80 hover:bg-white/15 hover:text-white transition-colors border-l border-white/10 cursor-pointer"
+                aria-label="Opsi mode presentasi"
+                title="Opsi Presentasi (Single / Dual Screen)"
+              >
+                <ChevronDown size={12} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64 bg-[#16181D] border-white/10 text-white">
+              <DropdownMenuItem className="gap-2" onClick={() => resumePresentation()}>
+                <Presentation size={15} className="text-[#02C0CC]" />
+                <div>
+                  <div className="text-xs font-semibold">
+                    {pausedPresentation ? `Lanjutkan Slide ${pausedPresentation.index + 1}` : 'Presenter Console (Operator)'}
+                  </div>
+                  <div className="text-[10px] text-white/50">Dengan catatan pembicara & edit cepat</div>
+                </div>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="gap-2"
+                onClick={() => {
+                  if (designId) openAudienceWindow(designId, pausedPresentation?.index ?? currentPage)
+                  resumePresentation()
+                }}
+              >
+                <ExternalLink size={15} className="text-emerald-400" />
+                <div>
+                  <div className="text-xs font-semibold">Dual Screen (Operator + Monitor 2)</div>
+                  <div className="text-[10px] text-white/50">Buka Layar Audience terpisah di Monitor 2</div>
+                </div>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <Button size="sm" className="btn-cv-white h-8 px-3 gap-1 font-semibold whitespace-nowrap shrink-0" onClick={() => setShareOpen(true)}>
+          <Share2 size={14} /> <span className="hidden sm:inline">Share</span>
         </Button>
-        <Button size="icon" variant="ghost" className="rounded-lg text-white hover:bg-white/15 hover:text-white" onClick={() => setExportOpen(true)} aria-label="Download" title="Download">
-          <Download size={17} />
+        <Button size="icon" variant="ghost" className="h-8 w-8 rounded-lg text-white hover:bg-white/15 hover:text-white shrink-0" onClick={() => setExportOpen(true)} aria-label="Download" title="Download">
+          <Download size={16} />
         </Button>
       </div>
 
@@ -251,6 +347,17 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
       <SaveAsTemplateDialog open={saveTplOpen} onOpenChange={setSaveTplOpen} />
       <TranslateDialog open={translateOpen} onOpenChange={setTranslateOpen} />
       <MagicLayersDialog open={magicLayersOpen} onOpenChange={setMagicLayersOpen} />
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) void handleImportPdf(f)
+          e.target.value = ''
+        }}
+      />
     </header>
   )
 }

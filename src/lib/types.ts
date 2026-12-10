@@ -298,9 +298,30 @@ export interface ConnectorBinding {
   anchor: ConnectorAnchorSide
 }
 
+export interface ShapeImageFill {
+  src: string
+  naturalWidth: number
+  naturalHeight: number
+  /** Pan offset inside the shape (px in shape-local coords, 0 = centered) */
+  offsetX: number
+  offsetY: number
+  /** Zoom multiplier on top of cover-fit (1 = cover fit, 0.2..8) */
+  scale: number
+  /** Optional independent X/Y stretch multipliers (default 1) */
+  scaleX?: number
+  scaleY?: number
+  /** CorelDRAW mirror flags inside the shape */
+  flipH?: boolean
+  flipV?: boolean
+  /** Optional rotation of the clipped image inside the shape (degrees) */
+  rotation?: number
+}
+
 export interface ShapeElement extends BaseElement {
   type: 'rect' | 'ellipse' | 'triangle' | 'star' | 'polygon' | 'path'
   fill: string
+  /** Optional CorelDRAW-style PowerClip image clipped inside this shape's exact geometry */
+  imageFill?: ShapeImageFill | null
   /** gradient fill — when set, renders instead of the solid fill */
   fillGradient?: GradientFill | null
   stroke: string
@@ -553,6 +574,10 @@ export interface ChartElement extends BaseElement {
   textColor: string
   fontFamily: string
   fontSize: number
+  /** Optional per-slice colors for donut charts (overrides default palette per slice index) */
+  sliceColors?: string[]
+  /** Canva-style hover slice dimming + floating data tooltip (default true) */
+  interactiveTooltip?: boolean
 }
 
 // ── v0.11: audio/video elements + Beat Sync ──────────────────

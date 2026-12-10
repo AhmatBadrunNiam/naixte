@@ -104,3 +104,7 @@ core
 # design-agent acceptance/benchmark artifacts (kept in download/, not the repo)
 /scripts/designspec-agent/
 /scripts/designspec-browser-bundle.js
+
+# python bytecode
+__pycache__/
+*.py[cod]

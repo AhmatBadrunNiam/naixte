@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { extractTextFromDocx, synthesizeOutlineFromText } from './doc-outline'
+import { extractDocumentText, extractTextFromDocx, synthesizeOutlineFromText } from './doc-outline'
 
 function buildStoredZip(files: Record<string, string>): Buffer {
   const localParts: Buffer[] = []
@@ -75,5 +75,23 @@ describe('NAIXTE document parser & outline synthesizer', () => {
     const outline = synthesizeOutlineFromText(md)
     expect(outline.slides.some((s) => s.layout === 'table')).toBe(true)
     expect(outline.slides.some((s) => s.layout === 'timeline')).toBe(true)
+  })
+
+  it('parses RFC-4180 CSV with quoted commas and >15 rows without corruption', () => {
+    const rows = ['Perusahaan,Nilai Efisiensi,Catatan']
+    for (let i = 1; i <= 20; i++) {
+      rows.push(`"PT Harapan ${i}, Tbk","Rp2.542.129,50","Efisiensi tahap ${i}"`)
+    }
+    const md = extractDocumentText('laporan.csv', Buffer.from(rows.join('\n'), 'utf8'))
+    expect(md).toContain('| PT Harapan 1, Tbk | Rp2.542.129,50 | Efisiensi tahap 1 |')
+    expect(md).toContain('PT Harapan 20, Tbk')
+  })
+
+  it('extracts hex-encoded and UTF-16BE text strings from PDF streams', () => {
+    const utf16Hex = 'FEFF' + [...'Laporan Efisiensi Operasional BOD 2026'].map((c) => c.charCodeAt(0).toString(16).padStart(4, '0')).join('')
+    const fakePdf = `%PDF-1.4\n1 0 obj\n<<>>\nstream\nBT <${utf16Hex}> Tj [<4566697369656E7369205270322C3534204D>] TJ ET\nendstream\nendobj\n%%EOF`
+    const extracted = extractDocumentText('bod.pdf', Buffer.from(fakePdf, 'latin1'))
+    expect(extracted).toContain('Laporan Efisiensi Operasional BOD 2026')
+    expect(extracted).toContain('Efisiensi Rp2,54 M')
   })
 })

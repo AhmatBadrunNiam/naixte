@@ -18,13 +18,28 @@ interface ColorMenuProps {
   gradient?: GradientFill | null
   /** apply a gradient (null removes it and restores the solid fill) */
   onGradient?: (g: GradientFill | null, committed: boolean) => void
+  /** Allow selecting "No fill / Transparent" (default true) */
+  allowTransparent?: boolean
+  /** Optional opacity (0..1) slider right inside the color menu for quick transparency control */
+  opacity?: number
+  onOpacity?: (opacity: number, committed: boolean) => void
   /** menu title (canva: "Text colour" / "Background colour" / "Fill") */
   title?: string
   children?: React.ReactNode
 }
 
-/** canva-style colour menu: quick row, brand kit, solid grid, gradient rows. */
-export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colour', children }: ColorMenuProps) {
+/** canva-style colour menu: quick row, No Fill / Transparent, opacity, Document colors, brand kit, solid grid, gradient rows. */
+export function ColorMenu({
+  value,
+  onChange,
+  gradient,
+  onGradient,
+  allowTransparent = true,
+  opacity,
+  onOpacity,
+  title = 'Colour',
+  children,
+}: ColorMenuProps) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const [hex, setHex] = useState(value)
@@ -73,7 +88,7 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
 
   const apply = (c: string) => {
     const prevNorm = normalizeHexColor(swapOffer?.from ?? value)
-    const nextNorm = normalizeHexColor(c)
+    const nextNorm = c === 'transparent' ? 'transparent' : normalizeHexColor(c)
     if (prevNorm && nextNorm && prevNorm !== nextNorm) {
       setSwapOffer({ from: prevNorm, to: nextNorm })
     }
@@ -81,6 +96,11 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
   }
 
   const tryHex = () => {
+    const trimmed = hex.trim().toLowerCase()
+    if (allowTransparent && (trimmed === 'transparent' || trimmed === 'none' || trimmed === 'no fill')) {
+      apply('transparent')
+      return
+    }
     const m = hex.trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i)
     if (m) {
       const h = m[1].length === 3 ? '#' + m[1].split('').map((c) => c + c).join('') : '#' + m[1]
@@ -156,8 +176,8 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
               </div>
             </div>
 
-            {/* quick row: spectrum / eyedropper / current */}
-            <div className="flex items-center gap-3 px-3 py-2.5">
+            {/* quick row: spectrum / eyedropper / no-fill transparent / current */}
+            <div className="flex items-center gap-2.5 px-3 py-2.5">
               <label className="relative cursor-pointer" title="Spectrum">
                 <span
                   className="block h-9 w-9 rounded-full relative"
@@ -181,6 +201,26 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
               <button className="h-9 w-9 rounded-full bg-white/[0.08] border border-white/10 flex items-center justify-center text-white/80 hover:bg-white/[0.14]" onClick={eyedropper} title="Eyedropper" aria-label="Eyedropper">
                 <Pipette size={14} />
               </button>
+              {allowTransparent && (
+                <button
+                  type="button"
+                  data-testid="color-no-fill-btn"
+                  onClick={() => apply('transparent')}
+                  className={cn(
+                    'relative h-9 w-9 rounded-full border-2 overflow-hidden transition-transform hover:scale-105',
+                    value === 'transparent' ? 'border-[#02C0CC] ring-2 ring-[#02C0CC]/40' : 'border-white/40'
+                  )}
+                  style={{
+                    background: 'repeating-conic-gradient(#d4d6de 0% 25%, #ffffff 0% 50%) 50% / 8px 8px',
+                  }}
+                  title="No fill / Transparan"
+                  aria-label="No fill / Transparent"
+                >
+                  <span className="absolute inset-0 flex items-center justify-center">
+                    <span className="block w-10 h-[2.5px] bg-[#EF4444] -rotate-45 shadow-sm" />
+                  </span>
+                </button>
+              )}
               <button
                 className="h-9 w-9 rounded-full border-2 border-white/80"
                 style={{ background: value === 'transparent' ? 'repeating-conic-gradient(#e3e3e8 0% 25%, #ffffff 0% 50%) 50% / 8px 8px' : value }}
@@ -189,6 +229,49 @@ export function ColorMenu({ value, onChange, gradient, onGradient, title = 'Colo
                 onClick={() => apply(value)}
               />
             </div>
+
+            {/* Quick No-Fill + Opacity bar */}
+            {(allowTransparent || onOpacity) && (
+              <div className="px-3 pb-2.5 space-y-2">
+                {allowTransparent && (
+                  <button
+                    type="button"
+                    onClick={() => apply('transparent')}
+                    className={cn(
+                      'w-full h-7 rounded-lg border text-[11.5px] font-semibold flex items-center justify-center gap-1.5 transition-colors',
+                      value === 'transparent'
+                        ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-[#02C0CC]'
+                        : 'border-white/10 bg-white/[0.05] text-white/80 hover:bg-white/10 hover:text-white'
+                    )}
+                  >
+                    <span className="relative h-3.5 w-3.5 rounded-full border border-white/40 overflow-hidden bg-white shrink-0">
+                      <span className="absolute inset-0 flex items-center justify-center">
+                        <span className="block w-4 h-[1.8px] bg-[#EF4444] -rotate-45" />
+                      </span>
+                    </span>
+                    No fill (Transparan)
+                  </button>
+                )}
+                {onOpacity && typeof opacity === 'number' && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10.5px] text-white/60">
+                      <span>Transparansi / Opacity</span>
+                      <span className="tabular-nums font-semibold text-white/85">{Math.round(opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(opacity * 100)}
+                      onChange={(e) => onOpacity(Number(e.target.value) / 100, false)}
+                      onPointerUp={(e) => onOpacity(Number((e.target as HTMLInputElement).value) / 100, true)}
+                      className="w-full accent-[#02C0CC] h-1.5"
+                      aria-label="Transparency opacity"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Document colors (active colors in this design) */}
             {docColors.length > 0 && (

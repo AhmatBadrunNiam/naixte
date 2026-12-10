@@ -99,12 +99,22 @@ export function sanitizeChartSeries(raw: unknown, scatter: boolean): ChartSeries
 
 // ── primitives ───────────────────────────────────────────────
 
+export interface ChartTooltipMeta {
+  /** Stable hover key (shared across split half-arcs of a 100% slice) */
+  key: string
+  label: string
+  valueText: string
+  /** Anchor position in element-local coordinates */
+  cx: number
+  cy: number
+}
+
 export type ChartPrimitive =
-  | { kind: 'rect'; x: number; y: number; w: number; h: number; r?: number; fill: string; stroke?: string; strokeWidth?: number }
+  | { kind: 'rect'; x: number; y: number; w: number; h: number; r?: number; fill: string; stroke?: string; strokeWidth?: number; tooltip?: ChartTooltipMeta }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; dash?: number[] }
   | { kind: 'polyline'; points: number[]; stroke: string; width: number }
-  | { kind: 'circle'; cx: number; cy: number; r: number; fill: string; stroke?: string; strokeWidth?: number }
-  | { kind: 'arc'; cx: number; cy: number; rIn: number; rOut: number; a0: number; a1: number; fill: string }
+  | { kind: 'circle'; cx: number; cy: number; r: number; fill: string; stroke?: string; strokeWidth?: number; tooltip?: ChartTooltipMeta }
+  | { kind: 'arc'; cx: number; cy: number; rIn: number; rOut: number; a0: number; a1: number; fill: string; tooltip?: ChartTooltipMeta }
   | {
       kind: 'text'
       x: number
@@ -302,12 +312,30 @@ function barPrimitives(el: ChartElement): ChartPrimitive[] {
       const barW = Math.max(2, seriesW - 1)
       let pos = 0
       let neg = 0
-      for (const s of el.series) {
+      for (let si = 0; si < el.series.length; si += 1) {
+        const s = el.series[si]
         const v = s.values[b] ?? 0
         if (!v) continue
         const y0 = v > 0 ? py(pos) : py(neg)
         const y1 = v > 0 ? py(pos + v) : py(neg + v)
-        out.push({ kind: 'rect', x: bx, y: Math.min(y0, y1), w: barW, h: Math.max(1, Math.abs(y1 - y0)), r: Math.min(3, barW / 2), fill: s.color })
+        const ry = Math.min(y0, y1)
+        const rh = Math.max(1, Math.abs(y1 - y0))
+        out.push({
+          kind: 'rect',
+          x: bx,
+          y: ry,
+          w: barW,
+          h: rh,
+          r: Math.min(3, barW / 2),
+          fill: s.color,
+          tooltip: {
+            key: `bar-${b}-${si}`,
+            label: el.series.length > 1 ? `${el.labels[b]} · ${s.name}` : el.labels[b],
+            valueText: formatChartNumber(v),
+            cx: bx + barW / 2,
+            cy: ry + rh / 2,
+          },
+        })
         if (v > 0) pos += v
         else neg += v
       }
@@ -326,7 +354,24 @@ function barPrimitives(el: ChartElement): ChartPrimitive[] {
         const v = s.values[b] ?? 0
         const bx = bandX + si * (seriesW / el.series.length)
         const y1 = py(v)
-        out.push({ kind: 'rect', x: bx, y: Math.min(y1, zeroY), w: barW, h: Math.max(1, Math.abs(y1 - zeroY)), r: Math.min(4, barW / 2), fill: s.color })
+        const ry = Math.min(y1, zeroY)
+        const rh = Math.max(1, Math.abs(y1 - zeroY))
+        out.push({
+          kind: 'rect',
+          x: bx,
+          y: ry,
+          w: barW,
+          h: rh,
+          r: Math.min(4, barW / 2),
+          fill: s.color,
+          tooltip: {
+            key: `bar-${b}-${si}`,
+            label: el.series.length > 1 ? `${el.labels[b]} · ${s.name}` : el.labels[b],
+            valueText: formatChartNumber(v),
+            cx: bx + barW / 2,
+            cy: ry,
+          },
+        })
         if (el.showValues) {
           out.push({ kind: 'text', x: bx + barW / 2, y: Math.min(y1, zeroY) - 5, text: formatChartNumber(v), size: valueSize, family: el.fontFamily, fill: el.textColor, anchor: 'middle' })
         }
@@ -373,19 +418,34 @@ function linePrimitives(el: ChartElement): ChartPrimitive[] {
   const maxChars = Math.max(2, Math.floor((stepX + 4) / (el.fontSize * 0.55)))
   const valueSize = Math.max(9, Math.min(el.fontSize, 13))
 
-  el.series.forEach((s) => {
-    const pts: (Point & { v: number })[] = []
+  el.series.forEach((s, si) => {
+    const pts: (Point & { v: number; idx: number })[] = []
     for (let i = 0; i < count; i += 1) {
       const v = s.values[i]
       if (typeof v !== 'number' || !Number.isFinite(v)) continue
-      pts.push({ x: plot.x + i * stepX, y: py(v), v })
+      pts.push({ x: plot.x + i * stepX, y: py(v), v, idx: i })
     }
     if (pts.length === 0) return
     const flat = el.smooth && pts.length > 2 ? catmullRomSampled(pts) : pts.flatMap((p) => [p.x, p.y])
     out.push({ kind: 'polyline', points: flat, stroke: s.color, width: 3 })
     const dotR = count > 16 ? 2.5 : count > 10 ? 3.5 : 4.5
     for (const p of pts) {
-      out.push({ kind: 'circle', cx: p.x, cy: p.y, r: dotR, fill: '#FFFFFF', stroke: s.color, strokeWidth: 2 })
+      out.push({
+        kind: 'circle',
+        cx: p.x,
+        cy: p.y,
+        r: dotR,
+        fill: '#FFFFFF',
+        stroke: s.color,
+        strokeWidth: 2,
+        tooltip: {
+          key: `pt-${si}-${p.idx}`,
+          label: el.series.length > 1 ? `${el.labels[p.idx]} · ${s.name}` : el.labels[p.idx],
+          valueText: formatChartNumber(p.v),
+          cx: p.x,
+          cy: p.y,
+        },
+      })
       if (el.showValues) {
         out.push({ kind: 'text', x: p.x, y: p.y - dotR - 5, text: formatChartNumber(p.v), size: valueSize, family: el.fontFamily, fill: el.textColor, anchor: 'middle' })
       }
@@ -420,16 +480,26 @@ function donutPrimitives(el: ChartElement): ChartPrimitive[] {
     const sweep = (w / total) * Math.PI * 2
     const a0 = a
     const a1 = a + sweep
+    const mid = a0 + sweep / 2
+    const pct = Math.round((w / total) * 100)
+    const sliceFill =
+      el.sliceColors?.[i] ??
+      (i === 0 ? s.color : CHART_PALETTE[i % CHART_PALETTE.length])
+    const tip: ChartTooltipMeta = {
+      key: `slice-${i}`,
+      label: el.labels[i] || `Slice ${i + 1}`,
+      valueText: `${formatChartNumber(w)} (${pct}%)`,
+      cx: cx + Math.cos(mid) * labelR,
+      cy: cy + Math.sin(mid) * labelR,
+    }
     if (sweep >= Math.PI * 2 - 1e-6) {
       // a single 100% slice — two half arcs so every renderer closes it
-      out.push({ kind: 'arc', cx, cy, rIn, rOut, a0, a1: a0 + sweep / 2, fill: s.color })
-      out.push({ kind: 'arc', cx, cy, rIn, rOut, a0: a0 + sweep / 2, a1, fill: s.color })
+      out.push({ kind: 'arc', cx, cy, rIn, rOut, a0, a1: a0 + sweep / 2, fill: sliceFill, tooltip: tip })
+      out.push({ kind: 'arc', cx, cy, rIn, rOut, a0: a0 + sweep / 2, a1, fill: sliceFill, tooltip: tip })
     } else {
-      out.push({ kind: 'arc', cx, cy, rIn, rOut, a0, a1, fill: s.color })
+      out.push({ kind: 'arc', cx, cy, rIn, rOut, a0, a1, fill: sliceFill, tooltip: tip })
     }
     if (el.showValues && rOut - rIn > 18) {
-      const mid = a0 + sweep / 2
-      const pct = Math.round((w / total) * 100)
       out.push({
         kind: 'text',
         x: cx + Math.cos(mid) * labelR,

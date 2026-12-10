@@ -10,10 +10,19 @@ import { NotesAIGenerator } from './NotesAIGenerator'
 
 const THUMB_H = 52
 
-export function PageBar() {
-  const pages = useEditorStore((s) => s.pages)
-  const currentPage = useEditorStore((s) => s.currentPage)
-  const setCurrentPage = useEditorStore((s) => s.setCurrentPage)
+export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
+  const mainPages = useEditorStore((s) => s.pages)
+  const mainCurrentPage = useEditorStore((s) => s.currentPage)
+  const mainWidth = useEditorStore((s) => s.width)
+  const mainHeight = useEditorStore((s) => s.height)
+  const mainDesignId = useEditorStore((s) => s.designId)
+  const splitView = useEditorStore((s) => s.splitView)
+  const activePane = useEditorStore((s) => s.activePane)
+  const standbyDoc = useEditorStore((s) => s.standbyDoc)
+  const panePages = useEditorStore((s) => s.panePages)
+
+  const setPageForPane = useEditorStore((s) => s.setPageForPane)
+  const switchActivePane = useEditorStore((s) => s.switchActivePane)
   const addPage = useEditorStore((s) => s.addPage)
   const duplicatePage = useEditorStore((s) => s.duplicatePage)
   const deletePage = useEditorStore((s) => s.deletePage)
@@ -23,8 +32,33 @@ export function PageBar() {
   const setPageTitle = useEditorStore((s) => s.setPageTitle)
   const setPageLocked = useEditorStore((s) => s.setPageLocked)
   const setGridViewOpen = useEditorStore((s) => s.setGridViewOpen)
-  const width = useEditorStore((s) => s.width)
-  const height = useEditorStore((s) => s.height)
+  const pausedPresentation = useEditorStore((s) => s.pausedPresentation)
+
+  const isStandbyOtherFile = Boolean(
+    pane &&
+      splitView &&
+      pane !== activePane &&
+      standbyDoc &&
+      standbyDoc.designId &&
+      standbyDoc.designId !== mainDesignId
+  )
+  const targetPane = pane ?? activePane
+  const designId = isStandbyOtherFile && standbyDoc ? standbyDoc.designId : mainDesignId
+  const pages = isStandbyOtherFile && standbyDoc ? standbyDoc.pages : mainPages
+  const currentPage =
+    isStandbyOtherFile && standbyDoc
+      ? Math.max(0, Math.min(standbyDoc.currentPage, Math.max(0, standbyDoc.pages.length - 1)))
+      : pane && splitView
+        ? Math.max(0, Math.min(panePages[pane] ?? mainCurrentPage, Math.max(0, mainPages.length - 1)))
+        : mainCurrentPage
+  const width = isStandbyOtherFile && standbyDoc ? standbyDoc.width : mainWidth
+  const height = isStandbyOtherFile && standbyDoc ? standbyDoc.height : mainHeight
+
+  const focusThisPane = () => {
+    if (pane && splitView && activePane !== pane) {
+      switchActivePane(pane)
+    }
+  }
 
   /** v0.18 (Wave 3): notes + per-page resize popovers (one at a time) */
   const [notesOpen, setNotesOpen] = useState(false)
@@ -61,8 +95,13 @@ export function PageBar() {
   }
 
   return (
-    <div className="absolute bottom-3 left-3 z-30 flex items-end gap-2 max-w-[calc(100%-130px)]">
-      <div className="flex items-end gap-1.5 overflow-x-auto cv-scroll pb-1">
+    <div
+      className={cn(
+        'absolute bottom-3 left-3 z-30 flex items-end gap-1.5',
+        splitView ? 'right-[258px]' : 'right-[272px]'
+      )}
+    >
+      <div className="flex items-end gap-1.5 overflow-x-auto cv-scroll pb-1 min-w-0 flex-1">
         {pages.map((p, i) => {
           // v0.18 (Wave 3): thumbnails honour per-page sizes
           const ps = pageSize(p, width, height)
@@ -87,6 +126,7 @@ export function PageBar() {
               }}
               onDrop={(e) => {
                 e.preventDefault()
+                focusThisPane()
                 if (dragIdx !== null && dragIdx !== i) reorderPage(dragIdx, i)
                 setDragIdx(null)
                 setOverIdx(null)
@@ -102,19 +142,28 @@ export function PageBar() {
               )}
             >
               <button
-                onClick={() => setCurrentPage(i)}
+                onClick={() => setPageForPane(targetPane, i)}
                 className={cn(
                   'block rounded-md overflow-hidden border-2 transition-all bg-white shadow-md',
-                  i === currentPage ? 'border-[#02C0CC]' : 'border-white/20 hover:border-white/45'
+                  pausedPresentation?.designId === designId && pausedPresentation?.index === i
+                    ? 'border-emerald-400 ring-2 ring-emerald-400/45'
+                    : i === currentPage
+                      ? 'border-[#02C0CC]'
+                      : 'border-white/20 hover:border-white/45'
                 )}
                 style={{ height: THUMB_H, width: thumbW }}
                 title={p.title ? `${i + 1}. ${p.title} (drag to reorder)` : `Page ${i + 1} (drag to reorder)`}
                 aria-label={`Go to page ${i + 1}`}
               >
                 <div className="w-full h-full pointer-events-none">
-                  <DesignPreview page={p} width={ps.width} height={ps.height} />
+                  <DesignPreview page={p} width={ps.width} height={ps.height} lazy animated={false} />
                 </div>
               </button>
+              {pausedPresentation?.designId === designId && pausedPresentation?.index === i && (
+                <span className="absolute -top-1.5 right-0 rounded bg-emerald-500 px-1 text-[8px] font-extrabold text-[#042f1a] shadow pointer-events-none">
+                  LIVE
+                </span>
+              )}
               <span className="absolute -top-1.5 -left-1.5 h-4 min-w-4 px-0.5 rounded-full bg-[#7630D7] text-white text-[9px] font-bold flex items-center justify-center shadow">
                 {i + 1}
               </span>
@@ -138,7 +187,7 @@ export function PageBar() {
                 <div className="absolute top-1 right-1 hidden group-hover:flex gap-0.5">
                   <button
                     className="h-5 w-5 rounded bg-black/55 text-white flex items-center justify-center hover:bg-black/80"
-                    onClick={() => duplicatePage(i)}
+                    onClick={() => { focusThisPane(); duplicatePage(i) }}
                     title="Duplicate page"
                     aria-label="Duplicate page"
                   >
@@ -146,7 +195,7 @@ export function PageBar() {
                   </button>
                   <button
                     className="h-5 w-5 rounded bg-black/55 text-white flex items-center justify-center hover:bg-red-600"
-                    onClick={() => deletePage(i)}
+                    onClick={() => { focusThisPane(); deletePage(i) }}
                     title="Delete page"
                     aria-label="Delete page"
                   >
@@ -159,7 +208,7 @@ export function PageBar() {
         })}
       </div>
       <button
-        onClick={addPage}
+        onClick={() => { focusThisPane(); addPage() }}
         className="h-9 w-9 rounded-lg border-2 border-dashed border-white/25 text-white/60 hover:border-[#02C0CC] hover:text-[#02C0CC] flex items-center justify-center shrink-0 bg-white/[0.06]"
         title="Add page"
         aria-label="Add page"
@@ -169,7 +218,7 @@ export function PageBar() {
 
       {/* Feature 1: Grid View (Slide Sorter) */}
       <button
-        onClick={() => setGridViewOpen(true)}
+        onClick={() => { focusThisPane(); setGridViewOpen(true) }}
         data-testid="grid-view-btn"
         className="h-9 px-2.5 rounded-lg border border-white/15 text-white/75 hover:border-[#02C0CC] hover:text-[#02C0CC] flex items-center gap-1.5 shrink-0 bg-white/[0.06] text-[11.5px] font-semibold transition-colors"
         title="Grid View — lihat & urutkan semua slide"
@@ -181,7 +230,12 @@ export function PageBar() {
 
       {/* Feature 10: Inline Page Title + Lock Page toggle */}
       {page && (
-        <div className="hidden sm:flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2 h-9 shrink-0">
+        <div
+          className={cn(
+            'items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2 h-9 shrink-0',
+            splitView ? 'hidden xl:flex' : 'hidden sm:flex'
+          )}
+        >
           {editingTitle ? (
             <input
               autoFocus
@@ -277,7 +331,8 @@ export function PageBar() {
         <button
           onClick={() => (resizeOpen ? setResizeOpen(false) : openResize())}
           className={cn(
-            'h-9 px-2.5 rounded-lg border text-white/60 hover:border-[#02C0CC] hover:text-[#02C0CC] flex items-center gap-1.5 bg-white/[0.06] transition-colors',
+            'h-9 rounded-lg border text-white/60 hover:border-[#02C0CC] hover:text-[#02C0CC] flex items-center gap-1.5 bg-white/[0.06] transition-colors',
+            splitView ? 'w-9 justify-center' : 'px-2.5',
             resizeOpen ? 'border-[#02C0CC] text-[#02C0CC]' : 'border-white/15'
           )}
           title="Resize this page"
@@ -286,9 +341,11 @@ export function PageBar() {
           data-testid="page-size-button"
         >
           <Scaling size={14} />
-          <span className="text-[11px] tabular-nums">
-            {current.width}×{current.height}
-          </span>
+          {!splitView && (
+            <span className="text-[11px] tabular-nums">
+              {current.width}×{current.height}
+            </span>
+          )}
           {page?.width && page?.height ? <span className="w-1.5 h-1.5 rounded-full bg-[#FFB84C]" title="Custom page size" /> : null}
         </button>
         {resizeOpen && sizeDraft && page && (

@@ -2,23 +2,32 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import {
   applyBatchStyleToElement,
   applyImageStyle,
+  applyShapePowerClip,
   buildQuickInsertElements,
   cloneElementFresh,
+  computeFullResCropGeometry,
+  computePowerClipImageRect,
+  computePowerClipTransformPatch,
   computeSpacingBadges,
   computeTidyUpPatches,
   extractDocumentColors,
+  extractGroupColors,
   filterLayersByQuery,
   findOverlappingLayers,
   findTextInPages,
+  isPowerClipShape,
   movePageInList,
+  normalizeFlippedTransformBox,
   QUICK_INSERT_ITEMS,
   reorderElementsArray,
+  replaceColorInGroup,
   replaceColorInPages,
   replaceTextInPages,
   updateGroupChildInElements,
   updatePageMeta,
 } from './canva-power-ops'
 import {
+  createChartElement,
   createGroupElement,
   createImageElement,
   createLineElement,
@@ -32,6 +41,8 @@ import {
   type ShapeElement,
   type TextElement,
 } from './types'
+import { chartPrimitives } from './chart-geometry'
+import { exportPageToSVG } from './svg-export'
 import { useEditorStore } from '@/store/editor-store'
 import { buildNaixteTools } from '@/naixte/mcp/tools'
 
@@ -241,13 +252,204 @@ describe('Dual-Track parity — Store actions & MCP tool registration', () => {
     expect((grp.children[0] as TextElement).text).toBe('Direct Edit')
   })
 
-  it('Track 1 MCP server registers all new Canva-parity AI tools (32 total)', () => {
+  it('Track 1 MCP server registers all new Canva-parity AI tools (34 total)', () => {
     const tools = buildNaixteTools()
     const names = tools.map((t) => t.name)
     expect(names).toContain('naixte_find_replace_text')
     expect(names).toContain('naixte_color_ops')
     expect(names).toContain('naixte_power_edit')
     expect(names).toContain('naixte_deck_manage')
-    expect(tools.length).toBe(32)
+    expect(names).toContain('naixte_import_pdf')
+    expect(names).toContain('naixte_repair_imported_deck')
+    expect(tools.length).toBe(34)
+    const powerEdit = tools.find((t) => t.name === 'naixte_power_edit')
+    const schemaJson = JSON.stringify(powerEdit?.inputSchema ?? {})
+    expect(schemaJson).toContain('powerclip_shape')
+    expect(schemaJson).toContain('flip_h')
+    expect(schemaJson).toContain('crop_image')
+    expect(schemaJson).toContain('update_chart')
+  })
+})
+
+describe('5-Feature Batch (Interactive Charts, CorelDRAW PowerClip, Direct Group Edit, No-Fill Transparent, Full-Res Crop)', () => {
+  beforeEach(() => {
+    const pages = samplePages()
+    useEditorStore.getState().loadDesign({
+      id: 'd-test-5',
+      name: '5 Features Test',
+      width: 1280,
+      height: 720,
+      pages,
+      thumbnail: null,
+      source: 'user',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    })
+  })
+
+  it('1. Interactive Canva donut charts emit hover tooltip metadata & per-slice colors', () => {
+    const donut = createChartElement('donut', {
+      labels: ['Tercapai', 'Sisa'],
+      series: [{ name: 'CFO', color: '#2F8F63', values: [50, 50] }],
+      sliceColors: ['#D49B27', '#F25C54'],
+      interactiveTooltip: true,
+    })
+    const prims = chartPrimitives(donut)
+    const arcs = prims.filter((p) => p.kind === 'arc')
+    expect(arcs).toHaveLength(2)
+    expect(arcs[0].fill).toBe('#D49B27')
+    expect(arcs[1].fill).toBe('#F25C54')
+    expect(arcs[0].tooltip?.label).toBe('Tercapai')
+    expect(arcs[0].tooltip?.valueText).toContain('50%')
+    expect(arcs[1].tooltip?.label).toBe('Sisa')
+    expect(arcs[1].tooltip?.valueText).toContain('50%')
+  })
+
+  it('2. CorelDRAW PowerClip clips image inside shapes, computes cover/pan/zoom rect, and exports <clipPath> in SVG', () => {
+    const star = createShapeElement('star', { id: 'st1', x: 100, y: 100, width: 300, height: 300 })
+    expect(isPowerClipShape(star)).toBe(true)
+
+    const clipped = applyShapePowerClip(star, {
+      src: 'data:image/png;base64,iVBORw0KGgo=',
+      naturalWidth: 1600,
+      naturalHeight: 900,
+      offsetX: 25,
+      offsetY: -15,
+      scale: 1.5,
+    })
+    expect(clipped.imageFill?.scale).toBe(1.5)
+    expect(clipped.imageFill?.offsetX).toBe(25)
+
+    const rect = computePowerClipImageRect(300, 300, clipped.imageFill!)
+    expect(rect.width).toBeGreaterThan(300)
+    expect(rect.height).toBeCloseTo(450, 1)
+
+    const pg = createPage({ type: 'solid', color: '#FFFFFF' })
+    pg.elements = [clipped]
+    const svg = exportPageToSVG(pg, 1280, 720)
+    expect(svg).toMatch(/<clipPath id="pclip\d+">/)
+    expect(svg).toMatch(/clip-path="url\(#pclip\d+\)"/)
+
+    const cleared = applyShapePowerClip(clipped, null)
+    expect(cleared.imageFill).toBeNull()
+  })
+
+  it('3. Direct Group editing: extractGroupColors & replaceColorInGroup edit colors inside Group without ungrouping', () => {
+    const grp = createGroupElement([
+      createShapeElement('rect', { id: 'c1', x: 0, y: 0, width: 100, height: 100, fill: '#E11D48' }),
+      createTextElement({ id: 'c2', x: 10, y: 10, width: 80, height: 30, text: 'KPI', fill: '#E11D48' }),
+    ])
+    expect(extractGroupColors(grp)).toContain('#E11D48')
+    const recolored = replaceColorInGroup(grp, '#E11D48', '#02C0CC')
+    expect((recolored.children[0] as ShapeElement).fill).toBe('#02C0CC')
+    expect((recolored.children[1] as TextElement).fill).toBe('#02C0CC')
+  })
+
+  it('4. No-Fill / Transparent color is supported across replaceColorInPages and replaceColorInGroup', () => {
+    const pages = samplePages()
+    const res = replaceColorInPages(pages, '#1D4ED8', 'transparent')
+    expect(res.changes).toBeGreaterThanOrEqual(4)
+    expect((res.pages[0].elements[1] as ShapeElement).fill).toBe('transparent')
+
+    const grp = createGroupElement([
+      createShapeElement('rect', { id: 'c1', x: 0, y: 0, width: 100, height: 100, fill: '#FACC15' }),
+    ])
+    const transparentGrp = replaceColorInGroup(grp, '#FACC15', 'transparent')
+    expect((transparentGrp.children[0] as ShapeElement).fill).toBe('transparent')
+  })
+
+  it('5. Full-Resolution Crop upscales tiny 300×169 SVG to crisp high-DPI and keeps exact on-canvas proportion', () => {
+    const svgEl = createImageElement('data:image/svg+xml;utf8,<svg/>', 300, 169, {
+      x: 100,
+      y: 50,
+      width: 900,
+      height: 507,
+    })
+    const geom = computeFullResCropGeometry(svgEl, 300, 169, { fx: 0.25, fy: 0.1, fw: 0.5, fh: 0.8 })
+    expect(geom.renderSrcW).toBeGreaterThanOrEqual(1600)
+    expect(geom.cropW).toBeGreaterThanOrEqual(800)
+    expect(geom.cropH).toBeGreaterThanOrEqual(700)
+    expect(geom.nextWidth).toBe(450)
+    expect(geom.nextHeight).toBe(406)
+    expect(geom.nextX).toBe(325)
+    expect(geom.nextY).toBe(101)
+  })
+
+  it('Store PowerClip auto-clips added image when powerClipShapeId is active', () => {
+    const s = useEditorStore.getState()
+    s.setPowerClipShapeId('s1')
+    const img = createImageElement('data:image/png;base64,iVBORw0KGgo=', 1200, 800)
+    s.addElement(img)
+    const updated = useEditorStore.getState().pages[0].elements.find((e) => e.id === 's1') as ShapeElement
+    expect(updated.imageFill?.src).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(updated.imageFill?.naturalWidth).toBe(1200)
+    expect(useEditorStore.getState().pages[0].elements.some((e) => e.id === img.id)).toBe(false)
+  })
+
+  it('CorelDRAW drag-across mirror normalizes flipped boxes (0° & rotated) + PowerClip resize/mirror/SVG export', () => {
+    // Unrotated image at x=100, w=200 dragged right→left past x=100 to [-50, 100] (rawScaleX=-0.75)
+    const norm0 = normalizeFlippedTransformBox({
+      x: 100,
+      y: 50,
+      width: 200,
+      height: 100,
+      rawScaleX: -0.75,
+      rawScaleY: 1,
+      rotationDeg: 0,
+    })
+    expect(norm0.flippedH).toBe(true)
+    expect(norm0.flippedV).toBe(false)
+    expect(norm0.x).toBeCloseTo(-50, 5)
+    expect(norm0.width).toBeCloseTo(150, 5)
+
+    // Left handle dragged right past right edge (x=300) to [300, 450] (node.x=450, rawScaleX=-0.75)
+    const normLR = normalizeFlippedTransformBox({
+      x: 450,
+      y: 50,
+      width: 200,
+      height: 100,
+      rawScaleX: -0.75,
+      rawScaleY: 1,
+      rotationDeg: 0,
+    })
+    expect(normLR.flippedH).toBe(true)
+    expect(normLR.x).toBeCloseTo(300, 5)
+    expect(normLR.width).toBeCloseTo(150, 5)
+
+    // PowerClip inner transform commit: enlarge 1.6x + mirror H (drag right→left) + rotate 15°
+    const circle = createShapeElement('ellipse', { id: 'c-pc', x: 50, y: 50, width: 300, height: 300 })
+    const initial = applyShapePowerClip(circle, {
+      src: 'data:image/png;base64,iVBORw0KGgo=',
+      naturalWidth: 1200,
+      naturalHeight: 800,
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1,
+    })
+    const curRect = computePowerClipImageRect(300, 300, initial.imageFill!)
+    const patch = computePowerClipTransformPatch({
+      shapeW: 300,
+      shapeH: 300,
+      fill: initial.imageFill!,
+      currentRect: { width: curRect.width, height: curRect.height },
+      centerX: 180,
+      centerY: 140,
+      rawScaleX: -1.6,
+      rawScaleY: 1.6,
+      rotationDeg: 15,
+    })
+    expect(patch.flipH).toBe(true)
+    expect(patch.flipV).toBe(false)
+    expect(patch.scale).toBeCloseTo(1.6, 2)
+    expect(patch.offsetX).toBe(30)
+    expect(patch.offsetY).toBe(-10)
+    expect(patch.rotation).toBe(15)
+
+    const transformed = applyShapePowerClip(initial, patch)
+    const pg = createPage({ type: 'solid', color: '#FFFFFF' })
+    pg.elements = [transformed]
+    const svg = exportPageToSVG(pg, 1280, 720)
+    expect(svg).toContain('scale(-1 1)')
+    expect(svg).toContain('rotate(15 ')
   })
 })

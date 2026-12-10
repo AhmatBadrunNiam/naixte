@@ -605,7 +605,7 @@ export class VectorPageRenderer {
   }
 
   private async renderShape(s: ShapeElement): Promise<string | null> {
-    if (s.shadow?.enabled) return this.rasterStrip(s)
+    if (s.shadow?.enabled || s.imageFill?.src) return this.rasterStrip(s)
     let cmds: PathCmd[] = []
     let origin: [number, number] | undefined
     switch (s.type) {

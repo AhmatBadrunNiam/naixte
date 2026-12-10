@@ -24,6 +24,7 @@ import type {
 import { isLine, withAlpha, type GradientFill } from '@/lib/types'
 import { elementGradientProps } from '@/lib/editor-utils'
 import { useEditorStore } from '@/store/editor-store'
+import { useCanvasSink } from './canvas-sink'
 import { useLoadedImage } from './use-loaded-image'
 import { isImageFilterId, clampFilterIntensity, applyPresetToImageData, applyTintToImageData, parseTintHex, clampTintOpacity } from '@/lib/image-filters'
 import { createCanvasMeasure, layoutRichLines, normalizeSpans } from '@/lib/rich-text'
@@ -33,6 +34,8 @@ import { PluginNode } from './PluginNode'
 import { ChartNode } from './chart-node'
 import { transformPathDataToPixels } from '@/naixte/vector-utils'
 import { isMaskShape, maskPolygon, polygonPoints, starPointsEx, stretchPts, tracePts, type MaskShape } from '@/lib/shapes'
+import { computePowerClipImageRect, isPowerClipShape, normalizeFlippedTransformBox } from '@/lib/canva-power-ops'
+import { traceShapeClipPath } from '@/lib/konva-shape-clip'
 import { stickerDataUrl } from '@/lib/sticker-image'
 import { fitFontSize } from '@/lib/text-fit'
 import { layoutListLines } from '@/lib/list-text'
@@ -79,6 +82,86 @@ function shapeLabelNode(s: ShapeElement, hiding?: boolean) {
       listening={false}
       perfectDrawEnabled={false}
     />
+  )
+}
+
+function shapeOutlineNode(s: ShapeElement, fill: string | undefined, grad: Record<string, unknown>, stroke: string | undefined, strokeWidth: number, dash: number[] | undefined, listening: boolean) {
+  switch (s.type) {
+    case 'rect':
+      return <Rect width={s.width} height={s.height} {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} cornerRadius={s.cornerRadius} listening={listening} perfectDrawEnabled={false} />
+    case 'ellipse':
+      return <Ellipse x={s.width / 2} y={s.height / 2} radiusX={s.width / 2} radiusY={s.height / 2} {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+    case 'triangle':
+      return <Line points={[0, s.height, s.width / 2, 0, s.width, s.height]} closed {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+    case 'star': {
+      const pts = stretchPts(starPointsEx(s.numPoints ?? 5, s.innerRatio), 0, 0, s.width, s.height)
+      return <Line points={pts.flat()} closed {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+    }
+    case 'polygon': {
+      const pts = stretchPts(polygonPoints(s.sides ?? 6), 0, 0, s.width, s.height)
+      return <Line points={pts.flat()} closed {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+    }
+    case 'path':
+      return <Path data={transformPathDataToPixels(s.pathData ?? '', 0, 0, s.width / 100, s.height / 100)} {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} lineCap="round" lineJoin="round" listening={listening} perfectDrawEnabled={false} />
+  }
+}
+
+/** CorelDRAW-style PowerClip: renders an image clipped cleanly to any ShapeElement geometry. */
+function ShapePowerClipNode({
+  s,
+  common,
+  hiding,
+  dash,
+}: {
+  s: ShapeElement
+  common: Record<string, unknown>
+  hiding?: boolean
+  dash?: number[]
+}) {
+  const image = useLoadedImage(s.imageFill?.src)
+  const centered = s.type === 'ellipse' || s.type === 'star' || s.type === 'polygon'
+  const grad = s.fillGradient
+    ? elementGradientProps(s.fillGradient, s.width, s.height, centered ? 'center' : 'corner')
+    : {}
+  const imgRect = s.imageFill
+    ? computePowerClipImageRect(s.width, s.height, {
+        ...s.imageFill,
+        naturalWidth: s.imageFill.naturalWidth || image?.naturalWidth || 1000,
+        naturalHeight: s.imageFill.naturalHeight || image?.naturalHeight || 1000,
+      })
+    : null
+
+  const groupPos = centered
+    ? { x: s.x + s.width / 2, y: s.y + s.height / 2, offsetX: s.width / 2, offsetY: s.height / 2 }
+    : {}
+
+  const baseFill = s.fillGradient ? undefined : (s.fill && s.fill !== 'transparent' ? s.fill : 'rgba(0,0,0,0.001)')
+
+  return (
+    <Group {...common} {...groupPos} visible={s.visible} width={s.width} height={s.height}>
+      {shapeOutlineNode(s, baseFill, grad, undefined, 0, undefined, true)}
+      {image && imgRect && (
+        <Group clipFunc={(ctx) => traceShapeClipPath(ctx, s)} listening={false}>
+          <KonvaImage
+            image={image}
+            x={imgRect.cx}
+            y={imgRect.cy}
+            offsetX={imgRect.width / 2}
+            offsetY={imgRect.height / 2}
+            width={imgRect.width}
+            height={imgRect.height}
+            scaleX={imgRect.flipH ? -1 : 1}
+            scaleY={imgRect.flipV ? -1 : 1}
+            rotation={imgRect.rotation}
+            listening={false}
+            perfectDrawEnabled={false}
+          />
+        </Group>
+      )}
+      {s.strokeWidth > 0 && s.stroke && s.stroke !== 'transparent' &&
+        shapeOutlineNode(s, 'transparent', {}, s.stroke, s.strokeWidth, dash, false)}
+      {shapeLabelNode(s, hiding)}
+    </Group>
   )
 }
 
@@ -593,6 +676,22 @@ function formatDuration(sec: number): string {
 }
 
 function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerNode, onDragMoveNode, onDragEndNode, onDoubleClick, nested }: ElementNodeProps) {
+  const customSink = useCanvasSink()
+  const getSink = () => {
+    if (customSink) return customSink
+    const st = useEditorStore.getState()
+    return {
+      getSelectedIds: () => st.selectedIds,
+      setSelection: (ids: string[]) => st.setSelection(ids),
+      selectToggle: (id: string) => st.selectToggle(id),
+      pushHistory: () => st.pushHistory(),
+      updateElementsLive: (ids: string[], patch: Partial<Record<string, unknown>>) => st.updateElementsLive(ids, patch),
+      duplicateElementsForAltDrag: (ids: string[]) => st.duplicateElementsForAltDrag(ids),
+      hasCopiedStyle: () => Boolean(st.copiedStyle),
+      applyCopiedStyleTo: (targetId: string) => { st.applyCopiedStyleTo(targetId) },
+    }
+  }
+
   // v0.7 rendering performance: this component no longer subscribes to the
   // editor store. Store actions are read at event time via getState(), and
   // the component is memoized (see bottom of file) — it re-renders only when
@@ -606,32 +705,33 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
     // Right-click opens context menu without collapsing multi-selection
     if (e.evt && 'button' in e.evt && (e.evt as MouseEvent).button !== 0) return
     e.cancelBubble = true
-    const store = useEditorStore.getState()
-    if (store.copiedStyle) {
-      store.applyCopiedStyleTo(el.id)
+    const sink = getSink()
+    if (sink.hasCopiedStyle?.() && sink.applyCopiedStyleTo) {
+      sink.applyCopiedStyleTo(el.id)
       return
     }
     const additive = !!e.evt && 'shiftKey' in e.evt && (e.evt as MouseEvent).shiftKey
     if (additive) {
-      store.selectToggle(el.id)
+      sink.selectToggle(el.id)
     } else {
-      store.setSelection([el.id])
+      sink.setSelection([el.id])
     }
   }
 
   const handleDragStart = (e?: KonvaEventObject<DragEvent>) => {
     if (!interactive) return
-    const store = useEditorStore.getState()
+    const sink = getSink()
     const altPressed = Boolean(e?.evt && 'altKey' in e.evt && (e.evt as MouseEvent).altKey)
-    if (altPressed) {
+    if (altPressed && sink.duplicateElementsForAltDrag) {
       // Feature 7: Alt + Drag leaves a fresh clone in place while dragging the element
-      const idsToClone = store.selectedIds.includes(el.id) ? store.selectedIds : [el.id]
-      store.duplicateElementsForAltDrag(idsToClone)
-      if (!store.selectedIds.includes(el.id)) store.setSelection([el.id])
+      const curIds = sink.getSelectedIds()
+      const idsToClone = curIds.includes(el.id) ? curIds : [el.id]
+      sink.duplicateElementsForAltDrag(idsToClone)
+      if (!sink.getSelectedIds().includes(el.id)) sink.setSelection([el.id])
       return
     }
-    store.pushHistory()
-    if (!store.selectedIds.includes(el.id)) store.setSelection([el.id])
+    sink.pushHistory()
+    if (!sink.getSelectedIds().includes(el.id)) sink.setSelection([el.id])
   }
 
   const handleDragMove = (node: Konva.Node) => {
@@ -642,13 +742,13 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
 
   const handleDragEnd = (node: Konva.Node) => {
     if (!interactive) return
-    const store = useEditorStore.getState()
+    const sink = getSink()
     if (el.type === 'group') {
       // bake drag delta into children so ungroup restores the moved positions
       const g = el as GroupElement
       const dx = node.x() - g.x
       const dy = node.y() - g.y
-      store.updateElementsLive([el.id], {
+      sink.updateElementsLive([el.id], {
         x: Math.round(node.x()),
         y: Math.round(node.y()),
         children: g.children.map((c) => ({ ...c, x: Math.round(c.x + dx), y: Math.round(c.y + dy) })),
@@ -656,25 +756,25 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       return
     }
     if (el.type === 'ellipse' || el.type === 'star' || el.type === 'polygon') {
-      store.updateElementsLive([el.id], { x: node.x() - el.width / 2, y: node.y() - el.height / 2 })
+      sink.updateElementsLive([el.id], { x: node.x() - el.width / 2, y: node.y() - el.height / 2 })
     } else if (el.type === 'line') {
       const l = el as LineElement
-      store.updateElementsLive([el.id], {
+      sink.updateElementsLive([el.id], {
         x: node.x(),
         y: node.y(),
         ...(l.startBinding ? { startBinding: null } : {}),
         ...(l.endBinding ? { endBinding: null } : {}),
       })
     } else {
-      store.updateElementsLive([el.id], { x: node.x(), y: node.y() })
+      sink.updateElementsLive([el.id], { x: node.x(), y: node.y() })
     }
   }
 
   const handleTransformStart = () => {
     if (!interactive) return
-    const store = useEditorStore.getState()
-    store.pushHistory()
-    if (!store.selectedIds.includes(el.id)) store.setSelection([el.id])
+    const sink = getSink()
+    sink.pushHistory()
+    if (!sink.getSelectedIds().includes(el.id)) sink.setSelection([el.id])
   }
 
   /** Live 60fps interactive reflow & proportional font scaling while dragging handles */
@@ -707,7 +807,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       if (!sideOnly) {
         livePatch.fontSize = Math.max(6, Math.min(400, Math.round(t.fontSize * sy * 10) / 10))
       }
-      useEditorStore.getState().updateElementsLive([el.id], livePatch)
+      getSink().updateElementsLive([el.id], livePatch)
       return
     }
 
@@ -752,9 +852,11 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
 
   const handleTransformEnd = (node: Konva.Node) => {
     if (!interactive) return
-    const store = useEditorStore.getState()
-    const sx = Math.abs(node.scaleX())
-    const sy = Math.abs(node.scaleY())
+    const sink = getSink()
+    const rawSx = node.scaleX()
+    const rawSy = node.scaleY()
+    const sx = Math.abs(rawSx)
+    const sy = Math.abs(rawSy)
     // image flips live on the inner KonvaImage, never on this node
     node.scaleX(1)
     node.scaleY(1)
@@ -780,7 +882,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
             }
           : {}),
       }))
-      store.updateElementsLive([el.id], {
+      sink.updateElementsLive([el.id], {
         children,
         x: Math.round(node.x()),
         y: Math.round(node.y()),
@@ -797,7 +899,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       // bake the scale into the point list (points are relative to x/y)
       const s = el as StrokeElement
       const scaled = s.points.map((v, i) => (i % 2 === 0 ? v * sx : v * sy))
-      store.updateElementsLive([el.id], {
+      sink.updateElementsLive([el.id], {
         points: scaled,
         strokeWidth: Math.max(1, s.strokeWidth * (sx + sy) / 2),
         rotation: node.rotation(),
@@ -815,7 +917,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
         const nextDx = rawDx * cos - rawDy * sin
         const nextDy = rawDx * sin + rawDy * cos
         node.rotation(0)
-        store.updateElementsLive([el.id], {
+        sink.updateElementsLive([el.id], {
           x: node.x(),
           y: node.y(),
           dx: nextDx,
@@ -857,8 +959,30 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       patch.height = Math.max(8, el.height * sy)
       patch.x = node.x()
       patch.y = node.y()
+    } else if (el.type === 'image') {
+      // Universal CorelDRAW drag-across mirror + resize for all images
+      const im = el as ImageElement
+      const norm = normalizeFlippedTransformBox({
+        x: node.x(),
+        y: node.y(),
+        width: el.width,
+        height: el.height,
+        rawScaleX: rawSx,
+        rawScaleY: rawSy,
+        rotationDeg: node.rotation(),
+      })
+      sink.updateElementsLive([el.id], {
+        x: norm.x,
+        y: norm.y,
+        width: norm.width,
+        height: norm.height,
+        rotation: node.rotation(),
+        ...(norm.flippedH ? { flipH: !im.flipH } : {}),
+        ...(norm.flippedV ? { flipV: !im.flipV } : {}),
+      })
+      return
     } else {
-      // rect / ellipse / triangle / path / image
+      // rect / ellipse / triangle / path / star / polygon / frame / chart / table
       const baseW = (el.type === 'rect' || el.type === 'ellipse') && (el as ShapeElement).text && node instanceof Konva.Group ? node.width() : el.width
       const baseH = (el.type === 'rect' || el.type === 'ellipse') && (el as ShapeElement).text && node instanceof Konva.Group ? node.height() : el.height
       const newW = Math.max(4, baseW * sx)
@@ -869,16 +993,42 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       }
       patch.width = newW
       patch.height = newH
-      if (el.type === 'ellipse' || el.type === 'star' || el.type === 'polygon') {
+      const centered = el.type === 'ellipse' || el.type === 'star' || el.type === 'polygon'
+      if (centered) {
         patch.x = node.x() - newW / 2
         patch.y = node.y() - newH / 2
+      } else if (rawSx < 0 || rawSy < 0) {
+        const norm = normalizeFlippedTransformBox({
+          x: node.x(),
+          y: node.y(),
+          width: baseW,
+          height: baseH,
+          rawScaleX: rawSx,
+          rawScaleY: rawSy,
+          rotationDeg: node.rotation(),
+        })
+        patch.x = norm.x
+        patch.y = norm.y
       } else {
         patch.x = node.x()
         patch.y = node.y()
       }
+      // If a PowerClip shape itself is dragged across to mirror, mirror its clipped image too!
+      if (isPowerClipShape(el) && el.imageFill?.src && (rawSx < 0 || rawSy < 0)) {
+        sink.updateElementsLive([el.id], {
+          ...patch,
+          rotation: node.rotation(),
+          imageFill: {
+            ...el.imageFill,
+            flipH: rawSx < 0 ? !el.imageFill.flipH : Boolean(el.imageFill.flipH),
+            flipV: rawSy < 0 ? !el.imageFill.flipV : Boolean(el.imageFill.flipV),
+          },
+        })
+        return
+      }
     }
     patch.rotation = node.rotation()
-    store.updateElementsLive([el.id], patch)
+    sink.updateElementsLive([el.id], patch)
   }
 
   // stable node ref (avoids re-register churn on every render)
@@ -1016,6 +1166,9 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       const s = el as ShapeElement
       const grad = s.fillGradient ? elementGradientProps(s.fillGradient, s.width, s.height, 'corner') : {}
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
+      if (s.imageFill?.src) {
+        return <ShapePowerClipNode s={s} common={common} hiding={hiding} dash={dash} />
+      }
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} width={s.width} height={s.height}>
@@ -1031,6 +1184,9 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       const s = el as ShapeElement
       const grad = s.fillGradient ? elementGradientProps(s.fillGradient, s.width, s.height, 'center') : {}
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
+      if (s.imageFill?.src) {
+        return <ShapePowerClipNode s={s} common={common} hiding={hiding} dash={dash} />
+      }
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} x={s.x + s.width / 2} y={s.y + s.height / 2} offsetX={s.width / 2} offsetY={s.height / 2} width={s.width} height={s.height}>
@@ -1046,6 +1202,9 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       const s = el as ShapeElement
       const grad = s.fillGradient ? elementGradientProps(s.fillGradient, s.width, s.height, 'corner') : {}
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
+      if (s.imageFill?.src) {
+        return <ShapePowerClipNode s={s} common={common} hiding={hiding} dash={dash} />
+      }
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} width={s.width} height={s.height}>
@@ -1061,6 +1220,9 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       const s = el as ShapeElement
       const grad = s.fillGradient ? elementGradientProps(s.fillGradient, s.width, s.height, 'center') : {}
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
+      if (s.imageFill?.src) {
+        return <ShapePowerClipNode s={s} common={common} hiding={hiding} dash={dash} />
+      }
       const pts = stretchPts(starPointsEx(s.numPoints ?? 5, s.innerRatio), 0, 0, s.width, s.height)
       if (s.text) {
         return (
@@ -1091,6 +1253,9 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       const s = el as ShapeElement
       const grad = s.fillGradient ? elementGradientProps(s.fillGradient, s.width, s.height, 'center') : {}
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
+      if (s.imageFill?.src) {
+        return <ShapePowerClipNode s={s} common={common} hiding={hiding} dash={dash} />
+      }
       const pts = stretchPts(polygonPoints(s.sides ?? 6), 0, 0, s.width, s.height)
       if (s.text) {
         return (
@@ -1121,6 +1286,9 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       const s = el as ShapeElement
       const grad = s.fillGradient ? elementGradientProps(s.fillGradient, s.width, s.height, 'corner') : {}
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
+      if (s.imageFill?.src) {
+        return <ShapePowerClipNode s={s} common={common} hiding={hiding} dash={dash} />
+      }
       return <Path {...common} data={transformPathDataToPixels(s.pathData ?? '', 0, 0, s.width / 100, s.height / 100)} {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} lineCap="round" lineJoin="round" />
     }
 

@@ -8,7 +8,7 @@ import type { PageData } from '@/lib/types'
 import { naixteQuery } from '@/naixte/db/pg'
 import { auditBrandCompliance, type BrandAuditReport } from '@/naixte/brand-guard'
 import { buildNaixteOperatorSkill } from '@/naixte/mcp/skill-doc'
-import { emitLivePagesReplace, resolveBrandProfile } from '@/naixte/mcp/tools'
+import { buildNaixteTools, emitLivePagesReplace, resolveBrandProfile } from '@/naixte/mcp/tools'
 import {
   reflowSlidePage,
   rethemeDeckPages,
@@ -141,7 +141,7 @@ async function __naixte_connector_get(req: NextRequest) {
     endpointUrl,
     operatorTokenEnabled: Boolean(process.env.NAIXTE_MCP_TOKEN),
     capabilities: {
-      tools: 15,
+      tools: buildNaixteTools().length,
       resources: 2,
       prompts: 2,
       liveSync: true,

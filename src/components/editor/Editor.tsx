@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { X, Keyboard, Eye, Replace } from 'lucide-react'
+import { X, Keyboard, Eye, Replace, ImagePlus, FileText, FolderKanban, Layers, Columns2 } from 'lucide-react'
+import { NaixteFileManagerDialog } from '@/naixte/components/NaixteFileManagerDialog'
+import { NaixteLivePresenterDock } from '@/naixte/components/NaixteLivePresenterDock'
+import { openPresenterChannel, postPresenterMessage } from '@/naixte/presenter-sync'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore, type PanelId } from '@/store/editor-store'
 import { readPastedElements, capturePastedImage, fileFromClipboard } from '@/lib/clipboard/system-clipboard'
@@ -41,7 +44,8 @@ import { AnimatePanel } from './AnimatePanel'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/hooks/use-toast'
-import type { ImageElement, PageData } from '@/lib/types'
+import type { DesignRecord, ImageElement, PageData, ShapeElement } from '@/lib/types'
+import { isPowerClipShape } from '@/lib/canva-power-ops'
 import { ensureDocumentFonts } from '@/lib/fonts/loader'
 
 const CanvasStage = dynamic(() => import('./canvas/CanvasStage'), { ssr: false })
@@ -88,6 +92,8 @@ const SHORTCUTS: [string, string][] = [
   ['Drag on empty canvas', 'Marquee (box) select'],
   ['Double-click text', 'Edit text'],
   ['Double-click layer name', 'Rename layer'],
+  ['Ctrl + K', 'File & Multi-Screen Manager'],
+  ['Ctrl + \\', 'Split 2 Tab Edit Paralel'],
   ['V', 'Select tool'],
   ['Shift + R', 'Show / hide rulers'],
   ['Drag from a ruler', 'Pull out a guide line'],
@@ -117,9 +123,29 @@ export default function Editor() {
   const pageSelected = useEditorStore((s) => s.pageSelected)
   const replacingElementId = useEditorStore((s) => s.replacingElementId)
   const setReplacingElementId = useEditorStore((s) => s.setReplacingElementId)
+  const powerClipShapeId = useEditorStore((s) => s.powerClipShapeId)
+  const setPowerClipShapeId = useEditorStore((s) => s.setPowerClipShapeId)
   const commentsOpen = useEditorStore((s) => s.commentsOpen)
   const animateOpen = useEditorStore((s) => s.animateOpen)
   const setAnimateOpen = useEditorStore((s) => s.setAnimateOpen)
+  const splitView = useEditorStore((s) => s.splitView)
+  const splitRatio = useEditorStore((s) => s.splitRatio)
+  const setSplitRatio = useEditorStore((s) => s.setSplitRatio)
+  const activePane = useEditorStore((s) => s.activePane)
+  const switchActivePane = useEditorStore((s) => s.switchActivePane)
+  const standbyDoc = useEditorStore((s) => s.standbyDoc)
+  const setStandbyDoc = useEditorStore((s) => s.setStandbyDoc)
+  const panePages = useEditorStore((s) => s.panePages)
+  const setFileManagerOpen = useEditorStore((s) => s.setFileManagerOpen)
+  const openSameDesignSplit = useEditorStore((s) => s.openSameDesignSplit)
+  const toggleSplitView = useEditorStore((s) => s.toggleSplitView)
+  const splitDesignId = useEditorStore((s) => s.splitDesignId)
+  const pausedPresentation = useEditorStore((s) => s.pausedPresentation)
+  const presentOpen = useEditorStore((s) => s.presentOpen)
+  const designWidth = useEditorStore((s) => s.width)
+  const designHeight = useEditorStore((s) => s.height)
+  const designName = useEditorStore((s) => s.designName)
+  const splitMainRef = useRef<HTMLDivElement>(null)
 
   // v0.3.1: image crop dialog (opened from the toolbar or context menu)
   const cropTargetId = useEditorStore((s) => s.cropTargetId)
@@ -127,7 +153,9 @@ export default function Editor() {
   const cropPages = useEditorStore((s) => s.pages)
   const cropPageIdx = useEditorStore((s) => s.currentPage)
   const cropElement = cropTargetId
-    ? (cropPages[cropPageIdx]?.elements.find((e) => e.id === cropTargetId && e.type === 'image') as ImageElement | undefined)
+    ? (cropPages[cropPageIdx]?.elements.find(
+        (e) => e.id === cropTargetId && (e.type === 'image' || (isPowerClipShape(e) && Boolean(e.imageFill?.src)))
+      ) as ImageElement | ShapeElement | undefined)
     : undefined
 
   const loadedRef = useRef(false)
@@ -144,6 +172,9 @@ export default function Editor() {
     loadedRef.current = true
     if (pendingDesign) {
       loadDesign(pendingDesign)
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('split') === '1') {
+        useEditorStore.getState().openSameDesignSplit()
+      }
     } else if (!designId) {
       // no design to open → back home
       goDashboard()
@@ -151,12 +182,71 @@ export default function Editor() {
   }, [])
 
   // ── v0.17 (Wave 2): on-demand webfonts ─────────────────────
-  // The catalog is 369 families but only the historic 63 preload with
-  // first paint. Scan the open document (and any later mutation —
-  // template applies, pastes) so every used family renders correctly.
   useEffect(() => {
     ensureDocumentFonts(cropPages)
   }, [cropPages])
+
+  // Keep distinct Split target document loaded in standbyDoc so BOTH CanvasStages stay live
+  useEffect(() => {
+    if (!splitView || !splitDesignId || splitDesignId === designId) return
+    if (standbyDoc?.designId === splitDesignId) return
+    let cancelled = false
+    const inactivePane: 1 | 2 = activePane === 1 ? 2 : 1
+    const targetIdx = useEditorStore.getState().panePages[inactivePane] ?? 0
+    void fetch(`/api/designs/${encodeURIComponent(splitDesignId)}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('load failed'))))
+      .then((doc: DesignRecord) => {
+        if (!cancelled && doc && Array.isArray(doc.pages)) {
+          setStandbyDoc(doc, targetIdx)
+          ensureDocumentFonts(doc.pages)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) toast({ title: 'Gagal memuat dokumen layar pembanding', variant: 'destructive' })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [splitView, splitDesignId, designId, standbyDoc?.designId, activePane, setStandbyDoc])
+
+  // ── Paket Q/S: auto-sync & explicit push to Monitor 2 Audience screen while editing ──
+  const pushLiveSlideToAudience = useCallback(
+    (targetIdx?: number) => {
+      if (!designId || !pausedPresentation || presentOpen) return
+      const ch = openPresenterChannel(designId)
+      if (!ch) return
+      const nextIdx =
+        typeof targetIdx === 'number'
+          ? Math.max(0, Math.min(targetIdx, Math.max(0, cropPages.length - 1)))
+          : pausedPresentation.index
+      const livePageId = cropPages[nextIdx]?.id
+      const liveInk =
+        (livePageId ? useEditorStore.getState().presenterInkByDesign[designId]?.[livePageId] : undefined) ?? []
+      postPresenterMessage(ch, {
+        kind: 'SYNC_STATE',
+        designId,
+        index: nextIdx,
+        fromIndex: null,
+        step: typeof targetIdx === 'number' ? 0 : pausedPresentation.step,
+        playKey: version,
+        withTransition: typeof targetIdx === 'number',
+        blankMode: 'none',
+        pages: cropPages,
+        width: designWidth,
+        height: designHeight,
+        timestamp: Date.now(),
+        inkStrokes: liveInk,
+      })
+      ch.close()
+    },
+    [designId, pausedPresentation, presentOpen, version, cropPages, designWidth, designHeight]
+  )
+
+  useEffect(() => {
+    if (!pausedPresentation || !pausedPresentation.liveSync || presentOpen) return
+    const timer = window.setTimeout(() => pushLiveSlideToAudience(), 180)
+    return () => window.clearTimeout(timer)
+  }, [pausedPresentation, presentOpen, pushLiveSlideToAudience])
 
   // ── autosave ───────────────────────────────────────────────
   // v0.9: view-only designs (owned by another account) never autosave —
@@ -278,10 +368,21 @@ export default function Editor() {
     return () => clearTimeout(t)
   }, [dirty, designId, version, persistOfflineDoc])
 
-  // save when leaving the editor
+  // save when leaving the editor (including any dirty standby split doc)
   useEffect(() => {
     return () => {
-      const { designId: leavingId, saving: inFlight } = useEditorStore.getState()
+      const { designId: leavingId, saving: inFlight, standbyDoc: sb } = useEditorStore.getState()
+      if (typeof window !== 'undefined' && sb?.dirty && !sb.readOnly && sb.designId) {
+        void fetch(`/api/designs/${encodeURIComponent(sb.designId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: sb.designName,
+            pages: sb.pages,
+            baseUpdatedAt: sb.baseUpdatedAt,
+          }),
+        }).catch(() => {})
+      }
       const flush = () => {
         const state = useEditorStore.getState()
         if (leavingId && state.designId === leavingId && state.dirty) void save(false)
@@ -322,6 +423,10 @@ export default function Editor() {
           state.setGridViewOpen(false)
           return
         }
+        if (state.powerClipShapeId) {
+          state.setPowerClipShapeId(null)
+          return
+        }
         if (state.editingGroupId) {
           state.setEditingGroupId(null)
           return
@@ -343,6 +448,12 @@ export default function Editor() {
         state.setFindReplaceOpen(true)
         return
       }
+      // Paket R: Ctrl+K opens Workspace File Manager & Multi-Screen Picker
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        state.setFileManagerOpen(!state.fileManagerOpen, state.splitView ? state.activePane : 1)
+        return
+      }
       if (isTyping()) return
 
       // Feature 5: `/` opens Canva-style Quick-Insert command palette
@@ -356,6 +467,12 @@ export default function Editor() {
       if (!mod && e.shiftKey && e.key.toLowerCase() === 'r') {
         e.preventDefault()
         state.toggleRulers()
+        return
+      }
+      // Paket Q: Ctrl+\ toggles 2-tab split workspace
+      if (mod && e.key === '\\') {
+        e.preventDefault()
+        state.toggleSplitView()
         return
       }
       // canva: V switches back to the select tool
@@ -540,8 +657,23 @@ export default function Editor() {
       let filled = 0
       for (const file of images) {
         try {
-          // v0.6: dropping over a frame fills the frame instead of adding an image
           const { src, w, h } = await readImageFile(file)
+          // CorelDRAW PowerClip: if a shape is in PowerClip mode, drop fills it directly
+          const pcId = useEditorStore.getState().powerClipShapeId
+          if (pcId) {
+            useEditorStore.getState().setShapePowerClip(pcId, {
+              src,
+              naturalWidth: w,
+              naturalHeight: h,
+              offsetX: 0,
+              offsetY: 0,
+              scale: 1,
+            })
+            filled += 1
+            ok += 1
+            continue
+          }
+          // v0.6: dropping over a frame fills the frame instead of adding an image
           const pageX = (e.clientX - canvasBridge.pan.x) / canvasBridge.zoom
           const pageY = (e.clientY - canvasBridge.pan.y) / canvasBridge.zoom
           if (fillFrameAt(pageX, pageY, src, w, h)) {
@@ -588,9 +720,101 @@ export default function Editor() {
 
   const hasPanel = panel !== null
 
+  const pane1IsActive = !splitView || isMobile || activePane === 1
+  const isDistinctStandby = Boolean(standbyDoc && standbyDoc.designId && standbyDoc.designId !== designId)
+  const pane1Name = pane1IsActive
+    ? designName
+    : isDistinctStandby && standbyDoc
+      ? standbyDoc.designName
+      : designName
+  const pane1Idx = pane1IsActive ? cropPageIdx : panePages[1] ?? 0
+  const pane1Total = pane1IsActive
+    ? cropPages.length
+    : isDistinctStandby && standbyDoc
+      ? standbyDoc.pages.length
+      : cropPages.length
+
+  const pane2Name = !pane1IsActive
+    ? designName
+    : isDistinctStandby && standbyDoc
+      ? standbyDoc.designName
+      : designName
+  const pane2Idx = !pane1IsActive
+    ? cropPageIdx
+    : isDistinctStandby && standbyDoc
+      ? standbyDoc.currentPage
+      : panePages[2] ?? 0
+  const pane2Total = !pane1IsActive
+    ? cropPages.length
+    : isDistinctStandby && standbyDoc
+      ? standbyDoc.pages.length
+      : cropPages.length
+
+  const renderPaneSurface = (pane: 1 | 2) => {
+    const paneFocused = !splitView || isMobile || activePane === pane
+    return (
+      <div className="flex-1 relative min-w-0 min-h-0">
+        {/* Canva-2026 floating contextual toolbar (Object OR Page/Paper) centered at top of canvas */}
+        {!isMobile && paneFocused && (selectedIds.length > 0 || pageSelected) && (
+          <div className="hidden md:flex pointer-events-none absolute inset-x-3 top-3 z-30 justify-center">
+            <div className="pointer-events-auto max-w-full min-w-0" onMouseDown={(e) => e.stopPropagation()}>
+              {selectedIds.length > 0 ? <ContextToolbar variant="floating" /> : <PageContextToolbar />}
+            </div>
+          </div>
+        )}
+
+        {/* Active CorelDRAW PowerClip mode banner */}
+        {paneFocused && powerClipShapeId && (
+          <div className="pointer-events-none absolute inset-x-3 top-16 z-30 flex justify-center">
+            <div
+              data-testid="powerclip-mode-banner"
+              className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#02C0CC]/45 bg-[#0F1E26]/95 px-3.5 py-1.5 text-[11.5px] font-medium text-[#A5F3FC] shadow-[0_6px_22px_rgba(0,0,0,0.45)] backdrop-blur-md"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <ImagePlus size={13} className="text-[#02C0CC] shrink-0" />
+              <span>Mode PowerClip aktif — tarik sudut untuk besarkan/kecilkan, tarik kanan ke kiri untuk mirror, atau klik Crop</span>
+              <button
+                type="button"
+                onClick={() => setPowerClipShapeId(null)}
+                className="ml-1 rounded-full bg-[#02C0CC] hover:bg-[#06D3E0] px-2.5 py-0.5 text-[11px] font-bold text-[#0F1116] transition-colors"
+              >
+                Selesai
+              </button>
+            </div>
+          </div>
+        )}
+        {/* Active Replace-in-place mode banner */}
+        {paneFocused && replacingElementId && (
+          <div className="pointer-events-none absolute inset-x-3 top-16 z-30 flex justify-center">
+            <div
+              data-testid="replace-mode-banner"
+              className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#A855F7]/40 bg-[#1B1328]/95 px-3.5 py-1.5 text-[11.5px] font-medium text-[#E9D5FF] shadow-[0_6px_22px_rgba(0,0,0,0.45)] backdrop-blur-md"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <Replace size={13} className="text-[#02C0CC] shrink-0" />
+              <span>Mode Replace aktif — klik objek baru di panel kiri (ukuran &amp; posisi tetap sama)</span>
+              <button
+                type="button"
+                onClick={() => setReplacingElementId(null)}
+                className="ml-1 rounded-full bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        )}
+        <CanvasStage pane={splitView && !isMobile ? pane : undefined} />
+        <PageBar pane={splitView && !isMobile ? pane : undefined} />
+        <ZoomControls pane={splitView && !isMobile ? pane : undefined} />
+        {paneFocused && <PluginServiceLayer />}
+      </div>
+    )
+  }
+
   return (
     <div className="h-screen w-full flex flex-col bg-[#0F1015] overflow-hidden">
       <TopBar onSave={() => save(true)} onShortcuts={() => setShortcutsOpen(true)} />
+      <NaixteLivePresenterDock onPushSlide={pushLiveSlideToAudience} />
       {readOnly && (
         <div className="flex items-center justify-center gap-2 bg-[#3B2A00] border-b border-[#F59E0B]/25 px-4 py-1.5 text-[12px] text-[#FBBF24]" role="status">
           <Eye size={13} /> View-only — this design belongs to another account. Sign in as its owner to edit it.
@@ -639,42 +863,146 @@ export default function Editor() {
           </>
         )}
 
-        {/* canvas workspace */}
-        <main className="flex-1 relative min-w-0 min-h-0" aria-label="Design canvas">
-          {/* Canva-2026 floating contextual toolbar (Object OR Page/Paper) centered at top of canvas */}
-          {!isMobile && (selectedIds.length > 0 || pageSelected) && (
-            <div className="hidden md:flex pointer-events-none absolute inset-x-3 top-3 z-30 justify-center">
-              <div className="pointer-events-auto max-w-full" onMouseDown={(e) => e.stopPropagation()}>
-                {selectedIds.length > 0 ? <ContextToolbar variant="floating" /> : <PageContextToolbar />}
-              </div>
-            </div>
-          )}
-          {/* Active Replace-in-place mode banner */}
-          {replacingElementId && (
-            <div className="pointer-events-none absolute inset-x-3 top-16 z-30 flex justify-center">
+        {/* canvas workspace (Paket S: 100% Equal Dual-Window inside ONE shared menu!) */}
+        <div ref={splitMainRef} className="flex-1 min-w-0 min-h-0 flex">
+          <main
+            className={
+              splitView && !isMobile && activePane === 1
+                ? 'relative min-w-0 min-h-0 flex flex-col ring-1 ring-inset ring-[#02C0CC]/70'
+                : 'relative min-w-0 min-h-0 flex flex-col'
+            }
+            style={{ width: splitView && !isMobile ? `${Math.round(splitRatio * 100)}%` : '100%' }}
+            aria-label="Design canvas Tab 1"
+          >
+            {splitView && !isMobile && (
               <div
-                data-testid="replace-mode-banner"
-                className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#A855F7]/40 bg-[#1B1328]/95 px-3.5 py-1.5 text-[11.5px] font-medium text-[#E9D5FF] shadow-[0_6px_22px_rgba(0,0,0,0.45)] backdrop-blur-md"
-                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  if (!(e.target as HTMLElement).closest('button') && activePane !== 1) switchActivePane(1)
+                }}
+                className="h-[42px] px-3 border-b border-white/10 bg-[#181B24] flex items-center justify-between gap-2 shrink-0"
               >
-                <Replace size={13} className="text-[#02C0CC] shrink-0" />
-                <span>Mode Replace aktif — klik objek baru di panel kiri (ukuran &amp; posisi tetap sama)</span>
-                <button
-                  type="button"
-                  onClick={() => setReplacingElementId(null)}
-                  className="ml-1 rounded-full bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors"
-                >
-                  Batal
-                </button>
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => switchActivePane(1)}
+                    className={
+                      activePane === 1
+                        ? 'inline-flex items-center gap-1 rounded-md bg-[#02C0CC]/25 border border-[#02C0CC]/60 px-2 py-0.5 text-[10.5px] font-bold text-cyan-200 shrink-0 cursor-pointer'
+                        : 'inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/75 shrink-0 cursor-pointer'
+                    }
+                  >
+                    <FileText size={11} /> {activePane === 1 ? 'Tab 1 · Aktif' : 'Tab 1'}
+                  </button>
+                  <span className="truncate text-[11px] font-semibold text-white/85">{pane1Name}</span>
+                  <span className="text-white/45 font-mono text-[10.5px] shrink-0">
+                    Slide {pane1Idx + 1}/{pane1Total}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {Boolean(splitDesignId && splitDesignId !== designId) && (
+                    <button
+                      type="button"
+                      onClick={() => openSameDesignSplit()}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 border border-emerald-400/35 hover:bg-emerald-500/25 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 cursor-pointer"
+                      title="Kerjakan file ini di kedua layar"
+                    >
+                      <Layers size={10} /> File Sama
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFileManagerOpen(true, 1)}
+                    className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 hover:bg-white/15 px-2 py-0.5 text-[10.5px] font-medium text-white/85 cursor-pointer"
+                    title="Pilih File untuk Tab 1 (Ctrl+K)"
+                  >
+                    <FolderKanban size={11} className="text-[#02C0CC]" /> Pilih File
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
+            {renderPaneSurface(1)}
+          </main>
+
+          {splitView && !isMobile && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Geser batas split workspace"
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  const onMove = (mv: MouseEvent) => {
+                    const rect = splitMainRef.current?.getBoundingClientRect()
+                    if (!rect || rect.width <= 0) return
+                    setSplitRatio((mv.clientX - rect.left) / rect.width)
+                  }
+                  const onUp = () => {
+                    window.removeEventListener('mousemove', onMove)
+                    window.removeEventListener('mouseup', onUp)
+                  }
+                  window.addEventListener('mousemove', onMove)
+                  window.addEventListener('mouseup', onUp)
+                }}
+                className="w-1.5 bg-white/10 hover:bg-[#02C0CC] transition-colors cursor-col-resize shrink-0"
+              />
+              <section
+                className={
+                  activePane === 2
+                    ? 'flex-1 min-w-0 min-h-0 flex flex-col ring-1 ring-inset ring-[#02C0CC]/70'
+                    : 'flex-1 min-w-0 min-h-0 flex flex-col border-l border-white/10'
+                }
+                aria-label="Design canvas Tab 2"
+                data-testid="naixte-split-pane"
+              >
+                <div
+                  onClick={(e) => {
+                    if (!(e.target as HTMLElement).closest('button') && activePane !== 2) switchActivePane(2)
+                  }}
+                  className="h-[42px] px-3 border-b border-white/10 bg-[#181B24] flex items-center justify-between gap-2 shrink-0"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => switchActivePane(2)}
+                      className={
+                        activePane === 2
+                          ? 'inline-flex items-center gap-1 rounded-md bg-[#02C0CC]/25 border border-[#02C0CC]/60 px-2 py-0.5 text-[10.5px] font-bold text-cyan-200 shrink-0 cursor-pointer'
+                          : 'inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/75 shrink-0 cursor-pointer'
+                      }
+                    >
+                      <Columns2 size={11} /> {activePane === 2 ? 'Tab 2 · Aktif' : 'Tab 2'}
+                    </button>
+                    <span className="truncate text-[11px] font-semibold text-white/85">{pane2Name}</span>
+                    <span className="text-white/45 font-mono text-[10.5px] shrink-0">
+                      Slide {pane2Idx + 1}/{pane2Total}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFileManagerOpen(true, 2)}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 hover:bg-white/15 px-2 py-0.5 text-[10.5px] font-medium text-white/85 cursor-pointer"
+                      title="Pilih File untuk Tab 2 (Ctrl+K)"
+                      data-testid="split-file-picker-btn"
+                    >
+                      <FolderKanban size={11} className="text-[#02C0CC]" /> Pilih File
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleSplitView}
+                      className="p-1 rounded text-white/55 hover:text-white hover:bg-white/10 cursor-pointer"
+                      title="Tutup Split View (Ctrl+\)"
+                      aria-label="Tutup Split View"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+                {renderPaneSurface(2)}
+              </section>
+            </>
           )}
-          <CanvasStage />
-          <PageBar />
-          <ZoomControls />
-          {/* plugin renderers for elements on the canvas (hidden iframes) */}
-          <PluginServiceLayer />
-        </main>
+        </div>
 
         {/* v0.5: Animate panel — canva-style right side panel */}
         {animateOpen && (
@@ -710,6 +1038,7 @@ export default function Editor() {
       <GridViewOverlay />
       <FindReplaceDialog />
       <QuickInsertPalette />
+      <NaixteFileManagerDialog />
 
       {/* v0.3.1: image crop dialog */}
       {cropElement && (

@@ -168,7 +168,7 @@ export function GridViewOverlay() {
                   aria-label={`Open slide ${idx + 1}`}
                 >
                   <div className="w-full h-full pointer-events-none">
-                    <DesignPreview page={p} width={ps.width} height={ps.height} />
+                    <DesignPreview page={p} width={ps.width} height={ps.height} lazy animated={false} />
                   </div>
                   {p.locked && (
                     <span className="absolute top-1.5 right-1.5 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-[#FFD166] flex items-center gap-1">

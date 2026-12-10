@@ -2,7 +2,7 @@
 // Group around the element, at identity when at rest, so the element's own
 // attributes are never touched. Shared by the preview and the video export.
 
-import type Konva from 'konva'
+import Konva from 'konva'
 import { formatKineticText, type AnimatedElementState } from '@/lib/animations'
 
 export interface AnimationBox {
@@ -18,6 +18,7 @@ export function animationBox(wrapper: Konva.Group): AnimationBox {
 }
 
 const KINETIC_ORIG_KEY = '__nxOrigText'
+const BLUR_CACHED_KEY = '__nxBlurCached'
 
 function applyKineticText(wrapper: Konva.Group, mode?: 'typewriter' | 'word_reveal' | 'count_up', progress?: number): void {
   const texts = wrapper.find<Konva.Text>('Text')
@@ -36,6 +37,41 @@ function applyKineticText(wrapper: Konva.Group, mode?: 'typewriter' | 'word_reve
       if (node.text() !== orig) node.text(orig)
       delete store[KINETIC_ORIG_KEY]
     }
+  }
+}
+
+function applyBlurState(wrapper: Konva.Group, blur: number | undefined, box: AnimationBox): void {
+  const store = wrapper as unknown as Record<string, unknown>
+  const active = typeof blur === 'number' && blur > 0.25 && box.width > 1 && box.height > 1
+  if (active) {
+    const radius = Math.min(20, Math.round(blur * 2) / 2)
+    try {
+      if (!store[BLUR_CACHED_KEY]) {
+        const pad = 20
+        wrapper.cache({
+          x: box.x - pad,
+          y: box.y - pad,
+          width: Math.min(2400, Math.ceil(box.width + pad * 2)),
+          height: Math.min(2400, Math.ceil(box.height + pad * 2)),
+          pixelRatio: 1,
+        })
+        wrapper.filters([Konva.Filters.Blur])
+        store[BLUR_CACHED_KEY] = true
+      }
+      wrapper.blurRadius(radius)
+    } catch {
+      // Headless/jsdom or tainted canvas: fail cleanly without dropping frame
+      if (store[BLUR_CACHED_KEY]) {
+        wrapper.clearCache()
+        wrapper.filters([])
+        delete store[BLUR_CACHED_KEY]
+      }
+    }
+  } else if (store[BLUR_CACHED_KEY]) {
+    wrapper.blurRadius(0)
+    wrapper.filters([])
+    wrapper.clearCache()
+    delete store[BLUR_CACHED_KEY]
   }
 }
 
@@ -60,4 +96,5 @@ export function applyAnimationState(wrapper: Konva.Group, s: AnimatedElementStat
     clipHeight: s.clip ? Math.max(0, box.height * (1 - top - bottom)) : undefined,
   })
   applyKineticText(wrapper, s.textMode, s.textProgress)
+  applyBlurState(wrapper, s.blur, box)
 }

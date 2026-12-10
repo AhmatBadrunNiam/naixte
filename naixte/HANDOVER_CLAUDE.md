@@ -520,6 +520,69 @@ Dibangun mengikuti prinsip `animate`, `apple-design`, `emil-design-eng`, `animat
 
 ---
 
+## 20. Full-Project Bug Scan & Perbaikan (2026-12-04, belum di-commit)
+
+7 bug nyata terdeteksi dan diperbaiki hingga seluruh 4 CI gate (`typecheck`, `lint`, `test` 100%, `build`) lulus hijau di Windows:
+
+| # | Bug | Perbaikan | Berkas |
+|---|---|---|---|
+| 1 | 2 unit test `release-pipeline.test.ts` gagal terus di Windows (memanggil WSL `bash` rusak & timeout 5s) | Resolusi Git Bash (`C:\Program Files\Git\bin\bash.exe`) + path POSIX + timeout 45s | `src/lib/release-pipeline.test.ts` |
+| 2 | Video export mengabaikan transisi baru Paket P (`blur_dissolve`, `iris_diamond`, `cube_3d`) | Tambah `ctx.filter` blur, clip poligon diamond, dan proyeksi `rotateY` di `drawTransitionLayer` | `src/lib/video-export.ts` |
+| 3 | Panel MCP AI & Pro Studio tertutup `PageBar` (`z-30` di dalam `<nav z-30>`) | Pindah kedua `<aside>` drawer ke `createPortal(..., document.body)` | `NaixteMcpRailItem.tsx`, `NaixteProStudioRailItem.tsx` |
+| 4 | Status MCP Connector hardcoded `15 Tools` & katalog hanya 15 item lama | Baca dinamis `buildNaixteTools().length` (`29`) & sinkron katalog 29 tools + `golden_circle` | `src/app/api/naixte/connector/route.ts`, `NaixteMcpRailItem.tsx` |
+| 5 | Console spam `GET /api/plugins 503` tiap membuka editor saat fitur plugin off | Tunda fetch `/api/plugins` sampai desain benar-benar memuat elemen `plugin` atau ada event `naixte:plugins-changed` | `src/components/editor/apps/PluginServiceLayer.tsx` |
+| 6 | Peringatan React duplicate `key` di Dashboard (6 nama duplikat di `PRESET_SIZES`) | Pakai kunci unik `${preset.name}-${preset.width}x${preset.height}-${i}` | `src/components/dashboard/Dashboard.tsx` |
+| 7 | Impor CSV di `doc-outline.ts` rusak pada koma dalam kutip & terpotong 15 baris | Ganti ke parser RFC-4180 quote-aware (`parseCsvLine`) & naikkan batas ke 50 baris + unit test baru | `src/naixte/doc-outline.ts`, `src/naixte/doc-outline.test.ts` |
+| 8 | N+1 DB query di `/api/ai/capabilities` (5× `UserAIProvider.findMany` paralel di PgBouncer `connection_limit=1`, 1,1–3,7s) | Coalescing in-flight + cache per-user 15s di `byok.ts` dengan invalidasi otomatis saat save/update/delete | `src/lib/ai/byok.ts` |
+| 9 | Efek `blur_in` Paket P menghitung `blur` tapi belum merender blur nyata di Konva canvas | Terapkan `Konva.Filters.Blur` + `blurRadius` saat `blur > 0.25` lalu auto `clearCache()` saat selesai | `src/lib/animation-node.ts` |
+| 10 | Ekstraksi PDF `doc-outline.ts` mengabaikan string heksadesimal (`<hex> Tj/TJ` / UTF-16BE dari Word & Google Docs) | Tambah `decodePdfHexString()` (Latin + UTF-16BE BOM) + unit test | `src/naixte/doc-outline.ts`, `src/naixte/doc-outline.test.ts` |
+| 11 | Endpoint `/api/naixte/pro-tools` (`inspect_layout`) belum meloloskan `designType: 'diagram'` | Tambah `'diagram'` ke whitelist `inspect_layout` | `src/app/api/naixte/pro-tools/route.ts` |
+| 12 | Drawer `MCP AI` & `Pro Studio` bisa saling menumpuk + double `POST set_active_worksheet` di StrictMode | Deduplikasi `lastActiveWorksheetSyncKey` + mutual-exclusion event `naixte:drawer-open` + tutup dengan `Escape` | `NaixteMcpRailItem.tsx`, `NaixteProStudioRailItem.tsx` |
+| 13 | Deploy standalone tidak men-trace `sharp` untuk `/api/naixte/**` + warning Turbopack lockfile luar repo | Tambah `turbopack.root` & `outputFileTracingIncludes["/api/naixte/**"]` | `next.config.ts` |
+
+---
+
+## 21. Webinar 30 Slide, Perbaikan Styled Table & Paket Q — Split 2-Tab 1 Menu + Dual-Screen Pause-to-Edit Presenter (2026-12-06, belum di-commit)
+
+### A. Deck Webinar Keuangan 30 Slide + Perbaikan `buildStyledTableElements`
+- **Deck Webinar 30 Slide:** `Webinar: Analisa Keuangan dengan AI (30 Slide)` (`cmx8druk90004aw3mvxvgoo5b`, `http://localhost:3000/design/cmx8druk90004aw3mvxvgoo5b`) dibuat dari `Review-Slide-Webinar.md`, menggunakan 3 screenshot aplikasi (`/api/media/cmx8drsbs0002aw3msuqw9tpf`, `cmx8drs8z0001aw3mrrym0q28`, `cmx8drsep0003aw3m3fte2uz4`) + koreografi `executive-crisp` (skor QA `98/100`: 0 overlap, 0 overflow, 0 tiny font).
+- **Perbaikan Tabel & Inspector (`src/naixte/executive-widgets.ts`, `src/naixte/mcp/tools.ts`, `src/naixte/paket-h.test.ts`):**
+  - `normalizeColWidths` otomatis mengonversi proporsi pecahan (`<= 1.05`) menjadi piksel agar kolom tidak sempit, skalakan tinggi baris mengikuti `spec.height`, mendukung `cell.fill` kotak sorot per sel, meneruskan `raw.height` & `raw.headerColor`, serta menambah whitelist `design_type: 'diagram'` di `naixte_inspect_slide`.
+
+### B. Paket Q — Split Workspace 2-Tab (1 Menu Ringan) & Dual-Screen Presenter + Edit-Live
+- **Lightweight 2-Tab Split Workspace (`src/naixte/components/NaixteSplitPane.tsx`, `src/store/editor-store.ts`, `src/components/editor/TopBar.tsx`, `src/components/editor/Editor.tsx`):**
+  - Membagi area kanvas berdampingan (slide lain dari deck aktif ATAU dokumen lain di workspace) menggunakan **`PreviewStage` ringan** di Tab 2 **tanpa menggandakan** `TopBar`, `LeftRail`, maupun panel sidebar.
+  - Dilengkapi pemisah yang bisa digeser (`splitRatio` terkunci `[0.32..0.72]`), navigasi slide Tab 2, tombol `+ Salin` ke Tab 1, **Focus Swap 1-klik (`Edit Ini`)**, tombol `Split` di `TopBar`, dan pintasan `Ctrl+\`.
+- **Dual-Screen Presenter & Edit Tanpa Kehilangan Presentasi (`src/naixte/presenter-sync.ts`, `src/app/present/[id]/page.tsx`, `src/components/editor/PresenterOverlay.tsx`, `src/components/editor/use-playback.ts`):**
+  - **Operator Console (`PresenterOverlay`)** vs **Layar Audience (`/present/[id]`)** sinkron real-time melalui `BroadcastChannel` (`naixte-presenter-<designId>`), termasuk preview check **"Versi Layar Audience"** di sidebar kanan Operator, **Freeze (`F`)**, **Blackout (`B`)**, **Laser (`L`)** tersinkron, strip lompat slide cepat, dan panel **Edit Cepat (`E`)** langsung di dalam mode presentasi.
+  - **Pause-to-Edit (`Esc` / `Edit Kanvas`):** Menekan `Esc` kini **menjeda** (tidak mematikan) presentasi pada posisi `(index, step, startedAt)` yang disimpan di `sessionStorage`, mempertahankan Layar Audience tetap aktif di Monitor 2, melompat ke slide tepat saat di-pause di Editor Penuh, dan memunculkan floating bar **`paused-presentation-bar`** dengan toggle `Auto-Sync`, `Kirim ke Layar`, `Lanjutkan Presentasi`, dan `Akhiri`.
+
+**Verifikasi:** `npm run typecheck` (0 error), `npm run lint` (0 error, 0 warning), `npx vitest run --maxWorkers=2` (**156/156 files, 1966/1966 tests passed** termasuk `paket-q.test.ts` & `paket-h.test.ts`), `npm run build` (berhasil, termasuk route `ƒ /present/[id]`), serta HTTP `200` pada `/present/cmx8druk90004aw3mvxvgoo5b` dan `/design/cmx8druk90004aw3mvxvgoo5b`.
+
+### C. Paket R — Edit Paralel Kedua Screen (1 Menu) & Workspace File Manager (`Ctrl+K`)
+- **Shared Konva Action Sink (`src/components/editor/canvas/canvas-sink.ts`, `src/components/editor/canvas/element-node.tsx`):** `ElementNodeImpl` membaca `useCanvasSink()` (default ke Tab 1 `useEditorStore.getState()`, atau Tab 2 sink) sehingga seluruh elemen (Teks, Shape, Chart, Table, Gambar, PowerClip, Group) bisa digeser, di-resize/rotate via Konva `Transformer`, dan di-edit inline langsung di kedua layar tanpa duplikasi renderer.
+- **Tab 2 Edit Paralel Penuh (`src/naixte/components/SplitEditableCanvas.tsx`, `src/naixte/components/NaixteSplitPane.tsx`, `src/store/editor-store.ts`):**
+  - Mode **File Sama** (`openSameDesignSplit`, `updateElementsAt`, `addElementAt`, `deleteElementsAt`, `duplicateElementsAt`, `transferElementsBetweenPages`): Tab 1 & Tab 2 mengedit `pages[]` yang sama secara real-time (termasuk 2 slide berbeda atau slide sama), routing `LeftRail -> addElement` otomatis ke pane aktif (`activePane: 1 | 2`), dan salin elemen 1-klik (`← Tab 1`).
+  - Mode **File Berbeda**: Tab 2 mengedit dokumen kedua lengkap dengan undo lokal (`otherPast`) + auto-save (`PUT /api/designs/[id]`) + mini contextual toolbar (`Font -/+`, `Bold`, swatch warna, `← Tab 1`, `Duplikat`, `Lock`, `Hapus`, zoom `- Fit +`).
+- **Workspace File Manager & Shortcut (`src/naixte/components/NaixteFileManagerDialog.tsx`, `src/components/editor/panels/ProjectsPanel.tsx`, `src/components/editor/TopBar.tsx`, `src/components/editor/Editor.tsx`):**
+  - Pintasan **`Ctrl+K`** (atau tombol `Files` di `TopBar`, `Kelola File` di header split Tab 1/Tab 2, & panel `Projects`): pencarian instan, manajemen Folder (`POST/PATCH/DELETE /api/folders`), pindah folder, rename inline, duplikat, soft-delete / pulihkan Sampah, buat file baru langsung ke Tab 1 / Tab 2, serta banner 1-klik **"Kerjakan File Ini di 2 Layar (Slide Sama / Slide Berbeda)"**.
+
+### D. Paket S — 100% Equal Dual-Window Slot Swap, Editable PDF Import, Canva Home/Projects & Uninterrupted PowerPoint+ Presenter
+- **100% Equal Multi-Window (`src/store/editor-store.ts`, `src/components/editor/Editor.tsx`, `src/naixte/components/NaixteSplitPane.tsx`):**
+  - `StandbyWorkspaceDoc` + `panePages` + `switchActivePane(pane, preselectElementId)` menukar konteks editor penuh secara atomik (<1ms di RAM) antara Layar Kiri & Layar Kanan dalam **1 Chrome Menu tunggal**. Layar yang diklik langsung memasang `<CanvasStage />`, `<ContextToolbar />`, `<PageContextToolbar />`, `<PageBar />`, `<ZoomControls />`, & seluruh 15 panel LeftRail + TopBar (100% fitur terkoneksi dan setara!). Klik elemen di layar standby langsung mengaktifkan layar tersebut dan memilih objek dalam 1 klik.
+- **Impor PDF ke Elemen Editable (`scripts/naixte_pdf_extract.py`, `src/app/api/naixte/import-pdf/route.ts`):**
+  - Menggunakan **PyMuPDF (`fitz`)** untuk mengonversi halaman PDF (teks dengan font/ukuran/warna/bold/italic, kotak & garis vektor, latar solid, serta gambar tertanam) menjadi `DesignRecord` NAIXTE yang dapat diedit penuh; terpasang di Dashboard (`Upload PDF`), Editor (`File -> Import PDF (Editable)…`), & Python 3.9 compatible (`from __future__ import annotations`).
+- **Halaman Depan & Projects Gaya Canva + Hapus Tombol Clutter (`src/components/dashboard/Dashboard.tsx`, `TemplatesPanel.tsx`, `NaixteDbTemplatesSection.tsx`):**
+  - Ikon buat-desain ringkas bergaya Canva tanpa angka ukuran repetitif di Home, bagian `Continue designing` di atas Templates, tab `All projects` sejajar gambar pembanding Canva (`Recents` horizontal strip + `Folders` + `Designs`), tombol `+ Upload PDF`, serta penghapusan overlay `+ Tambah Slide` dari kartu template.
+- **PowerPoint+ Presenter, All-Slides Visual Filmstrip & Live Presenter Dock (`src/components/editor/PresenterOverlay.tsx`, `src/naixte/components/NaixteLivePresenterDock.tsx`, `src/naixte/presenter-sync.ts`, `src/app/present/[id]/page.tsx`, `src/components/editor/PageBar.tsx`):**
+  - Panel *Next Slide* & *Edit Next* dihapus; diganti **Visual Filmstrip semua slide** di bawah dengan ukuran piksel eksplisit & badge **`TAMPIL` / `LIVE`** — klik slide di filmstrip langsung masuk mode edit Multi-Screen di slide tsb selagi presentasi Monitor 2 tetap berjalan aman tanpa gangguan!
+  - Fitur PowerPoint ekstra: Pen (`P`) & Highlighter (`H`) sinkron real-time SVG overlay ke `/present/[id]`, Clear Ink (`C`), Whiteout (`W`), Blackout (`B`/`.`), Freeze (`F`), Laser (`L`), Zoom (`Z`), All-Slides Grid (`G`), jam real-time & reset timer, serta font size catatan `A-`/`A+`.
+  - **`NaixteLivePresenterDock` + Remote Safety:** Selama operator mengedit, dock live tetap menampilkan monitor kecil slide Audience, mendukung navigasi `Prev`/`Next` independen, klik Monitor 2 (`AUDIENCE_NAV`), dan tombol clicker remote nirkabel `PageUp`/`PageDown` tanpa mengganggu kursor/slide editor.
+
+**Verifikasi Terakhir:** `npm run typecheck` (0 error), `npm run lint` (0 error, 0 warning), `npx vitest run --maxWorkers=2` (**157/157 file, 1970/1970 test lulus**, termasuk `paket-s.test.ts` & `paket-q.test.ts`), `npm run build` (lulus termasuk `/api/naixte/import-pdf`, `/design/[id]`, `/present/[id]`), serta HTTP `200` di `/`, `/design/cmx8druk90004aw3mvxvgoo5b`, dan `/present/cmx8druk90004aw3mvxvgoo5b`.
+
+---
+
 ## 19. Perbaikan Zoom Clipping, Hover/Click Box Parity, Edit Warna Gambar & Replace In-Place (2026-12-03, belum di-commit)
 
 1. **Perbaikan Zoom Terpotong ("kotak terpotong" saat zoom-in) (`src/components/editor/canvas/canvas-bridge.ts`, `src/components/editor/canvas/CanvasStage.tsx`):**
@@ -566,3 +629,33 @@ Dibangun di atas satu shared pure engine (`src/lib/canva-power-ops.ts`) agar **T
 10. **Judul Halaman & Lock Page:** Field `PageData.title` & `PageData.locked` di `types.ts`, inline rename & toggle Lock di `PageBar.tsx`, `GridViewOverlay.tsx`, `PageContextToolbar`, plus guard lock + pill "Buka kunci" di `CanvasStage.tsx`.
 
 **Gates:** `npm run typecheck`, `npm run lint`, `vitest run` (`canva-power-ops.test.ts` + seluruh suite terkait), dan `npm run build` lolos bersih.
+
+---
+
+## 21. Paket Dual-Track 5 Fitur Lanjutan — Interactive Charts, CorelDRAW PowerClip, Direct Group Edit, No-Fill Transparent & Full-Res Crop (2026-12-04, belum di-commit)
+
+Semua 5 fitur dikembangkan mengikuti arsitektur Dual-Track di atas satu shared pure engine (`src/lib/canva-power-ops.ts` + `src/lib/konva-shape-clip.ts` + `src/lib/chart-geometry.ts`):
+
+### Track 1 — MCP AI (Prioritas utama di `src/naixte/mcp/tools.ts` & `src/naixte/mcp/skill-doc.ts`)
+- **`naixte_power_edit` (`powerclip_shape`)**: memasukkan gambar ke dalam shape apa pun (`rect`, `ellipse`, `triangle`, `star`, `polygon`, `path`) gaya CorelDRAW PowerClip dengan `image_src`, `scale`, `scale_x`, `scale_y`, `offset_x`, `offset_y`, `flip_h`, `flip_v`, `rotation`, atau `clear: true` (auto-probe dimensi natural gambar).
+- **`naixte_power_edit` (`crop_image`)**: crop gambar full-resolution di sisi server lewat `processImageSharp` + `storeBinaryMedia` dengan fraksi `{ fx, fy, fw, fh }` (`0..1`) — berlaku universal untuk `ImageElement` MAUPUN `ShapeElement` dengan PowerClip `imageFill` tanpa menyusutkan piksel.
+- **`naixte_power_edit` (`update_chart`)**: atur `slice_colors` (warna per irisan donut), `interactive_tooltip` (hover dimming + pill tooltip Canva), `labels`, `hole`, `show_values`, dan `show_legend`.
+- **`naixte_color_ops` (`change_all`)**: kini mendukung `to_color: "transparent"` untuk membuat fill/stroke menjadi transparan (No Fill) secara massal.
+
+### Track 2 — Human Web App UI & Export Parity
+1. **Canva Interactive Charts (`src/lib/chart-geometry.ts`, `src/components/editor/canvas/chart-node.tsx`):**
+   - Hover ke irisan donut, batang bar, atau titik garis meredupkan irisan saudara menjadi pastel lembut (`opacity = 0.28`) dan memunculkan dark floating tooltip pill (`Label: Nilai (Persen%)`) yang ter-clamp rapi di dalam area chart.
+   - Mendukung warna per irisan (`ChartElement.sliceColors`) dan toggle `interactiveTooltip`.
+2. **CorelDRAW PowerClip + Universal Drag-Across Mirror & Resize/Crop (`src/lib/types.ts`, `src/lib/konva-shape-clip.ts`, `src/components/editor/canvas/element-node.tsx`, `src/components/editor/canvas/CanvasStage.tsx`, `src/components/editor/CropDialog.tsx`, `src/components/editor/PropertiesBar.tsx`, `src/components/editor/Editor.tsx`, `src/store/editor-store.ts`):**
+   - Klik **PowerClip / Edit Clip** di toolbar shape (atau double-click shape berisi gambar) masuk ke mode PowerClip dengan **dedicated Konva Transformer** langsung pada ghost image: bisa tarik sudut/sisi untuk besarkan/kecilkan/stretch, putar, geser, **tarik handle kanan ke kiri untuk mirror horizontal (atau bawah ke atas untuk mirror vertikal) ala CorelDRAW**, plus tombol **Crop** (Full-Res `CropDialog`), **Mirror H/V**, Zoom `25%–400%`, Reset, Ganti, Hapus, dan **Selesai** (`Escape`).
+   - **Berlaku universal untuk semua gambar:** Konva Transformer utama (`flipEnabled` + `normalizeFlippedTransformBox`) kini juga mendukung drag kanan→kiri (dan atas↔bawah) untuk mirror langsung pada semua `ImageElement` (dan PowerClip `ShapeElement`) di kanvas dengan 0px jump pada sudut rotasi berapa pun.
+   - Tersinkron penuh (termasuk `flipH`/`flipV`/`rotation`/`scaleX`/`scaleY`) ke semua ekspor: `video-export.ts` (PNG/MP4/WebM), `svg-export.ts` (`<clipPath>` + `<g>` transform), `pdf/vector-page.ts`, dan `pptx/slide-mapper.ts`.
+3. **Direct Group Editing Tanpa Ungroup (`src/components/editor/PropertiesBar.tsx`, `src/store/editor-store.ts`, `src/lib/canva-power-ops.ts`):**
+   - Memilih `GroupElement` kini langsung menampilkan warna-warna isi group (`extractGroupColors` + `replaceGroupColor` per chip warna), Font dropdown, Font Size `−/+`, Bold, Italic, tombol **Edit isi** (Group Child Editor), dan **Ungroup** langsung di toolbar atas tanpa membongkar group.
+4. **No Fill / Transparan & Opacity Slider (`src/components/editor/toolbar/ColorMenu.tsx`, `src/components/editor/PropertiesBar.tsx`):**
+   - `ColorMenu` kini memiliki tombol cepat lingkaran bergaris merah **No Fill (Transparan)**, tombol lebar `"No fill (Transparan)"`, dukungan input hex `"transparent"`/`"none"`, serta slider **Transparansi / Opacity** langsung di dalam popover warna.
+5. **Full-Resolution Non-Shrinking Crop (`src/components/editor/CropDialog.tsx`, `src/lib/canva-power-ops.ts`):**
+   - Memperbaiki bug gambar menyusut menjadi `300 × 169 px` saat crop sebagian (khususnya SVG tanpa dimensi px eksplisit dan elemen yang di-scale di kanvas).
+   - `CropDialog` kini memakai koordinat ternormalisasi (`0..1`) + `computeFullResCropGeometry`: SVG di-raster pada resolusi high-DPI tajam (`>= 1600px`, maks `4096px`), gambar raster mempertahankan 100% piksel native, dan ukuran/posisi di kanvas selalu persis proporsional dengan area crop.
+
+**Gates:** `npm run typecheck`, `npm run lint`, `vitest run` (131/131 test di 10 suite), dan `npm run build` lolos bersih.

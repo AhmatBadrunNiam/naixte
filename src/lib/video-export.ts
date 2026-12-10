@@ -18,8 +18,10 @@
 // ─────────────────────────────────────────────────────────────
 
 import Konva from 'konva'
-import type { AnyElement, AudioElement, ChartElement, EmbedElement, FrameElement, ImageElement, PageData, PluginElement, TableElement, TextElement, VideoElement } from '@/lib/types'
+import type { AnyElement, AudioElement, ChartElement, EmbedElement, FrameElement, ImageElement, PageData, PluginElement, ShapeElement, TableElement, TextElement, VideoElement } from '@/lib/types'
 import { imageHasFilters, renderFilteredCanvas } from '@/lib/image-filters'
+import { computePowerClipImageRect, isPowerClipShape } from '@/lib/canva-power-ops'
+import { traceShapeClipPath } from '@/lib/konva-shape-clip'
 import { chartPrimitives } from '@/lib/chart-geometry'
 import { embedLayout, hexPoints, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
 import { createCanvasMeasure, layoutRichLines, normalizeSpans } from '@/lib/rich-text'
@@ -136,6 +138,7 @@ export async function collectImages(pages: PageData[]): Promise<Map<string, HTML
       if (el.type === 'image') sources.push(el.src)
       else if (el.type === 'video') sources.push(el.poster) // v0.11: poster dataURL
       else if (el.type === 'frame' && el.src) sources.push(el.src) // v0.14 D7 parity: frames render in video
+      else if (isPowerClipShape(el) && el.imageFill?.src) sources.push(el.imageFill.src) // CorelDRAW PowerClip parity
       else if (el.type === 'embed') {
         // v0.14 D7 parity: youtube thumbs attempted via the CORS loader —
         // a blocked thumb degrades to the tinted band (same as SVG export)
@@ -345,6 +348,87 @@ function videoEffectiveFontSize(t: TextElement): number {
   )
 }
 
+/** Build a Konva.Group for a ShapeElement that carries a CorelDRAW-style PowerClip imageFill. */
+function buildPowerClipShapeNode(s: ShapeElement, images: Map<string, HTMLImageElement>): Konva.Group {
+  const centered = s.type === 'ellipse' || s.type === 'star' || s.type === 'polygon'
+  const grp = new Konva.Group({
+    id: s.id,
+    x: centered ? s.x + s.width / 2 : s.x,
+    y: centered ? s.y + s.height / 2 : s.y,
+    offsetX: centered ? s.width / 2 : 0,
+    offsetY: centered ? s.height / 2 : 0,
+    width: s.width,
+    height: s.height,
+  })
+  const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
+  const makeOutline = (fill: string | undefined, stroke: string | undefined, sw: number): Konva.Shape => {
+    switch (s.type) {
+      case 'rect':
+        return new Konva.Rect({ width: s.width, height: s.height, fill, stroke, strokeWidth: sw, dash, cornerRadius: s.cornerRadius })
+      case 'ellipse':
+        return new Konva.Ellipse({ x: s.width / 2, y: s.height / 2, radiusX: s.width / 2, radiusY: s.height / 2, fill, stroke, strokeWidth: sw, dash })
+      case 'triangle':
+        return new Konva.Line({ points: [0, s.height, s.width / 2, 0, s.width, s.height], closed: true, fill, stroke, strokeWidth: sw, dash })
+      case 'star': {
+        const pts = stretchPts(starPointsEx(s.numPoints ?? 5, s.innerRatio), 0, 0, s.width, s.height)
+        return new Konva.Line({ points: pts.flat(), closed: true, fill, stroke, strokeWidth: sw, dash })
+      }
+      case 'polygon': {
+        const pts = stretchPts(polygonPoints(s.sides ?? 6), 0, 0, s.width, s.height)
+        return new Konva.Line({ points: pts.flat(), closed: true, fill, stroke, strokeWidth: sw, dash })
+      }
+      case 'path':
+        return new Konva.Path({ data: transformPathDataToPixels(s.pathData ?? '', 0, 0, s.width / 100, s.height / 100), fill, stroke, strokeWidth: sw, dash, lineCap: 'round', lineJoin: 'round' })
+    }
+  }
+  if ((s.fill && s.fill !== 'transparent') || s.fillGradient) {
+    const base = makeOutline(s.fillGradient ? undefined : s.fill, undefined, 0)
+    applyGradient(base, s)
+    grp.add(base)
+  }
+  const fill = s.imageFill
+  const img = fill?.src ? images.get(fill.src) : undefined
+  if (img && fill) {
+    const r = computePowerClipImageRect(s.width, s.height, {
+      ...fill,
+      naturalWidth: fill.naturalWidth || img.naturalWidth || 1000,
+      naturalHeight: fill.naturalHeight || img.naturalHeight || 1000,
+    })
+    const clipGrp = new Konva.Group({ clipFunc: (ctx) => traceShapeClipPath(ctx, s) })
+    clipGrp.add(
+      new Konva.Image({
+        image: img,
+        x: r.cx,
+        y: r.cy,
+        offsetX: r.width / 2,
+        offsetY: r.height / 2,
+        width: r.width,
+        height: r.height,
+        scaleX: r.flipH ? -1 : 1,
+        scaleY: r.flipV ? -1 : 1,
+        rotation: r.rotation,
+      }),
+    )
+    grp.add(clipGrp)
+  }
+  if (s.strokeWidth > 0 && s.stroke && s.stroke !== 'transparent') {
+    grp.add(makeOutline('transparent', s.stroke, s.strokeWidth))
+  }
+  if (s.text) {
+    const pad = Math.max(8, Math.min(s.width, s.height) * 0.08)
+    grp.add(new Konva.Text({
+      x: pad, y: pad, width: Math.max(12, s.width - pad * 2), height: Math.max(12, s.height - pad * 2),
+      text: s.text,
+      fontSize: s.fontSize ?? Math.max(14, Math.min(28, Math.round(Math.min(s.width, s.height) * 0.22))),
+      fontFamily: s.fontFamily ?? 'Poppins',
+      fontStyle: s.bold ? 'bold' : 'normal',
+      fill: s.textColor ?? '#1F2226',
+      align: 'center', verticalAlign: 'middle', lineHeight: 1.2, wrap: 'word',
+    }))
+  }
+  return grp
+}
+
 export function buildKonvaNode(
   el: AnyElement,
   images: Map<string, HTMLImageElement>,
@@ -466,6 +550,7 @@ export function buildKonvaNode(
     }
     case 'rect': {
       const s = el
+      if (s.imageFill?.src) return buildPowerClipShapeNode(s, images)
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
       const rect = new Konva.Rect({
         id: s.text ? undefined : s.id,
@@ -497,6 +582,7 @@ export function buildKonvaNode(
     }
     case 'ellipse': {
       const s = el
+      if (s.imageFill?.src) return buildPowerClipShapeNode(s, images)
       const dash = strokeDashArray(s.strokeDash, s.strokeWidth)
       const ell = new Konva.Ellipse({
         id: s.text ? undefined : s.id,
@@ -527,6 +613,7 @@ export function buildKonvaNode(
     }
     case 'triangle': {
       const s = el
+      if (s.imageFill?.src) return buildPowerClipShapeNode(s, images)
       const node = new Konva.Line({
         id: s.id,
         x: s.x,
@@ -543,6 +630,7 @@ export function buildKonvaNode(
     }
     case 'star': {
       const s = el
+      if (s.imageFill?.src) return buildPowerClipShapeNode(s, images)
       const pts = stretchPts(starPointsEx(s.numPoints ?? 5, s.innerRatio), 0, 0, s.width, s.height)
       const node = new Konva.Line({
         id: s.id,
@@ -560,6 +648,7 @@ export function buildKonvaNode(
     }
     case 'polygon': {
       const s = el
+      if (s.imageFill?.src) return buildPowerClipShapeNode(s, images)
       const pts = stretchPts(polygonPoints(s.sides ?? 6), 0, 0, s.width, s.height)
       const node = new Konva.Line({
         id: s.id,
@@ -577,6 +666,7 @@ export function buildKonvaNode(
     }
     case 'path': {
       const s = el
+      if (s.imageFill?.src) return buildPowerClipShapeNode(s, images)
       const node = new Konva.Path({
         id: s.id,
         x: s.x,
@@ -1476,12 +1566,28 @@ export async function createRenderSession(
     if (!source || l.opacity <= 0) return
     ctx.save()
     ctx.globalAlpha = l.opacity
+    if (l.blur && l.blur > 0.05) {
+      ctx.filter = `blur(${l.blur.toFixed(1)}px)`
+    }
+    const rotScaleX = l.rotateY ? Math.max(0.02, Math.cos((Math.abs(l.rotateY) * Math.PI) / 180)) : 1
     ctx.translate(width / 2 + l.x * width, height / 2 + l.y * height)
-    ctx.scale(l.scaleX, l.scaleY)
+    ctx.scale(l.scaleX * rotScaleX, l.scaleY)
     ctx.translate(-width / 2, -height / 2)
     if (l.circle !== null) {
       ctx.beginPath()
       ctx.arc(width / 2, height / 2, (l.circle * Math.hypot(width, height)) / 2, 0, Math.PI * 2)
+      ctx.clip()
+    } else if (l.diamond != null) {
+      const rx = l.diamond * width
+      const ry = l.diamond * height
+      const cx = width / 2
+      const cy = height / 2
+      ctx.beginPath()
+      ctx.moveTo(cx, cy - ry)
+      ctx.lineTo(cx + rx, cy)
+      ctx.lineTo(cx, cy + ry)
+      ctx.lineTo(cx - rx, cy)
+      ctx.closePath()
       ctx.clip()
     } else if (l.clip) {
       const [top, right, bottom, left] = l.clip

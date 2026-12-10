@@ -102,27 +102,55 @@ export function extractTextFromDocx(buf: Buffer): string {
   return out.join('\n')
 }
 
+function decodePdfHexString(hexRaw: string): string {
+  const hex = hexRaw.replace(/\s+/g, '')
+  if (!hex || hex.length < 2) return ''
+  const padded = hex.length % 2 === 1 ? `${hex}0` : hex
+  // UTF-16BE BOM or 2-byte zero-padded ASCII (common in Word/Google Docs PDFs)
+  const isUtf16Be =
+    padded.toUpperCase().startsWith('FEFF') ||
+    (padded.length >= 4 && padded.length % 4 === 0 && /^(?:00[2-7][0-9A-Fa-f]){2,}/.test(padded))
+  if (isUtf16Be) {
+    const start = padded.toUpperCase().startsWith('FEFF') ? 4 : 0
+    let out = ''
+    for (let i = start; i + 3 < padded.length; i += 4) {
+      const code = parseInt(padded.slice(i, i + 4), 16)
+      if (code >= 0x20 || code === 0x0a || code === 0x09) out += String.fromCharCode(code)
+    }
+    return out
+  }
+  let out = ''
+  for (let i = 0; i + 1 < padded.length; i += 2) {
+    const byte = parseInt(padded.slice(i, i + 2), 16)
+    if (byte >= 0x20 || byte === 0x0a || byte === 0x09) out += String.fromCharCode(byte)
+  }
+  return out
+}
+
 /** Lightweight best-effort text extraction from text-based `.pdf` buffers (zero native deps). */
 export function extractTextFromPdf(buf: Buffer): string {
   const latin = buf.toString('latin1')
   const chunks: string[] = []
 
   const extractRuns = (streamText: string) => {
-    // Extract literal strings inside Tj / TJ operators
-    const tjMatches = streamText.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g)
+    // Extract literal strings `(text) Tj` AND hex strings `<48656C6C6F> Tj`
+    const tjMatches = streamText.matchAll(/(?:\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>)\s*Tj/g)
     for (const tm of tjMatches) {
-      const cleaned = tm[1]
-        .replace(/\\n/g, '\n')
-        .replace(/\\r/g, '')
-        .replace(/\\t/g, ' ')
-        .replace(/\\([()\\])/g, '$1')
-        .trim()
+      const cleaned = (
+        tm[1] !== undefined
+          ? tm[1]
+              .replace(/\\n/g, '\n')
+              .replace(/\\r/g, '')
+              .replace(/\\t/g, ' ')
+              .replace(/\\([()\\])/g, '$1')
+          : decodePdfHexString(tm[2] ?? '')
+      ).trim()
       if (cleaned) chunks.push(cleaned)
     }
     const tjArrMatches = streamText.matchAll(/\[([^\]]+)\]\s*TJ/g)
     for (const am of tjArrMatches) {
-      const parts = [...am[1].matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g)].map((p) =>
-        p[1].replace(/\\([()\\])/g, '$1')
+      const parts = [...am[1].matchAll(/(?:\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>)/g)].map((p) =>
+        p[1] !== undefined ? p[1].replace(/\\([()\\])/g, '$1') : decodePdfHexString(p[2] ?? '')
       )
       const joined = parts.join('').trim()
       if (joined) chunks.push(joined)
@@ -173,14 +201,44 @@ export function extractDocumentText(fileName: string, buf: Buffer): string {
   throw new Error('Format dokumen belum didukung. Gunakan .docx, .md, .txt, .csv, atau .pdf (teks).')
 }
 
+function parseCsvLine(line: string): string[] {
+  const cols: string[] = []
+  let cur = ''
+  let inQuotes = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"'
+          i++
+        } else {
+          inQuotes = false
+        }
+      } else {
+        cur += ch
+      }
+    } else if (ch === '"') {
+      inQuotes = true
+    } else if (ch === ',') {
+      cols.push(cur.trim())
+      cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  cols.push(cur.trim())
+  return cols
+}
+
 function csvToMarkdownTable(csv: string, title: string): string {
   const lines = csv
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean)
-    .slice(0, 15)
+    .slice(0, 50)
   if (lines.length < 2) return `# ${title}\n${csv}`
-  const rows = lines.map((l) => l.split(',').map((c) => c.trim().replace(/^"|"$/g, '')))
+  const rows = lines.map((l) => parseCsvLine(l).map((c) => c.replace(/\|/g, '/')))
   const out = [`# ${title}`, `## Data ${title}`, `| ${rows[0].join(' | ')} |`, `| ${rows[0].map(() => '---').join(' | ')} |`]
   for (const r of rows.slice(1)) out.push(`| ${r.join(' | ')} |`)
   return out.join('\n')

@@ -5,8 +5,8 @@ import type { PageData } from '@/lib/types'
 import { animationSchedule } from '@/lib/animations'
 
 /** Slide-show position: forward plays the next click step, then the next page. */
-export function usePlayback(pages: PageData[], startIndex: number) {
-  const [pos, setPos] = useState({ index: startIndex, from: null as number | null, step: 0, key: 0 })
+export function usePlayback(pages: PageData[], startIndex: number, startStep = 0) {
+  const [pos, setPos] = useState({ index: startIndex, from: null as number | null, step: startStep, key: 0 })
   const index = Math.max(0, Math.min(pos.index, pages.length - 1))
   const steps = useMemo(() => (pages[index] ? animationSchedule(pages[index]).steps : 0), [pages, index])
 
@@ -15,6 +15,10 @@ export function usePlayback(pages: PageData[], startIndex: number) {
       const next = Math.max(0, Math.min(target, pages.length - 1))
       return next === p.index ? p : { index: next, from: next > p.index ? p.index : null, step: 0, key: p.key + 1 }
     })
+  }, [pages.length])
+  const setPosition = useCallback((targetIndex: number, targetStep = 0) => {
+    const safeIdx = Math.max(0, Math.min(targetIndex, pages.length - 1))
+    setPos((p) => ({ index: safeIdx, from: null, step: Math.max(0, targetStep), key: p.key + 1 }))
   }, [pages.length])
   const next = useCallback(() => {
     if (pos.step < steps) setPos((p) => ({ ...p, step: p.step + 1 }))
@@ -36,7 +40,7 @@ export function usePlayback(pages: PageData[], startIndex: number) {
     // going back shows the page at once, like any slide show
     withTransition: pos.from !== null || pos.key === 0 || index === 0,
   }
-  return { index, steps, step: pos.step, next, prev, goTo, replay, atEnd, atStart, stage }
+  return { index, fromIndex: pos.from, steps, step: pos.step, next, prev, goTo, setPosition, replay, atEnd, atStart, stage }
 }
 
 /** next/prev on the usual slide-show keys */

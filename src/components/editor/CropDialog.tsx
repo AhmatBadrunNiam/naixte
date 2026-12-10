@@ -6,12 +6,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from '@/components/ui/button'
 import { useEditorStore } from '@/store/editor-store'
 import { useLoadedImage } from './canvas/use-loaded-image'
-import type { ImageElement } from '@/lib/types'
+import { computeFullResCropGeometry, isPowerClipShape } from '@/lib/canva-power-ops'
+import type { ImageElement, ShapeElement } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
 
-/** canva-style image crop: drag (or draw) a crop rect over the image, pick an aspect, apply. */
+/** canva-style image crop: drag (or draw) a crop rect over the image, pick an aspect, apply at FULL resolution. */
 
+interface NormRect { fx: number; fy: number; fw: number; fh: number }
 interface Rect { x: number; y: number; w: number; h: number }
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move'
 
@@ -31,7 +33,7 @@ const BOX_W = 540
 const BOX_H = 350
 const MIN_CROP = 16
 
-export function CropDialog({ element, open, onOpenChange }: { element: ImageElement; open: boolean; onOpenChange: (o: boolean) => void }) {
+export function CropDialog({ element, open, onOpenChange }: { element: ImageElement | ShapeElement; open: boolean; onOpenChange: (o: boolean) => void }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="rounded-[28px] bg-[#16181D] border-white/10 text-white sm:max-w-2xl">
@@ -42,12 +44,19 @@ export function CropDialog({ element, open, onOpenChange }: { element: ImageElem
   )
 }
 
-function CropDialogInner({ element, onClose }: { element: ImageElement; onClose: () => void }) {
+function CropDialogInner({ element, onClose }: { element: ImageElement | ShapeElement; onClose: () => void }) {
   const updateElements = useEditorStore((s) => s.updateElements)
-  const image = useLoadedImage(element.src)
+  const setShapePowerClip = useEditorStore((s) => s.setShapePowerClip)
+  const isPowerClip = isPowerClipShape(element) && Boolean(element.imageFill?.src)
+  const srcUrl = isPowerClip ? element.imageFill!.src : (element as ImageElement).src
+  const flipH = isPowerClip ? Boolean(element.imageFill?.flipH) : Boolean((element as ImageElement).flipH)
+  const flipV = isPowerClip ? Boolean(element.imageFill?.flipV) : Boolean((element as ImageElement).flipV)
+  const storedNatW = isPowerClip ? element.imageFill!.naturalWidth : (element as ImageElement).naturalWidth
+  const storedNatH = isPowerClip ? element.imageFill!.naturalHeight : (element as ImageElement).naturalHeight
+  const image = useLoadedImage(srcUrl)
 
-  const natW = image?.naturalWidth ?? (element.naturalWidth || 1)
-  const natH = image?.naturalHeight ?? (element.naturalHeight || 1)
+  const natW = image?.naturalWidth || storedNatW || Math.round(element.width) || 1
+  const natH = image?.naturalHeight || storedNatH || Math.round(element.height) || 1
 
   // display scale: fit the image inside the dialog box
   const fit = useMemo(() => {
@@ -55,7 +64,23 @@ function CropDialogInner({ element, onClose }: { element: ImageElement; onClose:
     return { w: Math.max(1, Math.round(natW * s)), h: Math.max(1, Math.round(natH * s)) }
   }, [natW, natH])
 
-  const [rect, setRect] = useState<Rect>({ x: 0, y: 0, w: fit.w, h: fit.h })
+  // Store crop selection as normalized 0..1 fractions so image load / fit recalculation never shrinks or desyncs it
+  const [norm, setNorm] = useState<NormRect>({ fx: 0, fy: 0, fw: 1, fh: 1 })
+  const rect: Rect = {
+    x: norm.fx * fit.w,
+    y: norm.fy * fit.h,
+    w: norm.fw * fit.w,
+    h: norm.fh * fit.h,
+  }
+  const setRectFromPx = (r: Rect) => {
+    const clamped = clampRect(r)
+    setNorm({
+      fx: clamped.x / fit.w,
+      fy: clamped.y / fit.h,
+      fw: clamped.w / fit.w,
+      fh: clamped.h / fit.h,
+    })
+  }
   const [aspectId, setAspectId] = useState('free')
   const dragRef = useRef<{ handle: Handle; startX: number; startY: number; rect: Rect } | null>(null)
 
@@ -83,7 +108,7 @@ function CropDialogInner({ element, onClose }: { element: ImageElement; onClose:
       const dx = ev.clientX - dragRef.current!.startX
       const dy = ev.clientY - dragRef.current!.startY
       if (dragRef.current!.handle === 'move') {
-        setRect(clampRect({ ...base, x: base.x + dx, y: base.y + dy }))
+        setRectFromPx({ ...base, x: base.x + dx, y: base.y + dy })
         return
       }
       let left = base.x
@@ -107,7 +132,7 @@ function CropDialogInner({ element, onClose }: { element: ImageElement; onClose:
         right = left + w
         bottom = top + h
       }
-      setRect(clampRect({ x: left, y: top, w: right - left, h: bottom - top }))
+      setRectFromPx({ x: left, y: top, w: right - left, h: bottom - top })
     }
     const onUp = () => {
       dragRef.current = null
@@ -133,6 +158,8 @@ function CropDialogInner({ element, onClose }: { element: ImageElement; onClose:
     e.stopPropagation()
     const startX = px
     const startY = py
+    let lastW = 0
+    let lastH = 0
     const onMove = (ev: PointerEvent) => {
       const cx = ev.clientX - r.left
       const cy = ev.clientY - r.top
@@ -141,24 +168,28 @@ function CropDialogInner({ element, onClose }: { element: ImageElement; onClose:
         let h = w / aspect
         if (h > fit.h) { h = fit.h; w = h * aspect }
         if (w > fit.w) { w = fit.w; h = w / aspect }
-        setRect(clampRect({
+        lastW = w
+        lastH = h
+        setRectFromPx({
           x: cx < startX ? startX - w : startX,
           y: cy < startY ? startY - h : startY,
           w,
           h,
-        }))
+        })
       } else {
-        setRect(clampRect({
+        lastW = Math.abs(cx - startX)
+        lastH = Math.abs(cy - startY)
+        setRectFromPx({
           x: Math.min(startX, cx),
           y: Math.min(startY, cy),
-          w: Math.abs(cx - startX),
-          h: Math.abs(cy - startY),
-        }))
+          w: lastW,
+          h: lastH,
+        })
       }
     }
     const onUp = () => {
       // a click without a real drag restores the full frame
-      setRect((cur) => (cur.w < MIN_CROP || cur.h < MIN_CROP ? { x: 0, y: 0, w: fit.w, h: fit.h } : cur))
+      if (lastW < MIN_CROP || lastH < MIN_CROP) setNorm({ fx: 0, fy: 0, fw: 1, fh: 1 })
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
     }
@@ -177,58 +208,89 @@ function CropDialogInner({ element, onClose }: { element: ImageElement; onClose:
       h = fit.h
       w = h * ratio
     }
-    setRect({ x: Math.round((fit.w - w) / 2), y: Math.round((fit.h - h) / 2), w: Math.round(w), h: Math.round(h) })
+    setRectFromPx({ x: Math.round((fit.w - w) / 2), y: Math.round((fit.h - h) / 2), w: Math.round(w), h: Math.round(h) })
   }
 
   const reset = () => {
     setAspectId('free')
-    setRect({ x: 0, y: 0, w: fit.w, h: fit.h })
+    setNorm({ fx: 0, fy: 0, fw: 1, fh: 1 })
   }
 
-  const outW = Math.max(1, Math.round((rect.w / fit.w) * natW))
-  const outH = Math.max(1, Math.round((rect.h / fit.h) * natH))
+  const refImageBox = {
+    x: element.x,
+    y: element.y,
+    width: element.width,
+    height: element.height,
+    naturalWidth: storedNatW,
+    naturalHeight: storedNatH,
+    src: srcUrl,
+  }
+  const cropGeom = computeFullResCropGeometry(refImageBox, natW, natH, norm)
+  const outW = cropGeom.cropW
+  const outH = cropGeom.cropH
 
   const apply = () => {
     if (!image) return
     try {
-      const scaleX = natW / fit.w
-      const scaleY = natH / fit.h
-      const cx = Math.max(0, Math.round(rect.x * scaleX))
-      const cy = Math.max(0, Math.round(rect.y * scaleY))
-      const cw = Math.min(natW - cx, Math.max(1, Math.round(rect.w * scaleX)))
-      const ch = Math.min(natH - cy, Math.max(1, Math.round(rect.h * scaleY)))
+      const g = computeFullResCropGeometry(refImageBox, natW, natH, norm)
+      // Render at full high-res source dimensions (never downscaling SVGs to 300×169 or raster images!)
+      const srcCanvas = document.createElement('canvas')
+      srcCanvas.width = g.renderSrcW
+      srcCanvas.height = g.renderSrcH
+      const sctx = srcCanvas.getContext('2d')
+      if (!sctx) return
+      sctx.imageSmoothingEnabled = true
+      sctx.imageSmoothingQuality = 'high'
+      if (flipH) {
+        sctx.translate(g.renderSrcW, 0)
+        sctx.scale(-1, 1)
+      }
+      if (flipV) {
+        sctx.translate(0, g.renderSrcH)
+        sctx.scale(1, -1)
+      }
+      sctx.drawImage(image, 0, 0, g.renderSrcW, g.renderSrcH)
+
       const out = document.createElement('canvas')
-      out.width = cw
-      out.height = ch
+      out.width = g.cropW
+      out.height = g.cropH
       const ctx = out.getContext('2d')
       if (!ctx) return
       ctx.imageSmoothingEnabled = true
       ctx.imageSmoothingQuality = 'high'
-      // bake current flips into the cropped bitmap
-      if (element.flipH) {
-        ctx.translate(cw, 0)
-        ctx.scale(-1, 1)
+      ctx.drawImage(srcCanvas, g.cropX, g.cropY, g.cropW, g.cropH, 0, 0, g.cropW, g.cropH)
+
+      const isJpeg = srcUrl.startsWith('data:image/jpeg')
+      const src = isJpeg ? out.toDataURL('image/jpeg', 0.94) : out.toDataURL('image/png')
+      if (isPowerClip) {
+        setShapePowerClip(element.id, {
+          src,
+          naturalWidth: g.cropW,
+          naturalHeight: g.cropH,
+          offsetX: 0,
+          offsetY: 0,
+          scale: 1,
+          scaleX: 1,
+          scaleY: 1,
+          flipH: false,
+          flipV: false,
+          rotation: 0,
+        })
+      } else {
+        updateElements([element.id], {
+          src,
+          naturalWidth: g.cropW,
+          naturalHeight: g.cropH,
+          x: g.nextX,
+          y: g.nextY,
+          width: g.nextWidth,
+          height: g.nextHeight,
+          flipH: false,
+          flipV: false,
+        })
       }
-      if (element.flipV) {
-        ctx.translate(0, ch)
-        ctx.scale(1, -1)
-      }
-      ctx.drawImage(image, cx, cy, cw, ch, 0, 0, cw, ch)
-      const isJpeg = element.src.startsWith('data:image/jpeg')
-      const src = isJpeg ? out.toDataURL('image/jpeg', 0.92) : out.toDataURL('image/png')
-      // keep the on-canvas display scale of the kept region
-      const displayScale = element.width / (element.naturalWidth || natW || 1)
-      updateElements([element.id], {
-        src,
-        naturalWidth: cw,
-        naturalHeight: ch,
-        width: Math.max(4, Math.round(cw * displayScale)),
-        height: Math.max(4, Math.round(ch * displayScale)),
-        flipH: false,
-        flipV: false,
-      })
       onClose()
-      toast({ title: 'Image cropped' })
+      toast({ title: `Image cropped (${g.cropW} × ${g.cropH} px)` })
     } catch {
       toast({ title: 'Could not crop this image', description: 'It may be from a site that blocks pixel access.' })
     }
@@ -265,11 +327,15 @@ function CropDialogInner({ element, onClose }: { element: ImageElement; onClose:
         >
           {image && (
             <img
-              src={element.src}
+              src={srcUrl}
               alt="Crop source"
               draggable={false}
               className="absolute inset-0 pointer-events-none"
-              style={{ width: fit.w, height: fit.h }}
+              style={{
+                width: fit.w,
+                height: fit.h,
+                transform: `${flipH ? 'scaleX(-1)' : ''} ${flipV ? 'scaleY(-1)' : ''}`.trim() || undefined,
+              }}
             />
           )}
           {/* the crop rect's huge box-shadow dims everything around it */}

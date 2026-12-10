@@ -71,10 +71,14 @@ export function PluginServiceLayer() {
     return () => window.removeEventListener('naixte:plugins-changed', onPluginsChanged)
   }, [])
 
-  // fetch the install list on mount and after every install-list
-  // change; 503 (flag off) and 401 (signed out) both mean "no plugin
-  // system" — state 'off'
+  const present = useMemo(() => pluginIdsIn(pages), [pages])
+  const hasPluginElements = present.size > 0
+
+  // fetch the install list only when the open design actually contains
+  // plugin elements or after a user install/uninstall event — avoids
+  // spamming 503 console errors on every normal design when plugins are off
   useEffect(() => {
+    if (!hasPluginElements && reloadEpoch === 0) return
     let cancelled = false
     void fetch('/api/plugins', { cache: 'no-store' })
       .then(async (res) => {
@@ -102,15 +106,13 @@ export function PluginServiceLayer() {
     return () => {
       cancelled = true
     }
-  }, [reloadEpoch])
+  }, [hasPluginElements, reloadEpoch])
 
   // push install state into the renderer cache (placeholder reasons)
   useEffect(() => {
     if (off) setPluginSystemState('off')
     else if (installs) setPluginSystemState('ready', installs)
   }, [off, installs])
-
-  const present = useMemo(() => pluginIdsIn(pages), [pages])
 
   const byPlugin = useMemo(() => {
     const map = new Map<string, PluginInstallInfo>()

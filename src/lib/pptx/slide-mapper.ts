@@ -183,6 +183,7 @@ function custGeomFromPts(pts: Pt[], w: number, h: number): string {
 
 function shapeXml(s: ShapeElement, id: number, ctx: SlideMapContext): string | null {
   void ctx
+  if (s.imageFill?.src) return null // CorelDRAW PowerClip — raster fallback
   let geom = ''
   const origin: 'topleft' | 'center' = s.type === 'ellipse' || s.type === 'star' || s.type === 'polygon' ? 'center' : 'topleft'
   if (s.type === 'rect') {

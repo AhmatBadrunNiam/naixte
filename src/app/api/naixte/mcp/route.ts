@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { withLogging } from '@/lib/observability'
 import { handleNaixteMcpRequest, naixteMcpConfigured, naixteMcpRateLimit } from '@/naixte/mcp/server'
+import { buildNaixteTools } from '@/naixte/mcp/tools'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -32,7 +33,7 @@ async function __naixte_options() {
       mcp: naixteMcpConfigured() ? 'enabled' : 'user-tokens',
       transport: 'streamable-http',
       endpoint: '/api/naixte/mcp',
-      tools: 15,
+      tools: buildNaixteTools().length,
       resources: 2,
       prompts: 2,
     },
