@@ -198,6 +198,15 @@ export interface GradientFill {
   angle: number
 }
 
+export type BlendMode =
+  | 'source-over'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'darken'
+  | 'lighten'
+  | 'soft-light'
+
 export interface BaseElement {
   id: string
   type: ElementType
@@ -210,6 +219,8 @@ export interface BaseElement {
   locked: boolean
   visible: boolean
   shadow: ShadowConfig
+  /** Canva-style layer blend mode (undefined / 'source-over' = Normal) */
+  blendMode?: BlendMode
   /** user-facing layer name (Layers panel; falls back to an auto label) */
   name?: string
   /** v0.5: entry animation (undefined = none) */
@@ -274,6 +285,14 @@ export interface TextElement extends BaseElement {
   effectBackground?: string
   /** canva-style effect preset */
   effect?: TextEffect
+  /** customizable text effect controls (Canva Effects Studio) */
+  effectColor?: string
+  effectThickness?: number
+  effectOffset?: number
+  effectDirection?: number
+  effectBlur?: number
+  effectSpread?: number
+  effectRoundness?: number
   /** v0.18 (Wave 3) auto-fit — shrink the font (never grow) so the
    *  text fits the element box. Derived at render time; the authored
    *  `fontSize` is preserved. See lib/text-fit.ts. */
@@ -329,6 +348,8 @@ export interface ShapeElement extends BaseElement {
   /** border dash style (solid | dashed | dotted) */
   strokeDash?: StrokeDashStyle
   cornerRadius: number // rect only
+  /** Optional individual corner radii [topLeft, topRight, bottomRight, bottomLeft] (rect only) */
+  cornerRadii?: [number, number, number, number]
   pathData?: string // path only — authored in a 100×100 box
   /** v0.18 (Wave 3) polygon — 3..12 sides (lib/shapes.ts) */
   sides?: number
@@ -457,6 +478,8 @@ export interface StrokeElement extends BaseElement {
   points: number[]
   stroke: string
   strokeWidth: number
+  /** Brush tip cap style ('round' for pen/marker, 'square' for highlighter) */
+  lineCap?: 'round' | 'square' | 'butt'
 }
 
 // ── v0.6: canva-parity elements (tables, frames, embeds) ─────

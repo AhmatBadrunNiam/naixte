@@ -163,10 +163,15 @@ interface EditorState {
   gridSize: number
   /** v0.18 (Wave 3): snap element drags to the grid */
   snapToGrid: boolean
-  /** freehand draw tool — activating one also leaves viewing mode (F3) */
-  tool: 'select' | 'draw'
+  /** Print layout guides: inner safe margins & outer print bleed trim box (editor-only, never exported) */
+  showMargins: boolean
+  showBleed: boolean
+  /** freehand draw / eraser tool — activating one also leaves viewing mode (F3) */
+  tool: 'select' | 'draw' | 'erase'
+  drawBrush: 'pen' | 'marker' | 'highlighter'
   drawColor: string
   drawSize: number
+  drawOpacity: number
   brand: BrandKit
   /** Format painter (Copy style): active style payload waiting for a target click */
   copiedStyle: { sourceType: AnyElement['type']; patch: Record<string, unknown> } | null
@@ -339,13 +344,17 @@ interface EditorState {
   setShowGrid: (on: boolean) => void
   setGridSize: (n: number) => void
   setSnapToGrid: (on: boolean) => void
+  toggleMargins: () => void
+  toggleBleed: () => void
   /** v0.18 (Wave 3): resize ONE page (per-page size override) */
   resizePage: (pageId: string, width: number, height: number) => void
   /** v0.18 (Wave 3): speaker notes for one page */
   setPageNotes: (pageId: string, notes: string) => void
-  setTool: (t: 'select' | 'draw') => void
+  setTool: (t: 'select' | 'draw' | 'erase') => void
+  setDrawBrush: (b: 'pen' | 'marker' | 'highlighter') => void
   setDrawColor: (c: string) => void
   setDrawSize: (n: number) => void
+  setDrawOpacity: (o: number) => void
   setBrand: (b: BrandKit) => void
   copyStyleFromSelection: () => void
   applyCopiedStyleTo: (targetId: string) => boolean
@@ -487,9 +496,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   showGrid: false,
   gridSize: 40,
   snapToGrid: false,
+  showMargins: false,
+  showBleed: false,
   tool: 'select',
+  drawBrush: 'pen',
   drawColor: '#FFFFFF',
   drawSize: 6,
+  drawOpacity: 1,
   brand: DEFAULT_BRAND,
   copiedStyle: null,
 
@@ -2057,6 +2070,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setShowGrid: (on) => set({ showGrid: on }),
   setGridSize: (n) => set({ gridSize: Math.min(160, Math.max(8, Math.round(n))) }),
   setSnapToGrid: (on) => set({ snapToGrid: on }),
+  toggleMargins: () => set((s) => ({ showMargins: !s.showMargins })),
+  toggleBleed: () => set((s) => ({ showBleed: !s.showBleed })),
 
   // v0.18 (Wave 3): per-page size — history-stamped like every other page op.
   // Values are clamped by pageSize() on read; here we just round + store.
@@ -2085,15 +2100,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   // read-only, because editingMode and tool were set from separate controls
   // that never reconciled. One store write now covers both.
   setTool: (t) => set({ tool: t, selectedIds: [], editingMode: 'editing' }),
+  setDrawBrush: (b) =>
+    set({
+      drawBrush: b,
+      tool: 'draw',
+      selectedIds: [],
+      editingMode: 'editing',
+      drawSize: b === 'pen' ? 4 : b === 'marker' ? 12 : 28,
+      drawOpacity: b === 'pen' ? 1 : b === 'marker' ? 0.92 : 0.38,
+    }),
   setDrawColor: (c) => set({ drawColor: c }),
   setDrawSize: (n) => set({ drawSize: Math.min(64, Math.max(1, n)) }),
+  setDrawOpacity: (o) => set({ drawOpacity: Math.min(1, Math.max(0.1, o)) }),
   setBrand: (b) => set({ brand: b }),
   copyStyleFromSelection: () => {
     const state = get()
     const page = state.pages[state.currentPage]
     const first = page?.elements.find((e) => e.id === state.selectedIds[0])
     if (!first) return
-    const patch: Record<string, unknown> = { opacity: first.opacity }
+    const patch: Record<string, unknown> = { opacity: first.opacity, blendMode: first.blendMode }
     if (first.shadow) patch.shadow = clone(first.shadow)
     if (first.type === 'text') {
       Object.assign(patch, {
@@ -2111,6 +2136,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         uppercase: first.uppercase,
         effect: first.effect,
         effectBackground: first.effectBackground,
+        effectColor: first.effectColor,
+        effectThickness: first.effectThickness,
+        effectOffset: first.effectOffset,
+        effectDirection: first.effectDirection,
+        effectBlur: first.effectBlur,
+        effectSpread: first.effectSpread,
+        effectRoundness: first.effectRoundness,
       })
     } else if (
       first.type === 'rect' ||
@@ -2127,6 +2159,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         strokeWidth: first.strokeWidth,
         strokeDash: first.strokeDash,
         cornerRadius: first.cornerRadius,
+        cornerRadii: first.cornerRadii ? [...first.cornerRadii] : undefined,
         ...(first.textColor ? { textColor: first.textColor } : {}),
         ...(first.fontSize ? { fontSize: first.fontSize } : {}),
         ...(first.fontFamily ? { fontFamily: first.fontFamily } : {}),

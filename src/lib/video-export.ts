@@ -562,7 +562,7 @@ export function buildKonvaNode(
         stroke: s.stroke,
         strokeWidth: s.strokeWidth,
         dash,
-        cornerRadius: s.cornerRadius,
+        cornerRadius: s.cornerRadii ?? s.cornerRadius,
       })
       applyGradient(rect, s)
       if (!s.text) return rect
@@ -719,7 +719,7 @@ export function buildKonvaNode(
         points: s.points,
         stroke: s.stroke,
         strokeWidth: s.strokeWidth,
-        lineCap: 'round',
+        lineCap: s.lineCap ?? 'round',
         lineJoin: 'round',
         tension: 0.25,
       })
@@ -1529,6 +1529,9 @@ export async function createRenderSession(
           shape.shadowOffset({ x: el.shadow.offsetX, y: el.shadow.offsetY })
         }
         if (typeof node.opacity === 'function') node.opacity(el.opacity ?? 1)
+        if (el.blendMode && el.blendMode !== 'source-over' && typeof node.globalCompositeOperation === 'function') {
+          node.globalCompositeOperation(el.blendMode)
+        }
         const wrapper = new Konva.Group()
         wrapper.add(node as Konva.Shape | Konva.Group)
         layer.add(wrapper)

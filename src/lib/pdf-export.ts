@@ -29,6 +29,8 @@ export interface PdfExportOptions {
   pixelScale?: number
   /** document /Title (the design name) */
   title?: string
+  /** Add 36pt print margin, TrimBox/BleedBox, and hairline corner crop marks */
+  cropMarksAndBleed?: boolean
   /** test seam — inject the font ladder IO (defaults to the live ladder) */
   fontLadderIo?: FontLadderIo
   onProgress?: (ratio: number, label: string) => void
@@ -76,12 +78,46 @@ export async function exportDesignToPdf(opts: PdfExportOptions): Promise<PdfExpo
       ph,
     )
     const { ops, resources } = await renderer.renderPage(opts.pages[i])
-    const content = pdf.addStreamObject('', ops)
-    pageObjects.push(
-      pdf.addObject(
-        `<< /Type /Page /Parent ${pdf.ref(pagesTree)} /MediaBox [0 0 ${pw} ${ph}] /Resources ${resources} /Contents ${pdf.ref(content)} >>`,
-      ),
-    )
+    if (opts.cropMarksAndBleed) {
+      const m = 36
+      const bleed = 9
+      const markLen = 18
+      const markGap = 6
+      const mw = pw + m * 2
+      const mh = ph + m * 2
+      const cropOps = [
+        `q 1 0 0 1 ${m} ${m} cm`,
+        ops,
+        'Q',
+        'q 0 0 0 RG 0.5 w',
+        // Bottom-left crop marks
+        `${m - markGap - markLen} ${m} m ${m - markGap} ${m} l S`,
+        `${m} ${m - markGap - markLen} m ${m} ${m - markGap} l S`,
+        // Bottom-right crop marks
+        `${m + pw + markGap} ${m} m ${m + pw + markGap + markLen} ${m} l S`,
+        `${m + pw} ${m - markGap - markLen} m ${m + pw} ${m - markGap} l S`,
+        // Top-left crop marks
+        `${m - markGap - markLen} ${m + ph} m ${m - markGap} ${m + ph} l S`,
+        `${m} ${m + ph + markGap} m ${m} ${m + ph + markGap + markLen} l S`,
+        // Top-right crop marks
+        `${m + pw + markGap} ${m + ph} m ${m + pw + markGap + markLen} ${m + ph} l S`,
+        `${m + pw} ${m + ph + markGap} m ${m + pw} ${m + ph + markGap + markLen} l S`,
+        'Q',
+      ].join('\n')
+      const content = pdf.addStreamObject('', cropOps)
+      pageObjects.push(
+        pdf.addObject(
+          `<< /Type /Page /Parent ${pdf.ref(pagesTree)} /MediaBox [0 0 ${mw} ${mh}] /TrimBox [${m} ${m} ${m + pw} ${m + ph}] /BleedBox [${m - bleed} ${m - bleed} ${m + pw + bleed} ${m + ph + bleed}] /Resources ${resources} /Contents ${pdf.ref(content)} >>`,
+        ),
+      )
+    } else {
+      const content = pdf.addStreamObject('', ops)
+      pageObjects.push(
+        pdf.addObject(
+          `<< /Type /Page /Parent ${pdf.ref(pagesTree)} /MediaBox [0 0 ${pw} ${ph}] /Resources ${resources} /Contents ${pdf.ref(content)} >>`,
+        ),
+      )
+    }
   }
   pdf.defineObject(
     pagesTree,

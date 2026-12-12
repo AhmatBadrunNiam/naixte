@@ -48,6 +48,34 @@ function triggerDownload(url: string, filename: string) {
   a.remove()
 }
 
+/**
+ * Parse a 1-based page selection spec like "1, 3-5" into sorted unique 0-based page indices.
+ * Returns null if the spec is empty or contains invalid / out-of-range tokens.
+ */
+export function parsePageRange(spec: string, totalPages: number): number[] | null {
+  const trimmed = spec.trim()
+  if (!trimmed || totalPages < 1) return null
+  const out = new Set<number>()
+  for (const part of trimmed.split(',')) {
+    const token = part.trim()
+    if (!token) return null
+    const dash = token.match(/^(\d+)\s*-\s*(\d+)$/)
+    if (dash) {
+      const start = parseInt(dash[1], 10)
+      const end = parseInt(dash[2], 10)
+      if (start < 1 || end < 1 || start > end || end > totalPages) return null
+      for (let p = start; p <= end; p++) out.add(p - 1)
+    } else if (/^\d+$/.test(token)) {
+      const p = parseInt(token, 10)
+      if (p < 1 || p > totalPages) return null
+      out.add(p - 1)
+    } else {
+      return null
+    }
+  }
+  return out.size > 0 ? Array.from(out).sort((a, b) => a - b) : null
+}
+
 const SCALES = [
   { id: 1, label: '1×', hint: 'Standard' },
   { id: 2, label: '2×', hint: 'High-res' },
@@ -90,7 +118,11 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const [format, setFormat] = useState<FormatId>('png')
   const [scale, setScale] = useState(2)
-  const [allPages, setAllPages] = useState(false)
+  const [pageMode, setPageMode] = useState<'current' | 'all' | 'custom'>('current')
+  const [customRange, setCustomRange] = useState('')
+  const [transparentBg, setTransparentBg] = useState(false)
+  const [quality, setQuality] = useState(92)
+  const [cropMarksAndBleed, setCropMarksAndBleed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
   const [progressLabel, setProgressLabel] = useState('')
@@ -154,7 +186,15 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   }, [])
 
   const base = sanitizeFilename(name)
-  const pageCount = allPages ? pages.length : 1
+  const parsedCustomIndices = pageMode === 'custom' ? parsePageRange(customRange, pages.length) : null
+  const selectedPageIndices =
+    pages.length <= 1 || pageMode === 'current'
+      ? [currentPage]
+      : pageMode === 'all'
+        ? pages.map((_, i) => i)
+        : (parsedCustomIndices ?? [])
+  const customRangeInvalid = pages.length > 1 && format !== 'mp4' && format !== 'gif' && pageMode === 'custom' && parsedCustomIndices === null
+  const pageCount = selectedPageIndices.length || 1
   const estWidth = canvasBridge.pageWidth * scale
   const estHeight = canvasBridge.pageHeight * scale
 
@@ -237,7 +277,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         // and images; speaker notes ride along as notes slides;
         // charts/tables/embeds/plugins fall back to PNG snapshots.
         // Pages render from DATA (the PDF posture — no stage flips).
-        const pagesToExport = allPages ? pages : [pages[currentPage]]
+        const pagesToExport = selectedPageIndices.map((idx) => pages[idx])
         await primePluginRenders(collectPluginElements(pagesToExport), 'export')
         const { inlineMediaImages } = await import('@/lib/svg-export')
         const inlined = await inlineMediaImages(pagesToExport)
@@ -266,15 +306,15 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         // v0.13 (P4): plugin renders are awaited FIRST (bounded by
         // the 10 s contract deadline) so their sanitized svg can be
         // embedded; missing plugins degrade to placeholder cards.
-        const pagesToExport = allPages ? pages : [pages[currentPage]]
+        const pagesToExport = selectedPageIndices.map((idx) => pages[idx])
         await primePluginRenders(collectPluginElements(pagesToExport), 'export')
         // v0.14 (D1): media-store images inline to data URLs so the
         // file is portable (deep-copy inside — the live pages untouched)
         const { inlineMediaImages } = await import('@/lib/svg-export')
         const inlined = await inlineMediaImages(pagesToExport)
-        const svgs = exportDesignToSVGs(inlined, canvasBridge.pageWidth, canvasBridge.pageHeight)
+        const svgs = exportDesignToSVGs(inlined, canvasBridge.pageWidth, canvasBridge.pageHeight, { transparentBg })
         for (let k = 0; k < svgs.length; k++) {
-          const suffix = svgs.length > 1 ? `-page-${(allPages ? 0 : currentPage) + k + 1}` : ''
+          const suffix = svgs.length > 1 ? `-page-${selectedPageIndices[k] + 1}` : ''
           downloadSVG(svgs[k], `${base}${suffix}.svg`)
           if (svgs.length > 1) await new Promise((r) => setTimeout(r, 380))
         }
@@ -291,7 +331,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         // capture, no page-flip waits); anything vectors can't express
         // (emoji, plugin renders, filtered images, shadows) falls back to
         // per-element raster strips at the chosen detail level.
-        const pagesToExport = allPages ? pages : [pages[currentPage]]
+        const pagesToExport = selectedPageIndices.map((idx) => pages[idx])
         await primePluginRenders(collectPluginElements(pagesToExport), 'export')
         const { inlineMediaImages } = await import('@/lib/svg-export')
         const inlined = await inlineMediaImages(pagesToExport)
@@ -302,6 +342,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           pages: inlined,
           pixelScale: scale,
           title: name,
+          cropMarksAndBleed,
           onProgress: (ratio, label) => {
             setProgress(Math.round(ratio * 100))
             setProgressLabel(label)
@@ -310,14 +351,16 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         downloadPdf(result, `${base}.pdf`)
         toast({
           title: `PDF downloaded (${result.pages} page${result.pages > 1 ? 's' : ''})`,
-          description: 'Vector text — selectable & searchable, fonts embedded when available.',
+          description: cropMarksAndBleed
+            ? 'Print-ready PDF with crop marks & bleed included.'
+            : 'Vector text — selectable & searchable, fonts embedded when available.',
         })
         onOpenChange(false)
         return
       }
       const mimeType =
         format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp'
-      const indices = allPages ? pages.map((_, i) => i) : [currentPage]
+      const indices = selectedPageIndices
       const savedPage = currentPage
       for (let k = 0; k < indices.length; k++) {
         const idx = indices[k]
@@ -329,7 +372,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         const url = await captureStage({
           pixelScale: scale,
           mimeType,
-          quality: format === 'webp' ? WEBP_QUALITY : 0.94,
+          quality: format === 'jpg' || format === 'webp' ? quality / 100 : WEBP_QUALITY,
+          transparentBg: format === 'png' && transparentBg,
         })
         // honest-degradation guard: if the browser handed back PNG
         // bytes despite the webp request, refuse rather than save a
@@ -552,14 +596,101 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             )}
           </div>
 
-          {pages.length > 1 && format !== 'mp4' && format !== 'gif' && (
+          {(format === 'png' || format === 'svg') && (
             <label className="flex items-center justify-between rounded-xl border border-black/10 px-4 py-3 cursor-pointer">
               <span className="text-sm font-medium">
-                {format === 'pdf' || format === 'pptx' ? 'Include all pages' : 'Download all pages'}
-                <span className="block text-[11px] text-muted-foreground font-normal">{format === 'pdf' || format === 'pptx' ? `${pages.length} pages in one ${format.toUpperCase()} file` : `${pages.length} files, one per page`}</span>
+                Transparent background
+                <span className="block text-[11px] text-muted-foreground font-normal">
+                  Omits page background fill for overlays and logos
+                </span>
               </span>
-              <input type="checkbox" checked={allPages} onChange={(e) => setAllPages(e.target.checked)} className="accent-[#00C4CC] h-4 w-4" />
+              <input
+                type="checkbox"
+                checked={transparentBg}
+                onChange={(e) => setTransparentBg(e.target.checked)}
+                className="accent-[#00C4CC] h-4 w-4"
+              />
             </label>
+          )}
+
+          {(format === 'jpg' || format === 'webp') && (
+            <div className="rounded-xl border border-black/10 px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between text-xs font-medium">
+                <span>Compression quality</span>
+                <span className="font-bold text-[#7D2AE8]">{quality}%</span>
+              </div>
+              <input
+                type="range"
+                min={50}
+                max={100}
+                step={2}
+                value={quality}
+                onChange={(e) => setQuality(parseInt(e.target.value, 10))}
+                className="w-full accent-[#00C4CC]"
+                aria-label="Compression quality"
+              />
+            </div>
+          )}
+
+          {format === 'pdf' && (
+            <label className="flex items-center justify-between rounded-xl border border-black/10 px-4 py-3 cursor-pointer">
+              <span className="text-sm font-medium">
+                Crop marks and bleed
+                <span className="block text-[11px] text-muted-foreground font-normal">
+                  Adds 0.5 in print margin, TrimBox, BleedBox, and corner crop marks
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={cropMarksAndBleed}
+                onChange={(e) => setCropMarksAndBleed(e.target.checked)}
+                className="accent-[#00C4CC] h-4 w-4"
+              />
+            </label>
+          )}
+
+          {pages.length > 1 && format !== 'mp4' && format !== 'gif' && (
+            <div className="rounded-xl border border-black/10 px-4 py-3 space-y-2.5">
+              <div className="text-xs font-semibold text-muted-foreground">Select pages</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { id: 'current', label: `Current (${currentPage + 1})` },
+                  { id: 'all', label: `All (${pages.length})` },
+                  { id: 'custom', label: 'Custom range' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPageMode(opt.id)}
+                    className={cn(
+                      'rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors',
+                      pageMode === opt.id
+                        ? 'border-[#00C4CC] bg-[#F0FBFC] text-[#0E3A40]'
+                        : 'border-black/10 text-muted-foreground hover:border-black/25'
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {pageMode === 'custom' && (
+                <div>
+                  <input
+                    type="text"
+                    value={customRange}
+                    onChange={(e) => setCustomRange(e.target.value)}
+                    placeholder={`e.g. 1, 3-${Math.min(5, pages.length)}`}
+                    aria-label="Custom page range"
+                    className="w-full rounded-lg border border-black/15 px-3 py-1.5 text-xs outline-none focus:border-[#00C4CC]"
+                  />
+                  {customRangeInvalid && (
+                    <p className="text-[11px] text-red-600 mt-1">
+                      Enter valid page numbers between 1 and {pages.length} (example: 1, 2-4).
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -574,7 +705,11 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button className="btn-brand-gradient gap-2 px-6" onClick={run} disabled={busy || (format === 'gif' && gifError !== null)}>
+          <Button
+            className="btn-brand-gradient gap-2 px-6"
+            onClick={run}
+            disabled={busy || (format === 'gif' && gifError !== null) || customRangeInvalid}
+          >
             {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
             {busy ? 'Exporting…' : format === 'gif' ? 'Download GIF' : `Download ${pageCount} ${format.toUpperCase()}`}
           </Button>

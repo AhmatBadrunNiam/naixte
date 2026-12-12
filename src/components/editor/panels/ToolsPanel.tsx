@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Brush, Eraser, MousePointer2, BringToFront, SendToBack, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, AlignVerticalJustifyCenter, AlignHorizontalJustifyCenter, FlipHorizontal2, FlipVertical2, Palette, Layers as LayersIcon } from 'lucide-react'
+import { Brush, Eraser, Highlighter, MousePointer2, PenTool, BringToFront, SendToBack, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, AlignVerticalJustifyCenter, AlignHorizontalJustifyCenter, FlipHorizontal2, FlipVertical2, Palette, Layers as LayersIcon } from 'lucide-react'
 import { useEditorStore, selectedElements, currentPageData } from '@/store/editor-store'
 import { PanelShell } from './panel-shell'
 import { BackgroundPanel } from './BackgroundPanel'
@@ -56,44 +56,83 @@ function DrawTab() {
   const tool = useEditorStore((s) => s.tool)
   const setTool = useEditorStore((s) => s.setTool)
   const editingMode = useEditorStore((s) => s.editingMode)
+  const drawBrush = useEditorStore((s) => s.drawBrush)
+  const setDrawBrush = useEditorStore((s) => s.setDrawBrush)
   const drawColor = useEditorStore((s) => s.drawColor)
   const setDrawColor = useEditorStore((s) => s.setDrawColor)
   const drawSize = useEditorStore((s) => s.drawSize)
   const setDrawSize = useEditorStore((s) => s.setDrawSize)
+  const drawOpacity = useEditorStore((s) => s.drawOpacity)
+  const setDrawOpacity = useEditorStore((s) => s.setDrawOpacity)
 
   const swatches = ['#FFFFFF', '#0F1015', '#7630D7', '#02C0CC', '#FF5C8A', '#FFD166', '#22C55E', '#3B82F6', '#F97316', '#EF4444']
+  const brushes = [
+    { id: 'pen' as const, label: 'Pen', icon: PenTool },
+    { id: 'marker' as const, label: 'Marker', icon: Brush },
+    { id: 'highlighter' as const, label: 'Highlight', icon: Highlighter },
+  ]
 
   return (
     <div className="p-4 space-y-4">
-      {/* v0.11.6 (F3): setTool now leaves read-only viewing too, so the
-          toggle always works — say so instead of showing Draw "pressed"
-          over a read-only canvas with no explanation */}
       {editingMode === 'viewing' && (
         <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11.5px] leading-relaxed text-white/60">
-          Viewing mode is read-only — picking a tool resumes editing.
+          Viewing mode is read-only. Picking a drawing tool resumes editing.
         </p>
       )}
-      <div className="flex gap-2">
+      <div className="grid grid-cols-3 gap-1.5">
         <button
           onClick={() => setTool('draw')}
           className={cn(
-            'flex-1 h-11 rounded-xl border font-semibold text-[13px] flex items-center justify-center gap-2 transition-colors',
+            'h-10 rounded-xl border font-semibold text-[12px] flex items-center justify-center gap-1.5 transition-colors',
             tool === 'draw' ? 'bg-[#7630D7] border-transparent text-white' : 'bg-white/[0.05] border-white/10 text-white/70 hover:bg-white/10'
           )}
           aria-pressed={tool === 'draw'}
         >
-          <Brush size={15} /> Draw
+          <Brush size={14} /> Draw
+        </button>
+        <button
+          onClick={() => setTool('erase')}
+          className={cn(
+            'h-10 rounded-xl border font-semibold text-[12px] flex items-center justify-center gap-1.5 transition-colors',
+            tool === 'erase' ? 'bg-[#EC4899] border-transparent text-white' : 'bg-white/[0.05] border-white/10 text-white/70 hover:bg-white/10'
+          )}
+          aria-pressed={tool === 'erase'}
+        >
+          <Eraser size={14} /> Erase
         </button>
         <button
           onClick={() => setTool('select')}
           className={cn(
-            'flex-1 h-11 rounded-xl border font-semibold text-[13px] flex items-center justify-center gap-2 transition-colors',
-            tool === 'select' ? 'bg-[#7630D7] border-transparent text-white' : 'bg-white/[0.05] border-white/10 text-white/70 hover:bg-white/10'
+            'h-10 rounded-xl border font-semibold text-[12px] flex items-center justify-center gap-1.5 transition-colors',
+            tool === 'select' ? 'bg-[#02C0CC] border-transparent text-[#0E1525]' : 'bg-white/[0.05] border-white/10 text-white/70 hover:bg-white/10'
           )}
           aria-pressed={tool === 'select'}
         >
-          <MousePointer2 size={15} /> Select
+          <MousePointer2 size={14} /> Select
         </button>
+      </div>
+
+      <div>
+        <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Brush style</h4>
+        <div className="grid grid-cols-3 gap-1.5">
+          {brushes.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              onClick={() => setDrawBrush(b.id)}
+              className={cn(
+                'flex flex-col items-center gap-1 rounded-xl border py-2 text-[11px] font-semibold transition-colors',
+                tool === 'draw' && drawBrush === b.id
+                  ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white'
+                  : 'border-white/10 bg-white/[0.03] text-white/65 hover:border-white/25 hover:text-white'
+              )}
+              aria-pressed={tool === 'draw' && drawBrush === b.id}
+            >
+              <b.icon size={15} />
+              {b.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div>
@@ -122,27 +161,47 @@ function DrawTab() {
         </label>
       </div>
 
-      <div>
-        <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Brush size — {drawSize}px</h4>
-        <input
-          type="range"
-          min={1}
-          max={48}
-          value={drawSize}
-          onChange={(e) => setDrawSize(parseInt(e.target.value, 10))}
-          className="w-full accent-[#7630D7]"
-          aria-label="Brush size"
-        />
-        <div className="mt-2 h-10 rounded-xl bg-white/[0.05] flex items-center justify-center">
-          <div className="rounded-full bg-white" style={{ width: Math.min(drawSize, 36), height: Math.min(drawSize, 36) }} />
+      <div className="space-y-3">
+        <div>
+          <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Weight: {drawSize}px</h4>
+          <input
+            type="range"
+            min={1}
+            max={48}
+            value={drawSize}
+            onChange={(e) => setDrawSize(parseInt(e.target.value, 10))}
+            className="w-full accent-[#7630D7]"
+            aria-label="Brush size"
+          />
+        </div>
+        <div>
+          <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Opacity: {Math.round(drawOpacity * 100)}%</h4>
+          <input
+            type="range"
+            min={10}
+            max={100}
+            step={2}
+            value={Math.round(drawOpacity * 100)}
+            onChange={(e) => setDrawOpacity(parseInt(e.target.value, 10) / 100)}
+            className="w-full accent-[#02C0CC]"
+            aria-label="Brush opacity"
+          />
+        </div>
+        <div className="h-12 rounded-xl bg-white/[0.06] flex items-center justify-center">
+          <div
+            className={drawBrush === 'highlighter' ? 'rounded-sm' : 'rounded-full'}
+            style={{
+              width: drawBrush === 'highlighter' ? Math.min(Math.max(drawSize * 1.4, 18), 52) : Math.min(drawSize, 36),
+              height: Math.min(drawSize, 36),
+              background: drawColor,
+              opacity: drawOpacity,
+            }}
+          />
         </div>
       </div>
 
-      <p className="text-[11px] text-white/40 leading-relaxed">
-        Drag on the canvas to sketch. Each stroke becomes an editable path element — recolor, resize or layer it like any element.
-      </p>
-      <p className="text-[11px] text-white/40 flex items-center gap-1.5">
-        <Eraser size={12} /> Use Select then Delete to erase strokes.
+      <p className="text-[11px] text-white/45 leading-relaxed">
+        Drag on the canvas to sketch with Pen, Marker, or Highlighter. Switch to Erase and drag over any drawn stroke to remove it.
       </p>
     </div>
   )

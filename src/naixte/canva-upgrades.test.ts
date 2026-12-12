@@ -1,0 +1,213 @@
+import { describe, expect, it, beforeEach } from 'vitest'
+import { exportPageToSVG } from '@/lib/svg-export'
+import { exportDesignToPdf } from '@/lib/pdf-export'
+import {
+  createShapeElement,
+  createStrokeElement,
+  createTextElement,
+  type PageData,
+  type ShapeElement,
+  type TextElement,
+} from '@/lib/types'
+import { useEditorStore } from '@/store/editor-store'
+import { addPhotoGrid, PHOTO_GRID_PRESETS } from '@/components/editor/add-element'
+import { parsePageRange } from '@/components/editor/ExportDialog'
+
+describe('Canva parity upgrades', () => {
+  beforeEach(() => {
+    const now = new Date().toISOString()
+    useEditorStore.getState().loadDesign({
+      id: 'test-canva-upgrades',
+      name: 'Canva Upgrades Test',
+      width: 1000,
+      height: 800,
+      thumbnail: '',
+      source: 'user',
+      createdAt: now,
+      updatedAt: now,
+      pages: [
+        {
+          id: 'p1',
+          background: { type: 'solid', color: '#FFFFFF' },
+          elements: [],
+        },
+      ],
+    })
+  })
+
+  it('exports SVG with transparentBg, per-corner radii path, blend mode, and square stroke cap', () => {
+    const rect = createShapeElement('rect', {
+      x: 40,
+      y: 40,
+      width: 240,
+      height: 120,
+      fill: '#7630D7',
+      cornerRadius: 20,
+      cornerRadii: [20, 4, 24, 0],
+      blendMode: 'multiply',
+    })
+    const stroke = createStrokeElement({
+      x: 100,
+      y: 220,
+      points: [0, 0, 120, 40],
+      stroke: '#FFE066',
+      strokeWidth: 28,
+      opacity: 0.38,
+      lineCap: 'square',
+    })
+    const page: PageData = {
+      id: 'p-svg',
+      background: { type: 'solid', color: '#FAFAFA' },
+      elements: [rect, stroke],
+    }
+
+    const opaqueSvg = exportPageToSVG(page, 1000, 800)
+    expect(opaqueSvg).toContain('fill="#FAFAFA"')
+
+    const transparentSvg = exportPageToSVG(page, 1000, 800, { transparentBg: true })
+    expect(transparentSvg).not.toContain('fill="#FAFAFA"')
+    expect(transparentSvg).toContain('<path d="M 60.0 40.0')
+    expect(transparentSvg).toContain('A 24.0 24.0 0 0 1 256.0 160.0')
+    expect(transparentSvg).toContain('mix-blend-mode:multiply')
+    expect(transparentSvg).toContain('stroke-linecap="square"')
+  })
+
+  it('exports print-ready PDF with Crop Marks, TrimBox, BleedBox, and expanded MediaBox', async () => {
+    const page: PageData = {
+      id: 'p-pdf',
+      background: { type: 'solid', color: '#FFFFFF' },
+      elements: [
+        createShapeElement('rect', { x: 50, y: 50, width: 200, height: 100, fill: '#02C0CC' }),
+      ],
+    }
+
+    const plain = await exportDesignToPdf({
+      designWidth: 800,
+      designHeight: 600,
+      pages: [page],
+    })
+    const plainText = new TextDecoder('latin1').decode(await plain.blob.arrayBuffer())
+    expect(plainText).not.toContain('/TrimBox')
+
+    const printPdf = await exportDesignToPdf({
+      designWidth: 800,
+      designHeight: 600,
+      pages: [page],
+      cropMarksAndBleed: true,
+    })
+    const printText = new TextDecoder('latin1').decode(await printPdf.blob.arrayBuffer())
+    expect(printText).toContain('/TrimBox [36 36 836 636]')
+    expect(printText).toContain('/BleedBox [27 27 845 645]')
+    expect(printText).toContain('/MediaBox [0 0 872 672]')
+    expect(printText).toContain('q 0 0 0 RG 0.5 w')
+  })
+
+  it('inserts multi-slot Photo Grids with custom gap & corner radius and undoes atomically', () => {
+    expect(PHOTO_GRID_PRESETS.length).toBe(10)
+    for (const preset of PHOTO_GRID_PRESETS) {
+      expect(preset.cells.length).toBeGreaterThanOrEqual(2)
+      for (const [cx, cy, cw, ch] of preset.cells) {
+        expect(cx).toBeGreaterThanOrEqual(0)
+        expect(cy).toBeGreaterThanOrEqual(0)
+        expect(cw).toBeGreaterThan(0)
+        expect(ch).toBeGreaterThan(0)
+        expect(cx + cw).toBeLessThanOrEqual(1.001)
+        expect(cy + ch).toBeLessThanOrEqual(1.001)
+      }
+    }
+
+    const created = addPhotoGrid('2x2', { gap: 20, radius: 14 })
+    expect(created).toHaveLength(4)
+    const st = useEditorStore.getState()
+    expect(st.pages[0].elements).toHaveLength(4)
+    expect(st.selectedIds).toHaveLength(4)
+    for (const el of st.pages[0].elements) {
+      expect(el.type).toBe('frame')
+      if (el.type === 'frame') {
+        expect(el.radius).toBe(14)
+      }
+    }
+    // Verify non-overlapping horizontal gap between top-left and top-right cells
+    const [tl, tr] = created
+    expect(tr.x - (tl.x + tl.width)).toBe(20)
+
+    // Single undo removes all 4 cells cleanly
+    st.undo()
+    expect(useEditorStore.getState().pages[0].elements).toHaveLength(0)
+  })
+
+  it('parses custom export page ranges accurately and rejects invalid inputs', () => {
+    expect(parsePageRange('1, 3-5', 6)).toEqual([0, 2, 3, 4])
+    expect(parsePageRange('4, 2-3, 2', 5)).toEqual([1, 2, 3])
+    expect(parsePageRange(' 2 ', 5)).toEqual([1])
+    expect(parsePageRange('', 5)).toBeNull()
+    expect(parsePageRange('0', 5)).toBeNull()
+    expect(parsePageRange('6', 5)).toBeNull()
+    expect(parsePageRange('4-2', 5)).toBeNull()
+    expect(parsePageRange('1, abc', 5)).toBeNull()
+    expect(parsePageRange('1,,2', 5)).toBeNull()
+  })
+
+  it('supports Multi-Brush presets, Eraser tool, Print Guides, and Format Painter for new style fields', () => {
+    const store = useEditorStore.getState()
+
+    store.setDrawBrush('highlighter')
+    expect(useEditorStore.getState().tool).toBe('draw')
+    expect(useEditorStore.getState().drawBrush).toBe('highlighter')
+    expect(useEditorStore.getState().drawSize).toBe(28)
+    expect(useEditorStore.getState().drawOpacity).toBeCloseTo(0.38, 2)
+
+    store.setTool('erase')
+    expect(useEditorStore.getState().tool).toBe('erase')
+
+    expect(useEditorStore.getState().showMargins).toBe(false)
+    expect(useEditorStore.getState().showBleed).toBe(false)
+    store.toggleMargins()
+    store.toggleBleed()
+    expect(useEditorStore.getState().showMargins).toBe(true)
+    expect(useEditorStore.getState().showBleed).toBe(true)
+
+    // Format Painter (Copy style) carries blendMode, cornerRadii, and custom text effect params
+    const srcText = createTextElement({
+      text: 'Source',
+      effect: 'shadow',
+      effectColor: '#FF5C8A',
+      effectOffset: 72,
+      effectDirection: 135,
+      effectBlur: 40,
+      blendMode: 'overlay',
+    })
+    const dstText = createTextElement({ text: 'Target' })
+    const srcShape = createShapeElement('rect', {
+      cornerRadius: 16,
+      cornerRadii: [24, 8, 24, 8],
+      blendMode: 'multiply',
+    })
+    const dstShape = createShapeElement('rect', { cornerRadius: 0 })
+
+    store.addElement(srcText)
+    store.addElement(dstText)
+    store.addElement(srcShape)
+    store.addElement(dstShape)
+
+    useEditorStore.getState().setSelection([srcText.id])
+    useEditorStore.getState().copyStyleFromSelection()
+    useEditorStore.getState().applyCopiedStyleTo(dstText.id)
+
+    const updatedText = useEditorStore.getState().pages[0].elements.find((e) => e.id === dstText.id) as TextElement
+    expect(updatedText.effect).toBe('shadow')
+    expect(updatedText.effectColor).toBe('#FF5C8A')
+    expect(updatedText.effectOffset).toBe(72)
+    expect(updatedText.effectDirection).toBe(135)
+    expect(updatedText.effectBlur).toBe(40)
+    expect(updatedText.blendMode).toBe('overlay')
+
+    useEditorStore.getState().setSelection([srcShape.id])
+    useEditorStore.getState().copyStyleFromSelection()
+    useEditorStore.getState().applyCopiedStyleTo(dstShape.id)
+
+    const updatedShape = useEditorStore.getState().pages[0].elements.find((e) => e.id === dstShape.id) as ShapeElement
+    expect(updatedShape.cornerRadii).toEqual([24, 8, 24, 8])
+    expect(updatedShape.blendMode).toBe('multiply')
+  })
+})

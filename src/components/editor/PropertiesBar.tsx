@@ -14,7 +14,7 @@ import {
   BarChart3, LineChart, PieChart, ScatterChart, List, ListOrdered, Languages, Shrink, Hexagon, Shapes, Zap, PaintRoller, Image as ImageIcon, X,
 } from 'lucide-react'
 import { useEditorStore, selectedElements, currentPageData } from '@/store/editor-store'
-import type { AudioElement, ChartElement, ChartSeries, ConnectorRouting, EmbedElement, FrameElement, GroupElement, ImageElement, LineElement, LineEndCap, PluginElement, ShapeElement, StickerElement, StrokeDashStyle, TableElement, TextElement, VideoElement, AnyElement, FrameShape, ChartKind } from '@/lib/types'
+import type { AudioElement, BlendMode, ChartElement, ChartSeries, ConnectorRouting, EmbedElement, FrameElement, GroupElement, ImageElement, LineElement, LineEndCap, PluginElement, ShapeElement, StickerElement, StrokeDashStyle, TableElement, TextElement, VideoElement, AnyElement, FrameShape, ChartKind } from '@/lib/types'
 import { effectiveDashStyle, effectiveEndCap, effectiveStartCap, toSmartPatch } from '@/lib/connectors'
 import { extractGroupColors } from '@/lib/canva-power-ops'
 import { FRAME_SHAPES, isGroup, CHART_KINDS, CHART_KIND_LABELS, createImageElement } from '@/lib/types'
@@ -370,23 +370,12 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
             </div>
           </ToolbarPopover>
 
-          {/* transparency */}
-          <ToolbarPopover
-            trigger={(open) => (
-              <button className="cv-tbtn" data-active={open} aria-label="Transparency" title="Transparency">
-                <Percent size={14} />
-              </button>
-            )}
-          >
-            <SliderRow label="Transparency" value={Math.round(text.opacity * 100)} min={0} max={100} step={1}
-              onChange={(v) => updateLive(ids, { opacity: v / 100 })}
-              onCommit={() => update(ids, { opacity: text.opacity })}
-              format={(v) => `${100 - v}% transparent`} />
-          </ToolbarPopover>
+          {/* transparency + blend mode */}
+          <TransparencyBlendPopover el={text} ids={ids} />
 
           {/* effects */}
-          <ToolbarPopover width={264} trigger={(open) => (
-            <button className="cv-tbtn gap-1 !px-2.5" data-active={open} aria-label="Effects" title="Effects">
+          <ToolbarPopover width={276} trigger={(open) => (
+            <button className="cv-tbtn gap-1 !px-2.5" data-active={open || (text.effect && text.effect !== 'none')} aria-label="Effects" title="Effects">
               <Sparkles size={14} /> <span className="text-[12px] hidden lg:inline">Effects</span>
             </button>
           )}>
@@ -407,14 +396,111 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
                 </button>
               ))}
             </div>
-            {text.effect === 'background' && (
-              <div className="mt-2.5 border-t border-white/[0.08] pt-2.5">
-                <div className="text-[11px] text-white/60 mb-1.5 font-medium">Background block</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {['#EFEFEF', '#7630D7', '#00C4CC', '#FF5C8A', '#1F2226', '#FFE066'].map((c) => (
-                    <button key={c} className="cv-swatch h-6 w-6" style={{ background: c }} onClick={() => update(ids, { effectBackground: c })} data-selected={text.effectBackground === c} aria-label={`Background ${c}`} />
-                  ))}
+            {text.effect && text.effect !== 'none' && (
+              <div className="mt-2.5 border-t border-white/[0.08] pt-2.5 space-y-2.5">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] text-white/70 font-medium">
+                      {text.effect === 'background' ? 'Background color' : 'Effect color'}
+                    </span>
+                    <input
+                      type="color"
+                      value={
+                        (text.effect === 'background' ? text.effectBackground : text.effectColor)?.startsWith('#')
+                          ? (text.effect === 'background' ? text.effectBackground : text.effectColor)!
+                          : '#7630D7'
+                      }
+                      onChange={(e) => {
+                        const patch = text.effect === 'background' ? { effectBackground: e.target.value } : { effectColor: e.target.value }
+                        update(ids, patch)
+                      }}
+                      className="h-5 w-7 rounded border border-white/20 bg-transparent cursor-pointer"
+                      aria-label="Custom effect color"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['#000000', '#FFFFFF', '#EFEFEF', '#7630D7', '#02C0CC', '#FF5C8A', '#FFE066', '#1F2226'].map((c) => {
+                      const active = text.effect === 'background' ? text.effectBackground === c : text.effectColor === c
+                      return (
+                        <button
+                          key={c}
+                          className="cv-swatch h-6 w-6"
+                          style={{ background: c }}
+                          onClick={() => update(ids, text.effect === 'background' ? { effectBackground: c } : { effectColor: c })}
+                          data-selected={active}
+                          aria-label={`Effect color ${c}`}
+                        />
+                      )
+                    })}
+                  </div>
                 </div>
+                {(text.effect === 'outline' || text.effect === 'hollow') && (
+                  <SliderRow
+                    label="Thickness"
+                    value={text.effectThickness ?? 50}
+                    min={1}
+                    max={100}
+                    step={1}
+                    onChange={(v) => updateLive(ids, { effectThickness: v })}
+                    onCommit={() => update(ids, { effectThickness: text.effectThickness ?? 50 })}
+                  />
+                )}
+                {(text.effect === 'shadow' || text.effect === 'echo' || text.effect === 'splice') && (
+                  <SliderRow
+                    label="Offset"
+                    value={text.effectOffset ?? 50}
+                    min={0}
+                    max={100}
+                    step={1}
+                    onChange={(v) => updateLive(ids, { effectOffset: v })}
+                    onCommit={() => update(ids, { effectOffset: text.effectOffset ?? 50 })}
+                  />
+                )}
+                {(text.effect === 'shadow' || text.effect === 'echo') && (
+                  <SliderRow
+                    label="Direction"
+                    value={text.effectDirection ?? 90}
+                    min={-180}
+                    max={180}
+                    step={5}
+                    onChange={(v) => updateLive(ids, { effectDirection: v })}
+                    onCommit={() => update(ids, { effectDirection: text.effectDirection ?? 90 })}
+                    format={(v) => `${v}°`}
+                  />
+                )}
+                {(text.effect === 'shadow' || text.effect === 'lift' || text.effect === 'neon' || text.effect === 'glow') && (
+                  <SliderRow
+                    label="Blur"
+                    value={text.effectBlur ?? 50}
+                    min={0}
+                    max={100}
+                    step={1}
+                    onChange={(v) => updateLive(ids, { effectBlur: v })}
+                    onCommit={() => update(ids, { effectBlur: text.effectBlur ?? 50 })}
+                  />
+                )}
+                {text.effect === 'background' && (
+                  <>
+                    <SliderRow
+                      label="Spread"
+                      value={text.effectSpread ?? 30}
+                      min={0}
+                      max={100}
+                      step={1}
+                      onChange={(v) => updateLive(ids, { effectSpread: v })}
+                      onCommit={() => update(ids, { effectSpread: text.effectSpread ?? 30 })}
+                    />
+                    <SliderRow
+                      label="Roundness"
+                      value={text.effectRoundness ?? 30}
+                      min={0}
+                      max={100}
+                      step={1}
+                      onChange={(v) => updateLive(ids, { effectRoundness: v })}
+                      onCommit={() => update(ids, { effectRoundness: text.effectRoundness ?? 30 })}
+                    />
+                  </>
+                )}
               </div>
             )}
           </ToolbarPopover>
@@ -468,7 +554,7 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
                     ))}
                   </div>
                 </div>
-                {shape.type === 'rect' && <SliderRow label="Corner radius" value={shape.cornerRadius} min={0} max={Math.round(shape.width / 2)} step={1} onChange={(v) => updateLive(ids, { cornerRadius: v })} onCommit={() => update(ids, { cornerRadius: shape.cornerRadius })} />}
+                {shape.type === 'rect' && <CornerRadiusControl shape={shape} ids={ids} />}
               </ToolbarPopover>
               {shape.type !== 'path' && (
                 <ToolbarPopover
@@ -765,16 +851,8 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
             )
           })()}
           {(shape || sticker) && <ReplaceElementPopover el={first} />}
-          <ToolbarPopover trigger={(open) => (
-            <button className="cv-tbtn" data-active={open} aria-label="Transparency" title="Transparency">
-              <Percent size={14} />
-            </button>
-          )}>
-            <SliderRow label="Transparency" value={Math.round(first.opacity * 100)} min={0} max={100} step={1}
-              onChange={(v) => updateLive(ids, { opacity: v / 100 })}
-              onCommit={() => update(ids, { opacity: first.opacity })}
-              format={(v) => `${100 - v}% transparent`} />
-          </ToolbarPopover>
+          {(shape || group || sticker) && <ElementShadowPopover el={first} ids={ids} />}
+          <TransparencyBlendPopover el={first} ids={ids} />
           <Divider />
           <PositionPopover ids={ids} count={1} element={first} />
         </>
@@ -788,7 +866,7 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
           </TBtn>
           <ImageFlipPopover el={image} ids={ids} />
           <ImageBorderRadiusPopover el={image} ids={ids} />
-          <ImageShadowPopover el={image} ids={ids} />
+          <ElementShadowPopover el={image} ids={ids} />
           {/* v0.18 (Wave 3): shape masks */}
           <MaskPopover el={image} ids={ids} />
           <ImageAdjustPopover el={image} ids={ids} />
@@ -804,16 +882,7 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
           <AltTextPopover el={image} />
           <Divider />
           <ImageFilterPopover el={image} ids={ids} />
-          <ToolbarPopover trigger={(open) => (
-            <button className="cv-tbtn" data-active={open} aria-label="Transparency" title="Transparency">
-              <Percent size={14} />
-            </button>
-          )}>
-            <SliderRow label="Transparency" value={Math.round(image.opacity * 100)} min={0} max={100} step={1}
-              onChange={(v) => updateLive(ids, { opacity: v / 100 })}
-              onCommit={() => update(ids, { opacity: image.opacity })}
-              format={(v) => `${100 - v}% transparent`} />
-          </ToolbarPopover>
+          <TransparencyBlendPopover el={image} ids={ids} />
           {/* v0.16.4 (A4): durable stock-photo attribution — same pattern
               as the R6 video credit. User uploads show nothing. */}
           {image.credit ? (
@@ -837,6 +906,8 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
             <Table2 size={13} /> Table
           </span>
           <TableToolbar table={table} ids={ids} />
+          <ElementShadowPopover el={table} ids={ids} />
+          <TransparencyBlendPopover el={table} ids={ids} />
           <Divider />
           <PositionPopover ids={ids} count={1} element={first} />
         </>
@@ -847,6 +918,8 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
           </span>
           <ReplaceElementPopover el={frame} />
           <FrameToolbar frame={frame} ids={ids} />
+          <ElementShadowPopover el={frame} ids={ids} />
+          <TransparencyBlendPopover el={frame} ids={ids} />
           <Divider />
           <PositionPopover ids={ids} count={1} element={first} />
         </>
@@ -856,16 +929,7 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
             <ExternalLink size={13} /> {embed.kind} card
           </span>
           <EmbedToolbar embed={embed} ids={ids} />
-          <ToolbarPopover trigger={(open) => (
-            <button className="cv-tbtn" data-active={open} aria-label="Transparency" title="Transparency">
-              <Percent size={14} />
-            </button>
-          )}>
-            <SliderRow label="Transparency" value={Math.round(embed.opacity * 100)} min={0} max={100} step={1}
-              onChange={(v) => updateLive(ids, { opacity: v / 100 })}
-              onCommit={() => update(ids, { opacity: embed.opacity })}
-              format={(v) => `${100 - v}% transparent`} />
-          </ToolbarPopover>
+          <TransparencyBlendPopover el={embed} ids={ids} />
           <Divider />
           <PositionPopover ids={ids} count={1} element={first} />
         </>
@@ -875,6 +939,8 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
             <BarChart3 size={13} /> {CHART_KIND_LABELS[chart.kind]}
           </span>
           <ChartToolbar chart={chart} ids={ids} />
+          <ElementShadowPopover el={chart} ids={ids} />
+          <TransparencyBlendPopover el={chart} ids={ids} />
           <Divider />
           <PositionPopover ids={ids} count={1} element={first} />
         </>
@@ -2439,8 +2505,150 @@ function ImageBorderRadiusPopover({ el, ids }: { el: ImageElement; ids: string[]
   )
 }
 
-/** Feature 9: Drop Shadow popover for ImageElement */
-function ImageShadowPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
+const BLEND_MODES: { id: BlendMode; label: string }[] = [
+  { id: 'source-over', label: 'Normal' },
+  { id: 'multiply', label: 'Multiply' },
+  { id: 'screen', label: 'Screen' },
+  { id: 'overlay', label: 'Overlay' },
+  { id: 'darken', label: 'Darken' },
+  { id: 'lighten', label: 'Lighten' },
+  { id: 'soft-light', label: 'Soft Light' },
+]
+
+/** Transparency + Layer Blend Mode popover for any element */
+function TransparencyBlendPopover({ el, ids }: { el: AnyElement; ids: string[] }) {
+  const update = useEditorStore((s) => s.updateElements)
+  const updateLive = useEditorStore((s) => s.updateElementsLive)
+  const currentMode: BlendMode = el.blendMode ?? 'source-over'
+
+  return (
+    <ToolbarPopover
+      width={248}
+      trigger={(open) => (
+        <button
+          className="cv-tbtn"
+          data-active={open || currentMode !== 'source-over'}
+          aria-label="Transparency and blend mode"
+          title="Transparency & Blend Mode"
+        >
+          <Percent size={14} />
+        </button>
+      )}
+    >
+      <div className="space-y-3">
+        <SliderRow
+          label="Transparency"
+          value={Math.round(el.opacity * 100)}
+          min={0}
+          max={100}
+          step={1}
+          onChange={(v) => updateLive(ids, { opacity: v / 100 })}
+          onCommit={() => update(ids, { opacity: el.opacity })}
+          format={(v) => `${100 - v}% transparent`}
+        />
+        <div className="border-t border-white/[0.08] pt-2.5">
+          <div className="text-[11px] font-medium text-white/65 mb-1.5">Blend mode</div>
+          <div className="grid grid-cols-2 gap-1">
+            {BLEND_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => update(ids, { blendMode: m.id === 'source-over' ? undefined : m.id })}
+                className={cn(
+                  'rounded-md border px-2 py-1 text-[10.5px] font-medium text-left transition-colors',
+                  currentMode === m.id
+                    ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white'
+                    : 'border-white/10 text-white/65 hover:border-white/25 hover:text-white'
+                )}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </ToolbarPopover>
+  )
+}
+
+/** Uniform or independent 4-corner rounding for rectangle shapes */
+function CornerRadiusControl({ shape, ids }: { shape: ShapeElement; ids: string[] }) {
+  const update = useEditorStore((s) => s.updateElements)
+  const updateLive = useEditorStore((s) => s.updateElementsLive)
+  const maxR = Math.max(0, Math.round(Math.min(shape.width, shape.height) / 2))
+  const isCustom = Array.isArray(shape.cornerRadii)
+  const radii: [number, number, number, number] = shape.cornerRadii ?? [
+    shape.cornerRadius,
+    shape.cornerRadius,
+    shape.cornerRadius,
+    shape.cornerRadius,
+  ]
+
+  const setCorner = (idx: 0 | 1 | 2 | 3, val: number) => {
+    const clamped = Math.max(0, Math.min(maxR, Math.round(val) || 0))
+    const next: [number, number, number, number] = [...radii] as [number, number, number, number]
+    next[idx] = clamped
+    update(ids, { cornerRadii: next, cornerRadius: next[0] })
+  }
+
+  return (
+    <div className="mt-1 space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] text-white/60">Corner rounding</span>
+        <div className="flex rounded-md border border-white/10 bg-white/[0.04] p-0.5 text-[10px]">
+          <button
+            type="button"
+            onClick={() => update(ids, { cornerRadii: undefined, cornerRadius: radii[0] })}
+            className={cn('px-1.5 py-0.5 rounded font-semibold transition-colors', !isCustom ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white')}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            onClick={() => update(ids, { cornerRadii: radii })}
+            className={cn('px-1.5 py-0.5 rounded font-semibold transition-colors', isCustom ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white')}
+          >
+            4 corners
+          </button>
+        </div>
+      </div>
+      {!isCustom ? (
+        <SliderRow
+          label="Radius"
+          value={shape.cornerRadius}
+          min={0}
+          max={maxR}
+          step={1}
+          onChange={(v) => updateLive(ids, { cornerRadius: v, cornerRadii: undefined })}
+          onCommit={() => update(ids, { cornerRadius: shape.cornerRadius, cornerRadii: undefined })}
+        />
+      ) : (
+        <div className="grid grid-cols-2 gap-1.5">
+          {(['TL', 'TR', 'BL', 'BR'] as const).map((lbl) => {
+            const idx: 0 | 1 | 2 | 3 = lbl === 'TL' ? 0 : lbl === 'TR' ? 1 : lbl === 'BR' ? 2 : 3
+            return (
+              <label key={lbl} className="flex items-center justify-between rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-[10.5px] text-white/70">
+                <span>{lbl}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={maxR}
+                  value={radii[idx]}
+                  onChange={(e) => setCorner(idx, parseInt(e.target.value, 10))}
+                  className="w-12 bg-transparent text-right text-white font-semibold outline-none"
+                  aria-label={`Corner radius ${lbl}`}
+                />
+              </label>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Universal Drop Shadow popover for Images, Shapes, Groups, Stickers, Frames, Tables, Charts */
+function ElementShadowPopover({ el, ids }: { el: AnyElement; ids: string[] }) {
   const update = useEditorStore((s) => s.updateElements)
   const updateLive = useEditorStore((s) => s.updateElementsLive)
   const sh = el.shadow ?? { enabled: false, color: 'rgba(0,0,0,0.35)', blur: 18, offsetX: 0, offsetY: 8 }
@@ -2453,13 +2661,13 @@ function ImageShadowPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
 
   return (
     <ToolbarPopover
-      width={248}
+      width={256}
       trigger={(open) => (
         <button
           className="cv-tbtn gap-1 !px-2"
           data-active={open || sh.enabled}
           data-testid="image-shadow-btn"
-          aria-label="Image shadow"
+          aria-label="Drop shadow"
           title="Drop Shadow"
         >
           <Sparkles size={13} />
@@ -2483,6 +2691,31 @@ function ImageShadowPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
         </div>
         {sh.enabled && (
           <>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11px] text-white/65">Color</span>
+                <input
+                  type="color"
+                  value={sh.color.startsWith('#') ? sh.color : '#000000'}
+                  onChange={(e) => patchShadow({ color: e.target.value }, true)}
+                  className="h-5 w-7 rounded border border-white/20 bg-transparent cursor-pointer"
+                  aria-label="Custom shadow color"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {['rgba(0,0,0,0.35)', '#0F172A', '#7630D7', '#02C0CC', '#EC4899', '#F97316'].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className="cv-swatch h-5 w-5"
+                    style={{ background: c }}
+                    onClick={() => patchShadow({ color: c }, true)}
+                    data-selected={sh.color === c}
+                    aria-label={`Shadow color ${c}`}
+                  />
+                ))}
+              </div>
+            </div>
             <SliderRow
               label="Blur"
               value={Math.round(sh.blur)}

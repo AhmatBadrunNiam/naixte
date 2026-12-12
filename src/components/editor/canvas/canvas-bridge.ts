@@ -44,6 +44,7 @@ export async function captureStage(opts: {
   pixelScale: number
   mimeType?: 'image/png' | 'image/jpeg' | 'image/webp'
   quality?: number
+  transparentBg?: boolean
 }): Promise<string> {
   const { stage, layer, pageWidth, pageHeight, zoom, pan } = canvasBridge
   if (!stage || !layer) throw new Error('Canvas not ready')
@@ -55,9 +56,11 @@ export async function captureStage(opts: {
     height: pageHeight * zoom,
   }
 
-  // Editor grid overlay lives in the content layer under elements — hide during capture.
+  // Editor grid/margin/bleed overlays live in the content layer — hide during capture.
   const gridNodes = layer.find('.editor-grid').filter((n) => n.visible())
+  const bgNodes = opts.transparentBg ? layer.find('.page-bg').filter((n) => n.visible()) : []
   gridNodes.forEach((n) => n.hide())
+  bgNodes.forEach((n) => n.hide())
   try {
     // Ensure any stale clip on the live layer is cleared before rendering.
     layer.clip(null)
@@ -71,8 +74,9 @@ export async function captureStage(opts: {
       quality: opts.quality ?? 0.92,
     })
   } finally {
-    if (gridNodes.length) {
+    if (gridNodes.length || bgNodes.length) {
       gridNodes.forEach((n) => n.show())
+      bgNodes.forEach((n) => n.show())
       layer.batchDraw()
     }
   }

@@ -154,8 +154,12 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   )
   const tool = useEditorStore((s) => s.tool)
   const copiedStyle = useEditorStore((s) => s.copiedStyle)
+  const drawBrush = useEditorStore((s) => s.drawBrush)
   const drawColor = useEditorStore((s) => s.drawColor)
   const drawSize = useEditorStore((s) => s.drawSize)
+  const drawOpacity = useEditorStore((s) => s.drawOpacity)
+  const showMargins = useEditorStore((s) => s.showMargins)
+  const showBleed = useEditorStore((s) => s.showBleed)
   const editingMode = useEditorStore((s) => s.editingMode)
   // v0.3.1: rulers & manual guides (v0.3.2: per-page)
   const showRulers = useEditorStore((s) => s.showRulers)
@@ -259,6 +263,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   /** v0.3.1: guide being pulled out of a ruler (page coords) */
   const [draftGuide, setDraftGuide] = useState<{ axis: 'x' | 'y'; position: number } | null>(null)
   const drawingRef = useRef(false)
+  const erasingRef = useRef<{ active: boolean; pushedHistory: boolean }>({ active: false, pushedHistory: false })
   const marqueeRef = useRef(false)
   /** v0.11.7 (F5): latest marquee rect for the window-level gesture
    * listeners — lets mouseup select OUTSIDE any setState updater.
@@ -915,6 +920,66 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       setDraft([px, py, px, py])
       return
     }
+    if (tool === 'erase') {
+      const pt = pagePoint(e.evt.clientX, e.evt.clientY)
+      if (!pt) return
+      erasingRef.current = { active: true, pushedHistory: false }
+      const eraseAt = (px: number, py: number) => {
+        const st = useEditorStore.getState()
+        const pg = st.pages[st.currentPage]
+        if (!pg) return
+        const hitIds: string[] = []
+        for (const el of pg.elements) {
+          if (el.type !== 'stroke' || !el.visible || el.locked) continue
+          const hitRadius = Math.max(18, el.strokeWidth / 2 + 10)
+          const pts = el.points
+          let hit = false
+          for (let i = 0; i + 1 < pts.length; i += 2) {
+            const x1 = el.x + pts[i]
+            const y1 = el.y + pts[i + 1]
+            if (Math.hypot(px - x1, py - y1) <= hitRadius) {
+              hit = true
+              break
+            }
+            if (i + 3 < pts.length) {
+              const x2 = el.x + pts[i + 2]
+              const y2 = el.y + pts[i + 3]
+              const dx = x2 - x1
+              const dy = y2 - y1
+              const lenSq = dx * dx + dy * dy
+              const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq)) : 0
+              if (Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)) <= hitRadius) {
+                hit = true
+                break
+              }
+            }
+          }
+          if (hit) hitIds.push(el.id)
+        }
+        if (hitIds.length > 0) {
+          if (!erasingRef.current.pushedHistory) {
+            st.pushHistory()
+            erasingRef.current.pushedHistory = true
+          }
+          const hitSet = new Set(hitIds)
+          st.replaceCurrentPage({ ...pg, elements: pg.elements.filter((item) => !hitSet.has(item.id)) })
+        }
+      }
+      eraseAt(pt.x, pt.y)
+      const onEraseMove = (ev: MouseEvent) => {
+        if (!erasingRef.current.active) return
+        const p = pagePoint(ev.clientX, ev.clientY)
+        if (p) eraseAt(p.x, p.y)
+      }
+      const onEraseUp = () => {
+        erasingRef.current = { active: false, pushedHistory: false }
+        window.removeEventListener('mousemove', onEraseMove)
+        window.removeEventListener('mouseup', onEraseUp)
+      }
+      window.addEventListener('mousemove', onEraseMove)
+      window.addEventListener('mouseup', onEraseUp)
+      return
+    }
     // Right-click hold & drag ANYWHERE (even on top of crowded objects!) → marquee grab.
     // A quick right-click (<5px move) still opens the normal context menu.
     if (e.evt.button === 2 && tool === 'select') {
@@ -1228,6 +1293,8 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
             points: rel.map((v) => Math.round(v)),
             stroke: drawColor,
             strokeWidth: drawSize,
+            opacity: drawOpacity,
+            lineCap: drawBrush === 'highlighter' ? 'square' : 'round',
           })
         )
       }
@@ -1238,7 +1305,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', commit)
     }
-  }, [draft, pan, zoom, drawColor, drawSize])
+  }, [draft, pan, zoom, drawBrush, drawColor, drawSize, drawOpacity])
 
   // ── render ─────────────────────────────────────────────────
   const bg = page.background
@@ -1463,7 +1530,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
           ? 'crosshair'
           : copiedStyle
             ? 'copy'
-            : tool === 'draw' && editingMode === 'editing'
+            : (tool === 'draw' || tool === 'erase') && editingMode === 'editing'
               ? 'crosshair'
               : editingMode === 'viewing'
                 ? 'default'
@@ -1511,6 +1578,37 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
               {gridLines.map((l, i) => (
                 <Line key={i} name="editor-grid" points={[l.x1, l.y1, l.x2, l.y2]} stroke="#B3B6C4" strokeWidth={1 / zoom} listening={false} perfectDrawEnabled={false} />
               ))}
+              {/* Print margins & bleed guides — editor-only overlays, never exported */}
+              {showMargins && pw > 120 && ph > 120 && (
+                <Rect
+                  name="editor-grid"
+                  x={48}
+                  y={48}
+                  width={pw - 96}
+                  height={ph - 96}
+                  stroke="#02C0CC"
+                  strokeWidth={1.25 / zoom}
+                  dash={[8 / zoom, 5 / zoom]}
+                  opacity={0.75}
+                  listening={false}
+                  perfectDrawEnabled={false}
+                />
+              )}
+              {showBleed && pw > 64 && ph > 64 && (
+                <Rect
+                  name="editor-grid"
+                  x={24}
+                  y={24}
+                  width={pw - 48}
+                  height={ph - 48}
+                  stroke="#EC4899"
+                  strokeWidth={1.25 / zoom}
+                  dash={[6 / zoom, 4 / zoom]}
+                  opacity={0.8}
+                  listening={false}
+                  perfectDrawEnabled={false}
+                />
+              )}
               {page.elements.map((el) => (
                 <ElementNode
                   key={el.id}
@@ -2147,7 +2245,8 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
                   points={draft}
                   stroke={drawColor}
                   strokeWidth={drawSize}
-                  lineCap="round"
+                  opacity={drawOpacity}
+                  lineCap={drawBrush === 'highlighter' ? 'square' : 'round'}
                   lineJoin="round"
                   tension={0.25}
                   listening={false}

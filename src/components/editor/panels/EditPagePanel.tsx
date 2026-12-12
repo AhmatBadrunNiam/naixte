@@ -1,6 +1,6 @@
 'use client'
 
-import { Copy, Grid3X3, Languages, Maximize2, Ruler, Sparkles, Wand2, X } from 'lucide-react'
+import { Copy, Crop, Frame, Grid3X3, Languages, Maximize2, Ruler, Sparkles, Wand2, X } from 'lucide-react'
 import { useEditorStore, currentPageData } from '@/store/editor-store'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
@@ -118,6 +118,10 @@ export function EditPagePanel() {
   const setShowGrid = useEditorStore((s) => s.setShowGrid)
   const showRulers = useEditorStore((s) => s.showRulers)
   const toggleRulers = useEditorStore((s) => s.toggleRulers)
+  const showMargins = useEditorStore((s) => s.showMargins)
+  const toggleMargins = useEditorStore((s) => s.toggleMargins)
+  const showBleed = useEditorStore((s) => s.showBleed)
+  const toggleBleed = useEditorStore((s) => s.toggleBleed)
   const currentPage = useEditorStore((s) => s.currentPage)
   const duplicatePage = useEditorStore((s) => s.duplicatePage)
   const magicAnimateCurrentPage = useEditorStore((s) => s.magicAnimateCurrentPage)
@@ -218,6 +222,28 @@ export function EditPagePanel() {
             >
               <Ruler size={15} />
               Rulers
+            </button>
+            <button
+              onClick={toggleMargins}
+              className={cn(
+                'flex flex-col items-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors cursor-pointer',
+                showMargins ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white' : 'border-white/10 bg-white/[0.03] text-white/70 hover:border-white/25'
+              )}
+              aria-pressed={showMargins}
+            >
+              <Frame size={15} />
+              Margins
+            </button>
+            <button
+              onClick={toggleBleed}
+              className={cn(
+                'flex flex-col items-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors cursor-pointer',
+                showBleed ? 'border-[#EC4899] bg-[#EC4899]/15 text-white' : 'border-white/10 bg-white/[0.03] text-white/70 hover:border-white/25'
+              )}
+              aria-pressed={showBleed}
+            >
+              <Crop size={15} />
+              Bleed
             </button>
             <button
               onClick={() => {

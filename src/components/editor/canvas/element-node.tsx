@@ -410,23 +410,82 @@ function ListTextNode({
 }
 
 function textEffectProps(t: TextElement): Record<string, string | number> {
+  const dirRad = (((t.effectDirection ?? 90) - 90) * Math.PI) / 180
+  const distPx = (defPx: number) =>
+    typeof t.effectOffset === 'number' ? Math.round((t.effectOffset / 50) * defPx) : defPx
+  const ox = (defPx: number) => Math.round(Math.cos(dirRad) * distPx(defPx))
+  const oy = (defPx: number) => Math.round(Math.sin(dirRad) * distPx(defPx))
+  const thickness = (defMult: number) =>
+    typeof t.effectThickness === 'number'
+      ? Math.max(1, (t.effectThickness / 50) * t.fontSize * defMult)
+      : Math.max(1, t.fontSize * defMult)
+  const fxColor = t.effectColor || undefined
+
   switch (t.effect) {
-    case 'shadow':
-      return { shadowColor: withAlpha('#000000', 0.35), shadowBlur: 14, shadowOffsetX: 0, shadowOffsetY: 5 }
-    case 'lift':
-      return { shadowColor: withAlpha('#000000', 0.55), shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 9 }
+    case 'shadow': {
+      const def = 8
+      const d = typeof t.effectOffset === 'number' ? Math.round((t.effectOffset / 50) * def) : 5
+      const sx = typeof t.effectDirection === 'number' ? Math.round(Math.cos(dirRad) * d) : 0
+      const sy = typeof t.effectDirection === 'number' ? Math.round(Math.sin(dirRad) * d) : d
+      const blur = typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 40) : 14
+      return {
+        shadowColor: fxColor ? withAlpha(fxColor, 0.55) : withAlpha('#000000', 0.35),
+        shadowBlur: blur,
+        shadowOffsetX: sx,
+        shadowOffsetY: sy,
+      }
+    }
+    case 'lift': {
+      const blur = typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 40) : 18
+      return {
+        shadowColor: fxColor ? withAlpha(fxColor, 0.55) : withAlpha('#000000', 0.55),
+        shadowBlur: blur,
+        shadowOffsetX: 0,
+        shadowOffsetY: distPx(9),
+      }
+    }
     case 'hollow':
-      return { fill: 'transparent', stroke: t.fill, strokeWidth: Math.max(1, t.fontSize * 0.05), lineJoin: 'round' as unknown as string }
-    case 'neon':
-      return { shadowColor: t.fill, shadowBlur: 30, shadowOffsetX: 0, shadowOffsetY: 0 }
-    case 'glow':
-      return { shadowColor: withAlpha(t.fill, 0.85), shadowBlur: 12, shadowOffsetX: 0, shadowOffsetY: 0 }
+      return {
+        fill: 'transparent',
+        stroke: fxColor ?? t.fill,
+        strokeWidth: thickness(0.05),
+        lineJoin: 'round' as unknown as string,
+      }
+    case 'neon': {
+      const blur = typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 50) : 30
+      return { shadowColor: fxColor ?? t.fill, shadowBlur: blur, shadowOffsetX: 0, shadowOffsetY: 0 }
+    }
+    case 'glow': {
+      const blur = typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 32) : 12
+      return { shadowColor: withAlpha(fxColor ?? t.fill, 0.85), shadowBlur: blur, shadowOffsetX: 0, shadowOffsetY: 0 }
+    }
     case 'outline':
-      return { stroke: t.fill, strokeWidth: Math.max(1, t.fontSize * 0.045), lineJoin: 'round' as unknown as string }
-    case 'echo':
-      return { shadowColor: withAlpha(t.fill, 0.45), shadowBlur: 0, shadowOffsetX: Math.max(4, t.fontSize * 0.12), shadowOffsetY: Math.max(4, t.fontSize * 0.12) }
+      return {
+        stroke: fxColor ?? t.fill,
+        strokeWidth: thickness(0.045),
+        lineJoin: 'round' as unknown as string,
+      }
+    case 'echo': {
+      const def = Math.max(4, t.fontSize * 0.12)
+      const sx = typeof t.effectDirection === 'number' ? ox(def) : distPx(def)
+      const sy = typeof t.effectDirection === 'number' ? oy(def) : distPx(def)
+      return {
+        shadowColor: withAlpha(fxColor ?? t.fill, 0.45),
+        shadowBlur: 0,
+        shadowOffsetX: sx,
+        shadowOffsetY: sy,
+      }
+    }
     case 'splice':
-      return { shadowColor: withAlpha(t.fill, 0.5), shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: -Math.max(3, t.fontSize * 0.09) }
+      return {
+        shadowColor: withAlpha(fxColor ?? t.fill, 0.5),
+        shadowBlur: 0,
+        shadowOffsetX: typeof t.effectDirection === 'number' ? ox(Math.max(3, t.fontSize * 0.09)) : 0,
+        shadowOffsetY:
+          typeof t.effectDirection === 'number'
+            ? oy(Math.max(3, t.fontSize * 0.09))
+            : -distPx(Math.max(3, t.fontSize * 0.09)),
+      }
     default:
       return {}
   }
@@ -1045,6 +1104,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
     rotation: el.rotation,
     opacity: el.opacity,
     visible: el.visible && !hiding,
+    globalCompositeOperation: el.blendMode ?? 'source-over',
     draggable: interactive && !el.locked,
     // v0.7: skip Konva's "perfect draw" hit-canvas pass — big win while
     // dragging/transforming, no visible change for our node types.
@@ -1105,12 +1165,24 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
           : {}
 
       if (t.effect === 'background') {
-        // canva "Background" effect: solid block behind the text
+        // canva "Background" effect: solid block behind the text with customizable spread & roundness
         const bg = t.effectBackground ?? '#EFEFEF'
+        const spread = typeof t.effectSpread === 'number' ? Math.round((t.effectSpread / 100) * Math.max(16, effSize * 0.6)) : 4
+        const roundness =
+          typeof t.effectRoundness === 'number'
+            ? Math.round((t.effectRoundness / 100) * Math.max(12, (effSize * t.lineHeight) / 2))
+            : Math.min(8, effSize * 0.2)
         const h = Math.max(t.height, effSize * t.lineHeight + 8)
         return (
           <Group {...common}>
-            <Rect width={t.width} height={h} fill={bg} cornerRadius={Math.min(8, effSize * 0.2)} />
+            <Rect
+              x={-spread}
+              y={-spread / 2}
+              width={t.width + spread * 2}
+              height={h + spread}
+              fill={bg}
+              cornerRadius={roundness}
+            />
             <Text
               text={rendered}
               fontSize={effSize}
@@ -1131,11 +1203,16 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       }
 
       if (t.effect === 'splice') {
-        // canva "Splice": sliced look — ghost copies above & below
+        // canva "Splice": sliced look — ghost copies with customizable color & offset
+        const ghostColor = withAlpha(t.effectColor || t.fill, 0.35)
+        const off =
+          typeof t.effectOffset === 'number'
+            ? Math.max(1, Math.round((t.effectOffset / 50) * Math.max(3, effSize * 0.09)))
+            : Math.max(3, effSize * 0.09)
         return (
           <Group {...common}>
-            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={withAlpha(t.fill, 0.35)} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" y={-Math.max(3, effSize * 0.09)} perfectDrawEnabled={false} />
-            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={withAlpha(t.fill, 0.35)} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" y={Math.max(3, effSize * 0.09)} perfectDrawEnabled={false} />
+            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={ghostColor} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" y={-off} perfectDrawEnabled={false} />
+            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={ghostColor} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" y={off} perfectDrawEnabled={false} />
             <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={t.fill} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" perfectDrawEnabled={false} />
           </Group>
         )
@@ -1169,15 +1246,16 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       if (s.imageFill?.src) {
         return <ShapePowerClipNode s={s} common={common} hiding={hiding} dash={dash} />
       }
+      const effCornerRadius = s.cornerRadii ?? s.cornerRadius
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} width={s.width} height={s.height}>
-            <Rect width={s.width} height={s.height} {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} cornerRadius={s.cornerRadius} perfectDrawEnabled={false} />
+            <Rect width={s.width} height={s.height} {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} cornerRadius={effCornerRadius} perfectDrawEnabled={false} />
             {shapeLabelNode(s, hiding)}
           </Group>
         )
       }
-      return <Rect {...common} visible={el.visible} width={s.width} height={s.height} {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} cornerRadius={s.cornerRadius} />
+      return <Rect {...common} visible={el.visible} width={s.width} height={s.height} {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} cornerRadius={effCornerRadius} />
     }
 
     case 'ellipse': {
@@ -1334,7 +1412,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
           points={s.points}
           stroke={s.stroke}
           strokeWidth={s.strokeWidth}
-          lineCap="round"
+          lineCap={s.lineCap ?? 'round'}
           lineJoin="round"
           tension={0.25}
           hitStrokeWidth={Math.max(14, s.strokeWidth)}

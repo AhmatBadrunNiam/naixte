@@ -6,7 +6,7 @@ import { Youtube } from '@/components/icons/BrandIcons'
 import { GRAPHICS, STICKER_GROUPS } from '@/lib/editor-utils'
 import { EMOJI_STICKERS, STICKER_PACKS, VECTOR_STICKER_COUNT } from '@/lib/stickers'
 import { polygonPoints, starPointsEx, ptsToSvg } from '@/lib/shapes'
-import { addChart, addEmbed, addFrame, addGraphic, addLine, addPolygon, addShape, addStarVariant, addSticker, addPackSticker, addTable, type TableStyle } from '../add-element'
+import { addChart, addEmbed, addFrame, addGraphic, addLine, addPhotoGrid, addPolygon, addShape, addStarVariant, addSticker, addPackSticker, addTable, PHOTO_GRID_PRESETS, type TableStyle } from '../add-element'
 import { useEditorStore } from '@/store/editor-store'
 import { cn } from '@/lib/utils'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -94,6 +94,7 @@ const CATEGORY_TABS = [
   { value: 'charts', label: 'Charts' },
   { value: 'tables', label: 'Tables' },
   { value: 'frames', label: 'Frames' },
+  { value: 'grids', label: 'Grids' },
   { value: 'embeds', label: 'Embeds' },
 ] as const
 
@@ -161,6 +162,8 @@ const CATEGORY_TAB_CLS =
 export function ElementsPanel() {
   const [tab, setTab] = useState('shapes')
   const [query, setQuery] = useState('')
+  const [gridGap, setGridGap] = useState(16)
+  const [gridRadius, setGridRadius] = useState(12)
 
   const filteredGraphics = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -389,6 +392,75 @@ export function ElementsPanel() {
             <ShapeTile key={fs} label={fs === 'rect' ? 'Rectangle' : fs === 'ellipse' ? 'Ellipse' : fs === 'triangle' ? 'Triangle' : fs === 'hexagon' ? 'Hexagon' : 'Circle'} onClick={() => addFrame(fs)}>
               <FrameIconFor shape={fs} />
             </ShapeTile>
+          ))}
+        </div>
+      </TabsContent>
+
+      {/* Photo collage grids — multi-slot drop-to-fill FrameElement layouts */}
+      <TabsContent value="grids" className="flex-1 overflow-y-auto cv-scroll-dark p-4 mt-0 space-y-4">
+        <p className="text-[11px] text-white/55 leading-relaxed">
+          Insert a collage layout of drop-to-fill photo frames. Adjust spacing and corner rounding before clicking any layout.
+        </p>
+        <div className="space-y-2.5 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+          <label className="block">
+            <div className="flex items-center justify-between text-[11px] text-white/70 mb-1">
+              <span>Grid spacing</span>
+              <span className="font-semibold text-white">{gridGap}px</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={48}
+              step={2}
+              value={gridGap}
+              onChange={(e) => setGridGap(parseInt(e.target.value, 10))}
+              className="w-full accent-[#7630D7]"
+              aria-label="Grid spacing"
+            />
+          </label>
+          <label className="block">
+            <div className="flex items-center justify-between text-[11px] text-white/70 mb-1">
+              <span>Corner rounding</span>
+              <span className="font-semibold text-white">{gridRadius}px</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={48}
+              step={2}
+              value={gridRadius}
+              onChange={(e) => setGridRadius(parseInt(e.target.value, 10))}
+              className="w-full accent-[#02C0CC]"
+              aria-label="Grid corner rounding"
+            />
+          </label>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {PHOTO_GRID_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => addPhotoGrid(preset.id, { gap: gridGap, radius: gridRadius })}
+              className="flex flex-col items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-2.5 hover:border-[#7630D7] hover:bg-[#7630D7]/10 transition-all cursor-pointer"
+              aria-label={`Add ${preset.label} photo grid`}
+            >
+              <svg viewBox="0 0 100 68" className="w-full h-14" aria-hidden="true">
+                {preset.cells.map(([cx, cy, cw, ch], idx) => (
+                  <rect
+                    key={idx}
+                    x={cx * 96 + 2 + (cx > 0 ? 1.5 : 0)}
+                    y={cy * 64 + 2 + (cy > 0 ? 1.5 : 0)}
+                    width={Math.max(4, cw * 96 - (cx > 0 ? 1.5 : 0) - (cx + cw < 0.999 ? 1.5 : 0))}
+                    height={Math.max(4, ch * 64 - (cy > 0 ? 1.5 : 0) - (cy + ch < 0.999 ? 1.5 : 0))}
+                    rx={Math.min(6, gridRadius / 4)}
+                    fill="rgba(2, 192, 204, 0.22)"
+                    stroke="rgba(255, 255, 255, 0.45)"
+                    strokeWidth="1.2"
+                  />
+                ))}
+              </svg>
+              <span className="text-[11px] text-white/75 font-medium">{preset.label}</span>
+            </button>
           ))}
         </div>
       </TabsContent>

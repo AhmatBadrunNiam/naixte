@@ -70,6 +70,30 @@ function svgShapeLabel(s: ShapeElement, rotCx?: number, rotCy?: number): string 
   return `  <text font-family="${esc(s.fontFamily ?? 'Poppins')}, sans-serif" font-size="${fs}" font-weight="${s.bold ? '700' : '400'}" fill="${esc(s.textColor ?? '#1F2226')}" text-anchor="middle" dominant-baseline="central"${opacityAttr(s)}${rot}>${tspans}</text>`
 }
 
+function roundedRectPathD(x: number, y: number, w: number, h: number, radii: [number, number, number, number]): string {
+  const maxR = Math.min(w, h) / 2
+  const [tl, tr, br, bl] = radii.map((r) => Math.max(0, Math.min(maxR, Number(r) || 0)))
+  return [
+    `M ${(x + tl).toFixed(1)} ${y.toFixed(1)}`,
+    `H ${(x + w - tr).toFixed(1)}`,
+    tr > 0 ? `A ${tr.toFixed(1)} ${tr.toFixed(1)} 0 0 1 ${(x + w).toFixed(1)} ${(y + tr).toFixed(1)}` : '',
+    `V ${(y + h - br).toFixed(1)}`,
+    br > 0 ? `A ${br.toFixed(1)} ${br.toFixed(1)} 0 0 1 ${(x + w - br).toFixed(1)} ${(y + h).toFixed(1)}` : '',
+    `H ${(x + bl).toFixed(1)}`,
+    bl > 0 ? `A ${bl.toFixed(1)} ${bl.toFixed(1)} 0 0 1 ${x.toFixed(1)} ${(y + h - bl).toFixed(1)}` : '',
+    `V ${(y + tl).toFixed(1)}`,
+    tl > 0 ? `A ${tl.toFixed(1)} ${tl.toFixed(1)} 0 0 1 ${(x + tl).toFixed(1)} ${y.toFixed(1)}` : '',
+    'Z',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+function blendStyleAttr(el: { blendMode?: string }): string {
+  if (!el.blendMode || el.blendMode === 'source-over') return ''
+  return ` style="mix-blend-mode:${esc(el.blendMode)}"`
+}
+
 export function safeHref(src: string): string | null {
   if (src.startsWith('data:image/')) return src
   if (/^https?:\/\//i.test(src)) return src
@@ -582,12 +606,26 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
       if (s.imageFill?.src) {
         const rxAttr = s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''
-        const clipInner = `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} />`
-        const baseFill = gradFill && gradFill !== 'transparent' ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="${esc(gradFill)}" />` : ''
-        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} />` : ''
+        const clipInner = s.cornerRadii
+          ? `<path d="${roundedRectPathD(s.x, s.y, s.width, s.height, s.cornerRadii)}" />`
+          : `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} />`
+        const baseFill =
+          gradFill && gradFill !== 'transparent'
+            ? s.cornerRadii
+              ? `<path d="${roundedRectPathD(s.x, s.y, s.width, s.height, s.cornerRadii)}" fill="${esc(gradFill)}" />`
+              : `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="${esc(gradFill)}" />`
+            : ''
+        const strokeTop =
+          s.stroke && s.stroke !== 'transparent' && s.strokeWidth
+            ? s.cornerRadii
+              ? `<path d="${roundedRectPathD(s.x, s.y, s.width, s.height, s.cornerRadii)}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} />`
+              : `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} />`
+            : ''
         return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, s.x, s.y)
       }
-      const shapeSvg = `  <rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''}${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
+      const shapeSvg = s.cornerRadii
+        ? `  <path d="${roundedRectPathD(s.x, s.y, s.width, s.height, s.cornerRadii)}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${blendStyleAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
+        : `  <rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''}${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${blendStyleAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s)}` : shapeSvg
     }
 
@@ -747,7 +785,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       for (let i = 0; i + 1 < s.points.length; i += 2) {
         pts.push(`${(s.x + s.points[i]).toFixed(1)},${(s.y + s.points[i + 1]).toFixed(1)}`)
       }
-      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${opacityAttr(s)} />`
+      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="${esc(s.lineCap ?? 'round')}" stroke-linejoin="round"${opacityAttr(s)}${blendStyleAttr(s)} />`
     }
 
     case 'image': {
@@ -1007,32 +1045,43 @@ function sanitizePathData(d: string): string {
 
 // ── page → SVG ───────────────────────────────────────────────
 
+export interface SvgExportOptions {
+  transparentBg?: boolean
+}
+
 /** Serialize one page to a standalone SVG document string. */
-export function exportPageToSVG(page: PageData, designWidth: number, designHeight: number): string {
+export function exportPageToSVG(
+  page: PageData,
+  designWidth: number,
+  designHeight: number,
+  opts?: SvgExportOptions
+): string {
   refCounter = 0
   const ctx: SvgContext = { defs: [] }
   // v0.18 (Wave 3): per-page size override (falls back to the design size
   // for every pre-v0.18 document — pageSize validates + clamps)
   const { width: W, height: H } = pageSize(page, designWidth, designHeight)
 
-  // background
+  // background (omitted when transparentBg is enabled)
   let bgOut = ''
-  if (page.background.type === 'solid') {
-    bgOut = `  <rect width="${W}" height="${H}" fill="${esc(page.background.color)}" />`
-  } else if (page.background.type === 'gradient') {
-    const bgGrad: GradientFill = {
-      type: 'linear',
-      from: page.background.from,
-      to: page.background.to,
-      angle: page.background.angle,
+  if (!opts?.transparentBg) {
+    if (page.background.type === 'solid') {
+      bgOut = `  <rect width="${W}" height="${H}" fill="${esc(page.background.color)}" />`
+    } else if (page.background.type === 'gradient') {
+      const bgGrad: GradientFill = {
+        type: 'linear',
+        from: page.background.from,
+        to: page.background.to,
+        angle: page.background.angle,
+      }
+      const fill = gradientRefFor({ fillGradient: bgGrad, width: W, height: H }, ctx)
+      bgOut = `  <rect width="${W}" height="${H}" fill="${fill}" />`
+    } else if (page.background.type === 'image') {
+      const href = safeHref(page.background.src)
+      const fallback = esc(page.background.fallbackColor ?? '#FFFFFF')
+      bgOut = `  <rect width="${W}" height="${H}" fill="${fallback}" />` +
+        (href ? `\n  <image href="${esc(href)}" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice" />` : '')
     }
-    const fill = gradientRefFor({ fillGradient: bgGrad, width: W, height: H }, ctx)
-    bgOut = `  <rect width="${W}" height="${H}" fill="${fill}" />`
-  } else if (page.background.type === 'image') {
-    const href = safeHref(page.background.src)
-    const fallback = esc(page.background.fallbackColor ?? '#FFFFFF')
-    bgOut = `  <rect width="${W}" height="${H}" fill="${fallback}" />` +
-      (href ? `\n  <image href="${esc(href)}" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice" />` : '')
   }
 
   const elements = page.elements
@@ -1051,8 +1100,13 @@ ${elements}
 }
 
 /** Serialize all pages → array of SVG strings (one file per page). */
-export function exportDesignToSVGs(pages: PageData[], designWidth: number, designHeight: number): string[] {
-  return pages.map((p) => exportPageToSVG(p, designWidth, designHeight))
+export function exportDesignToSVGs(
+  pages: PageData[],
+  designWidth: number,
+  designHeight: number,
+  opts?: SvgExportOptions
+): string[] {
+  return pages.map((p) => exportPageToSVG(p, designWidth, designHeight, opts))
 }
 
 /** Trigger a browser download of an SVG string. */

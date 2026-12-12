@@ -226,6 +226,64 @@ export function addFrame(frameShape: FrameShape) {
   )
 }
 
+export interface PhotoGridPreset {
+  id: string
+  label: string
+  /** Normalized [x, y, w, h] rects in 0..1 */
+  cells: readonly (readonly [number, number, number, number])[]
+}
+
+/** 10 Canva-style multi-slot photo collage grids */
+export const PHOTO_GRID_PRESETS: readonly PhotoGridPreset[] = [
+  { id: '2-col', label: '2 Columns', cells: [[0, 0, 0.5, 1], [0.5, 0, 0.5, 1]] },
+  { id: '3-col', label: '3 Columns', cells: [[0, 0, 1 / 3, 1], [1 / 3, 0, 1 / 3, 1], [2 / 3, 0, 1 / 3, 1]] },
+  { id: '2-row', label: '2 Rows', cells: [[0, 0, 1, 0.5], [0, 0.5, 1, 0.5]] },
+  { id: '2x2', label: '2 × 2 Grid', cells: [[0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]] },
+  { id: '1-2-left', label: 'Feature Left', cells: [[0, 0, 0.6, 1], [0.6, 0, 0.4, 0.5], [0.6, 0.5, 0.4, 0.5]] },
+  { id: '1-2-top', label: 'Hero Top', cells: [[0, 0, 1, 0.58], [0, 0.58, 0.5, 0.42], [0.5, 0.58, 0.5, 0.42]] },
+  { id: '1-3-hero', label: 'Hero + 3', cells: [[0, 0, 1, 0.62], [0, 0.62, 1 / 3, 0.38], [1 / 3, 0.62, 1 / 3, 0.38], [2 / 3, 0.62, 1 / 3, 0.38]] },
+  { id: '3x2', label: '3 × 2 Gallery', cells: [[0, 0, 1 / 3, 0.5], [1 / 3, 0, 1 / 3, 0.5], [2 / 3, 0, 1 / 3, 0.5], [0, 0.5, 1 / 3, 0.5], [1 / 3, 0.5, 1 / 3, 0.5], [2 / 3, 0.5, 1 / 3, 0.5]] },
+  { id: 'bento-4', label: 'Bento 4', cells: [[0, 0, 0.65, 0.55], [0.65, 0, 0.35, 0.55], [0, 0.55, 0.35, 0.45], [0.35, 0.55, 0.65, 0.45]] },
+  { id: 'split-thirds', label: 'Asymmetric 3', cells: [[0, 0, 0.35, 1], [0.35, 0, 0.65, 0.4], [0.35, 0.4, 0.65, 0.6]] },
+]
+
+/** Insert a multi-cell Canva photo grid made of drop-to-fill FrameElements (1 atomic undo step). */
+export function addPhotoGrid(presetId: string, opts?: { gap?: number; radius?: number; margin?: number }) {
+  const preset = PHOTO_GRID_PRESETS.find((p) => p.id === presetId)
+  if (!preset) return []
+  const store = useEditorStore.getState()
+  const page = store.pages[store.currentPage]
+  if (!page) return []
+
+  const margin = opts?.margin ?? Math.round(Math.min(store.width, store.height) * 0.06)
+  const gap = Math.max(0, Math.min(64, Math.round(opts?.gap ?? 16)))
+  const radius = Math.max(0, Math.min(64, Math.round(opts?.radius ?? 12)))
+  const areaX = margin
+  const areaY = margin
+  const areaW = Math.max(120, store.width - margin * 2)
+  const areaH = Math.max(120, store.height - margin * 2)
+  const halfGap = gap / 2
+
+  const created = preset.cells.map(([cx, cy, cw, ch], idx) => {
+    const padL = cx > 0.001 ? halfGap : 0
+    const padR = cx + cw < 0.999 ? halfGap : 0
+    const padT = cy > 0.001 ? halfGap : 0
+    const padB = cy + ch < 0.999 ? halfGap : 0
+    const x = Math.round(areaX + cx * areaW + padL)
+    const y = Math.round(areaY + cy * areaH + padT)
+    const w = Math.max(24, Math.round(cw * areaW - padL - padR))
+    const h = Math.max(24, Math.round(ch * areaH - padT - padB))
+    const el = createFrameElement('rect', { x, y, width: w, height: h, radius })
+    el.name = `${preset.label} · Slot ${idx + 1}`
+    return el
+  })
+
+  store.pushHistory()
+  store.replaceCurrentPage({ ...page, elements: [...page.elements, ...created] })
+  store.setSelection(created.map((c) => c.id))
+  return created
+}
+
 /** Add an embed link card (YouTube / Maps / generic URL). */
 export function addEmbed(url: string, title?: string) {
   const trimmed = url.trim()

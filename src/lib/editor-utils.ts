@@ -500,8 +500,8 @@ export type InteractionMode = 'editing' | 'draw' | 'viewing'
 /** Combine the read-only toggle with the active tool into one visible mode. */
 export function interactionMode(
   editingMode: 'editing' | 'viewing',
-  tool: 'select' | 'draw',
+  tool: 'select' | 'draw' | 'erase',
 ): InteractionMode {
   if (editingMode === 'viewing') return 'viewing'
-  return tool === 'draw' ? 'draw' : 'editing'
+  return tool === 'draw' || tool === 'erase' ? 'draw' : 'editing'
 }
