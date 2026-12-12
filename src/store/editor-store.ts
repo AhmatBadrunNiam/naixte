@@ -366,7 +366,7 @@ interface EditorState {
 
   // v0.5: magic layers — bulk element insertion + page replacement
   addElementsBulk: (els: AnyElement[]) => void
-  replaceCurrentPage: (page: PageData) => void
+  replaceCurrentPage: (page: PageData, opts?: { skipHistory?: boolean; autoVersionReason?: string | false }) => void
   appendPage: (page: PageData) => void
 
   // v0.5: collaboration runtime state (not persisted — per-tab)
@@ -2194,11 +2194,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const compatible: Record<string, unknown> = {}
     if (cs.patch.opacity !== undefined) compatible.opacity = cs.patch.opacity
     if (cs.patch.shadow !== undefined) compatible.shadow = cs.patch.shadow
+    if (cs.patch.blendMode !== undefined) compatible.blendMode = cs.patch.blendMode
     if (target.type === 'text' && cs.sourceType === 'text') {
       Object.assign(compatible, cs.patch)
     } else if (shapeTypes.has(target.type) && shapeTypes.has(cs.sourceType)) {
       Object.assign(compatible, cs.patch)
-      if (target.type !== 'rect') delete compatible.cornerRadius
+      if (target.type !== 'rect') {
+        delete compatible.cornerRadius
+        delete compatible.cornerRadii
+      }
     } else if (target.type === 'line' && cs.sourceType === 'line') {
       Object.assign(compatible, cs.patch)
     } else if (cs.patch.fill && (target.type === 'text' || shapeTypes.has(target.type))) {
@@ -2369,9 +2373,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ pages: next, selectedIds: stamped.map((e) => e.id), dirty: true, version: get().version + 1 })
     emit({ kind: 'elements:add', pageId: next[currentPage].id, elements: stamped })
   },
-  replaceCurrentPage: (page) => {
-    get().autoVersion('Magic Layers')
-    get().pushHistory()
+  replaceCurrentPage: (page, opts) => {
+    const reason = opts?.autoVersionReason === undefined ? 'Magic Layers' : opts.autoVersionReason
+    if (reason) get().autoVersion(reason)
+    if (!opts?.skipHistory) get().pushHistory()
     const { pages, currentPage } = get()
     const next = [...pages]
     next[currentPage] = clonePage(page)

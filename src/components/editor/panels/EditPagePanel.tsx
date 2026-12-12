@@ -129,8 +129,6 @@ export function EditPagePanel() {
   const applyPageStyle = (preset: PageStylePreset) => {
     const store = useEditorStore.getState()
     const page = currentPageData(store)
-    store.pushHistory()
-    store.setPageBackground({ type: 'solid', color: preset.bg })
     const nextElements = page.elements.map((el) => {
       if (el.type === 'text') {
         const isHeading = el.fontSize >= 36 || el.bold
@@ -146,7 +144,10 @@ export function EditPagePanel() {
       }
       return el
     })
-    store.replaceCurrentPage({ ...page, background: { type: 'solid', color: preset.bg }, elements: nextElements })
+    store.replaceCurrentPage(
+      { ...page, background: { type: 'solid', color: preset.bg }, elements: nextElements },
+      { autoVersionReason: false },
+    )
     toast({ title: `Style "${preset.name}" applied`, description: 'Updated page background, typography, and accent tones.' })
   }
 
@@ -205,6 +206,7 @@ export function EditPagePanel() {
           <div className="grid grid-cols-3 gap-1.5">
             <button
               onClick={() => setShowGrid(!showGrid)}
+              aria-pressed={showGrid}
               className={cn(
                 'flex flex-col items-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors cursor-pointer',
                 showGrid ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white' : 'border-white/10 bg-white/[0.03] text-white/70 hover:border-white/25'
@@ -215,6 +217,7 @@ export function EditPagePanel() {
             </button>
             <button
               onClick={toggleRulers}
+              aria-pressed={showRulers}
               className={cn(
                 'flex flex-col items-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors cursor-pointer',
                 showRulers ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white' : 'border-white/10 bg-white/[0.03] text-white/70 hover:border-white/25'

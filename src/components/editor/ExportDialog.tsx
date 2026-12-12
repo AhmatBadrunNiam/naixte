@@ -113,8 +113,11 @@ type FormatId = (typeof FORMATS)[number]['id']
 export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const name = useEditorStore((s) => s.designName)
   const pages = useEditorStore((s) => s.pages)
+  const designWidth = useEditorStore((s) => s.width)
+  const designHeight = useEditorStore((s) => s.height)
   const setCurrentPage = useEditorStore((s) => s.setCurrentPage)
   const currentPage = useEditorStore((s) => s.currentPage)
+  const safeCurrentPage = Math.max(0, Math.min(currentPage, Math.max(0, pages.length - 1)))
 
   const [format, setFormat] = useState<FormatId>('png')
   const [scale, setScale] = useState(2)
@@ -133,7 +136,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [gifDither, setGifDither] = useState(true)
   const [gifRangeMode, setGifRangeMode] = useState<'current' | 'all' | 'range'>('all')
   const [gifFrom, setGifFrom] = useState(1)
-  const [gifTo, setGifTo] = useState(pages.length)
+  const [gifToOverride, setGifToOverride] = useState<number | null>(null)
+  const gifTo = gifToOverride === null ? pages.length : Math.max(1, Math.min(gifToOverride, pages.length))
   const videoFormat = detectVideoFormat()
   const videoDuration = estimateVideoDuration(pages)
   // v0.15 R2: which engine will exportVideo use for THIS design?
@@ -143,8 +147,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     let live = true
     void (async () => {
       const { width, height } = computeExportSize(
-        canvasBridge.pageWidth || 1080,
-        canvasBridge.pageHeight || 1080,
+        designWidth || 1080,
+        designHeight || 1080,
         scale === 3 ? 1920 : scale === 2 ? 1440 : 960,
       )
       const wc = await detectWebCodecsVideoSupport(width, height)
@@ -163,7 +167,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     return () => {
       live = false
     }
-  }, [pages, scale])
+  }, [pages, scale, designWidth, designHeight])
 
   // Wave 5: does THIS browser's canvas actually encode WebP? Safari
   // accepts 'image/webp' in toDataURL and silently returns PNG bytes —
@@ -189,14 +193,14 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const parsedCustomIndices = pageMode === 'custom' ? parsePageRange(customRange, pages.length) : null
   const selectedPageIndices =
     pages.length <= 1 || pageMode === 'current'
-      ? [currentPage]
+      ? [safeCurrentPage]
       : pageMode === 'all'
         ? pages.map((_, i) => i)
         : (parsedCustomIndices ?? [])
   const customRangeInvalid = pages.length > 1 && format !== 'mp4' && format !== 'gif' && pageMode === 'custom' && parsedCustomIndices === null
   const pageCount = selectedPageIndices.length || 1
-  const estWidth = canvasBridge.pageWidth * scale
-  const estHeight = canvasBridge.pageHeight * scale
+  const estWidth = (canvasBridge.pageWidth || designWidth || 1080) * scale
+  const estHeight = (canvasBridge.pageHeight || designHeight || 1080) * scale
 
   // GIF pre-flight: which pages, how long, how many frames — computed
   // BEFORE the export so the dialog can refuse the impossible ones
@@ -205,7 +209,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     gifRangeMode === 'all'
       ? { mode: 'all' }
       : gifRangeMode === 'current'
-        ? { mode: 'current', currentPage }
+        ? { mode: 'current', currentPage: safeCurrentPage }
         : { mode: 'range', from: gifFrom, to: Math.min(gifTo, pages.length) }
   let gifPages: typeof pages | null = null
   let gifError: string | null = null
@@ -220,17 +224,19 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   } catch (e) {
     gifError = e instanceof Error ? e.message : String(e)
   }
-  const gifSize2d = computeExportSize(canvasBridge.pageWidth || 1080, canvasBridge.pageHeight || 1080, gifSize)
+  const gifSize2d = computeExportSize(designWidth || 1080, designHeight || 1080, gifSize)
 
   const run = async () => {
     setBusy(true)
     setProgress(null)
     try {
       if (format === 'mp4') {
-        if (!videoFormat) throw new Error('This browser cannot record video. Try Chrome or Edge.')
+        if ((engine !== null && engine.engine === null) || (!videoFormat && engine === null)) {
+          throw new Error('This browser cannot record video. Try Chrome or Edge.')
+        }
         const result = await exportVideo({
-          designWidth: canvasBridge.pageWidth || 1080,
-          designHeight: canvasBridge.pageHeight || 1080,
+          designWidth: designWidth || 1080,
+          designHeight: designHeight || 1080,
           pages,
           maxWidth: scale === 3 ? 1920 : scale === 2 ? 1440 : 960,
           onProgress: (ratio, label) => {
@@ -253,8 +259,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         // pdf-export precedent)
         const { exportGif, downloadGif } = await import('@/lib/gif-export')
         const result = await exportGif({
-          designWidth: canvasBridge.pageWidth || 1080,
-          designHeight: canvasBridge.pageHeight || 1080,
+          designWidth: designWidth || 1080,
+          designHeight: designHeight || 1080,
           pages: gifPages,
           maxWidth: gifSize,
           fps: gifFps,
@@ -283,8 +289,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         const inlined = await inlineMediaImages(pagesToExport)
         const { exportDesignToPptx, downloadPptx } = await import('@/lib/pptx-export')
         const result = await exportDesignToPptx({
-          designWidth: canvasBridge.pageWidth || 1080,
-          designHeight: canvasBridge.pageHeight || 1080,
+          designWidth: designWidth || 1080,
+          designHeight: designHeight || 1080,
           pages: inlined,
           pixelScale: scale,
           title: name,
@@ -312,7 +318,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         // file is portable (deep-copy inside — the live pages untouched)
         const { inlineMediaImages } = await import('@/lib/svg-export')
         const inlined = await inlineMediaImages(pagesToExport)
-        const svgs = exportDesignToSVGs(inlined, canvasBridge.pageWidth, canvasBridge.pageHeight, { transparentBg })
+        const svgs = exportDesignToSVGs(inlined, designWidth || 1080, designHeight || 1080, { transparentBg })
         for (let k = 0; k < svgs.length; k++) {
           const suffix = svgs.length > 1 ? `-page-${selectedPageIndices[k] + 1}` : ''
           downloadSVG(svgs[k], `${base}${suffix}.svg`)
@@ -337,8 +343,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         const inlined = await inlineMediaImages(pagesToExport)
         const { exportDesignToPdf, downloadPdf } = await import('@/lib/pdf-export')
         const result = await exportDesignToPdf({
-          designWidth: canvasBridge.pageWidth || 1080,
-          designHeight: canvasBridge.pageHeight || 1080,
+          designWidth: designWidth || 1080,
+          designHeight: designHeight || 1080,
           pages: inlined,
           pixelScale: scale,
           title: name,
@@ -361,29 +367,32 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       const mimeType =
         format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp'
       const indices = selectedPageIndices
-      const savedPage = currentPage
-      for (let k = 0; k < indices.length; k++) {
-        const idx = indices[k]
-        if (idx !== useEditorStore.getState().currentPage) {
-          setCurrentPage(idx)
-          // wait for the stage to re-render the page
-          await new Promise((r) => setTimeout(r, 220))
+      const savedPage = safeCurrentPage
+      try {
+        for (let k = 0; k < indices.length; k++) {
+          const idx = indices[k]
+          if (idx !== useEditorStore.getState().currentPage) {
+            setCurrentPage(idx)
+            // wait for the stage to re-render the page
+            await new Promise((r) => setTimeout(r, 220))
+          }
+          const url = await captureStage({
+            pixelScale: scale,
+            mimeType,
+            quality: format === 'jpg' || format === 'webp' ? quality / 100 : WEBP_QUALITY,
+            transparentBg: format === 'png' && transparentBg,
+          })
+          // honest-degradation guard: if the browser handed back PNG
+          // bytes despite the webp request, refuse rather than save a
+          // mislabelled file (the Safari fallback path)
+          if (format === 'webp') assertWebpDataUrl(url)
+          const suffix = indices.length > 1 ? `-page-${idx + 1}` : ''
+          triggerDownload(url, `${base}${suffix}.${format}`)
+          if (indices.length > 1) await new Promise((r) => setTimeout(r, 380))
         }
-        const url = await captureStage({
-          pixelScale: scale,
-          mimeType,
-          quality: format === 'jpg' || format === 'webp' ? quality / 100 : WEBP_QUALITY,
-          transparentBg: format === 'png' && transparentBg,
-        })
-        // honest-degradation guard: if the browser handed back PNG
-        // bytes despite the webp request, refuse rather than save a
-        // mislabelled file (the Safari fallback path)
-        if (format === 'webp') assertWebpDataUrl(url)
-        const suffix = indices.length > 1 ? `-page-${idx + 1}` : ''
-        triggerDownload(url, `${base}${suffix}.${format}`)
-        if (indices.length > 1) await new Promise((r) => setTimeout(r, 380))
+      } finally {
+        if (savedPage !== useEditorStore.getState().currentPage) setCurrentPage(savedPage)
       }
-      if (savedPage !== useEditorStore.getState().currentPage) setCurrentPage(savedPage)
       toast({ title: `Downloaded ${pageCount} ${pageCount > 1 ? 'files' : 'file'}` })
       onOpenChange(false)
     } catch (err) {
@@ -396,19 +405,16 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      {/* max-h + internal scroll: the GIF/PPTX option sets can outgrow
-          short viewports (720p) — the footer must stay reachable, the
-          options scroll inside (a pre-existing clip the 8th format
-          card pushed over the edge) */}
-      <DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto rounded-[28px] sm:max-w-md">
-        <DialogHeader>
+      {/* Sticky header & footer with internally scrollable body so Download button never clips at 720p/800p */}
+      <DialogContent className="flex flex-col max-h-[calc(100vh-3rem)] overflow-hidden p-0 rounded-[28px] sm:max-w-md">
+        <DialogHeader className="px-6 pt-6 pb-3 shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <FileImage size={18} className="text-[#7D2AE8]" /> Download your design
           </DialogTitle>
           <DialogDescription>No watermarks. Files are generated locally in your browser.</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-5 py-2">
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-2 space-y-5">
           <div>
             <h4 className="text-xs font-semibold text-muted-foreground mb-2">File type</h4>
             <div className="grid grid-cols-3 gap-1.5">
@@ -439,16 +445,30 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               <p className="text-[11px] text-muted-foreground py-3">
                 Vector export — resolution-independent, opens in browsers & vector editors.
               </p>
-            ) : format === 'pdf' ? (
-              <p className="text-[11px] text-muted-foreground py-3">
-                Vector text with embedded fonts — selectable & searchable, print-ready.
-                The detail level sets the resolution of photos, stickers and other raster content.
-              </p>
-            ) : format === 'pptx' ? (
-              <p className="text-[11px] text-muted-foreground py-3">
-                Editable PowerPoint — text, shapes and images stay native objects, speaker notes
-                ride along. The detail level sets the resolution of chart/table/plugin snapshots.
-              </p>
+            ) : format === 'pdf' || format === 'pptx' ? (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-muted-foreground">
+                  {format === 'pdf'
+                    ? 'Vector text with embedded fonts — selectable & searchable, print-ready. The detail level sets the resolution of photos, stickers and other raster content.'
+                    : 'Editable PowerPoint — text, shapes and images stay native objects, speaker notes ride along. The detail level sets the resolution of chart/table/plugin snapshots.'}
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {SCALES.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setScale(s.id)}
+                      className={cn(
+                        'rounded-xl border-2 p-2.5 text-center transition-all',
+                        scale === s.id ? 'border-[#00C4CC] bg-[#F0FBFC]' : 'border-black/10 hover:border-black/25'
+                      )}
+                    >
+                      <div className="font-bold text-sm">{s.label}</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">{s.hint}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
             ) : format === 'gif' ? (
               <div className="text-[11px] text-muted-foreground space-y-3 py-1">
                 <p>
@@ -534,7 +554,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                         min={1}
                         max={pages.length}
                         value={gifTo}
-                        onChange={(e) => setGifTo(Math.max(1, Math.round(Number(e.target.value) || 1)))}
+                        onChange={(e) => setGifToOverride(Math.max(1, Math.round(Number(e.target.value) || 1)))}
                         className="w-16 rounded-lg border border-black/15 px-2 py-1 text-sm"
                         aria-label="Last page"
                       />
@@ -695,23 +715,34 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         </div>
 
         {busy && progress !== null && (
-          <div className="space-y-2">
+          <div className="space-y-2 px-6 py-2 shrink-0 border-t border-black/5">
             <Progress value={progress} className="h-2" />
             <p className="text-[11px] text-muted-foreground text-center">{progressLabel}</p>
           </div>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="px-6 py-4 border-t border-black/10 bg-background shrink-0">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
           <Button
             className="btn-brand-gradient gap-2 px-6"
             onClick={run}
-            disabled={busy || (format === 'gif' && gifError !== null) || customRangeInvalid}
+            disabled={
+              busy ||
+              (format === 'gif' && gifError !== null) ||
+              (format === 'mp4' && engine !== null && engine.engine === null) ||
+              customRangeInvalid
+            }
           >
             {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-            {busy ? 'Exporting…' : format === 'gif' ? 'Download GIF' : `Download ${pageCount} ${format.toUpperCase()}`}
+            {busy
+              ? 'Exporting…'
+              : format === 'gif'
+                ? 'Download GIF'
+                : format === 'mp4'
+                  ? 'Download Video'
+                  : `Download ${pageCount} ${format.toUpperCase()}`}
           </Button>
         </DialogFooter>
       </DialogContent>

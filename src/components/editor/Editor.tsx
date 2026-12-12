@@ -463,6 +463,10 @@ export default function Editor() {
           state.clearCopiedStyle()
           return
         }
+        if (state.tool !== 'select') {
+          state.setTool('select')
+          return
+        }
         state.clearSelection()
         return
       }

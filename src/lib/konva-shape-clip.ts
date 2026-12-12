@@ -14,20 +14,26 @@ export function traceShapeClipPath(ctx: Konva.Context, s: ShapeElement): void {
 
   switch (s.type) {
     case 'rect': {
-      const r = Math.min(Math.max(0, s.cornerRadius ?? 0), w / 2, h / 2)
+      const maxR = Math.min(w / 2, h / 2)
+      const [tl, tr, br, bl] = s.cornerRadii
+        ? s.cornerRadii.map((v) => Math.min(Math.max(0, v), maxR))
+        : (() => {
+            const r = Math.min(Math.max(0, s.cornerRadius ?? 0), maxR)
+            return [r, r, r, r]
+          })()
       ctx.beginPath()
-      if (r <= 0) {
+      if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) {
         ctx.rect(0, 0, w, h)
       } else {
-        ctx.moveTo(r, 0)
-        ctx.lineTo(w - r, 0)
-        ctx.quadraticCurveTo(w, 0, w, r)
-        ctx.lineTo(w, h - r)
-        ctx.quadraticCurveTo(w, h, w - r, h)
-        ctx.lineTo(r, h)
-        ctx.quadraticCurveTo(0, h, 0, h - r)
-        ctx.lineTo(0, r)
-        ctx.quadraticCurveTo(0, 0, r, 0)
+        ctx.moveTo(tl, 0)
+        ctx.lineTo(w - tr, 0)
+        if (tr > 0) ctx.quadraticCurveTo(w, 0, w, tr)
+        ctx.lineTo(w, h - br)
+        if (br > 0) ctx.quadraticCurveTo(w, h, w - br, h)
+        ctx.lineTo(bl, h)
+        if (bl > 0) ctx.quadraticCurveTo(0, h, 0, h - bl)
+        ctx.lineTo(0, tl)
+        if (tl > 0) ctx.quadraticCurveTo(0, 0, tl, 0)
       }
       ctx.closePath()
       return

@@ -18,7 +18,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import Konva from 'konva'
-import type { AnyElement, AudioElement, ChartElement, EmbedElement, FrameElement, ImageElement, PageData, PluginElement, ShapeElement, TableElement, TextElement, VideoElement } from '@/lib/types'
+import { withAlpha, type AnyElement, type AudioElement, type ChartElement, type EmbedElement, type FrameElement, type ImageElement, type PageData, type PluginElement, type ShapeElement, type TableElement, type TextElement, type VideoElement } from '@/lib/types'
 import { imageHasFilters, renderFilteredCanvas } from '@/lib/image-filters'
 import { computePowerClipImageRect, isPowerClipShape } from '@/lib/canva-power-ops'
 import { traceShapeClipPath } from '@/lib/konva-shape-clip'
@@ -348,6 +348,39 @@ function videoEffectiveFontSize(t: TextElement): number {
   )
 }
 
+/**
+ * Apply drop shadow onto any Konva.Shape directly, or onto the first non-clipping primary shape
+ * inside a Konva.Group (Image, Frame, Table, Chart, PowerClip, Labeled Shape, Group).
+ */
+export function applyShadowToKonvaNode(node: Konva.Node, shadow: AnyElement['shadow']): void {
+  if (!shadow?.enabled) return
+  const apply = (shape: Konva.Shape) => {
+    shape.shadowColor(shadow.color)
+    shape.shadowBlur(shadow.blur)
+    shape.shadowOffset({ x: shadow.offsetX, y: shadow.offsetY })
+  }
+  if (node instanceof Konva.Shape) {
+    apply(node)
+    return
+  }
+  if (node instanceof Konva.Group) {
+    const directShape = node.getChildren().find((c): c is Konva.Shape => c instanceof Konva.Shape)
+    if (directShape) {
+      apply(directShape)
+    } else {
+      for (const child of node.getChildren()) {
+        if (child instanceof Konva.Group) {
+          const inner = child.findOne((c: Konva.Node) => c instanceof Konva.Shape) as Konva.Shape | undefined
+          if (inner) {
+            apply(inner)
+            break
+          }
+        }
+      }
+    }
+  }
+}
+
 /** Build a Konva.Group for a ShapeElement that carries a CorelDRAW-style PowerClip imageFill. */
 function buildPowerClipShapeNode(s: ShapeElement, images: Map<string, HTMLImageElement>): Konva.Group {
   const centered = s.type === 'ellipse' || s.type === 'star' || s.type === 'polygon'
@@ -364,7 +397,7 @@ function buildPowerClipShapeNode(s: ShapeElement, images: Map<string, HTMLImageE
   const makeOutline = (fill: string | undefined, stroke: string | undefined, sw: number): Konva.Shape => {
     switch (s.type) {
       case 'rect':
-        return new Konva.Rect({ width: s.width, height: s.height, fill, stroke, strokeWidth: sw, dash, cornerRadius: s.cornerRadius })
+        return new Konva.Rect({ width: s.width, height: s.height, fill, stroke, strokeWidth: sw, dash, cornerRadius: s.cornerRadii ?? s.cornerRadius })
       case 'ellipse':
         return new Konva.Ellipse({ x: s.width / 2, y: s.height / 2, radiusX: s.width / 2, radiusY: s.height / 2, fill, stroke, strokeWidth: sw, dash })
       case 'triangle':
@@ -531,22 +564,151 @@ export function buildKonvaNode(
       const effSize = videoEffectiveFontSize(t)
       const alignAttr =
         t.align === 'center' ? 'center' : t.align === 'justify' ? 'left' : rtl ? (t.align === 'left' ? 'right' : 'left') : t.align
-      return new Konva.Text({
+      const renderedText = t.uppercase ? t.text.toUpperCase() : t.text
+      const fontStyleStr = `${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`
+      const textDec = [t.underline ? 'underline' : '', t.strike ? 'line-through' : ''].filter(Boolean).join(' ')
+      const dirRad = ((t.effectDirection ?? 90) * Math.PI) / 180
+      const distPx = (defPx: number) =>
+        typeof t.effectOffset === 'number' ? Math.round((t.effectOffset / 50) * defPx) : defPx
+      const fxColor = t.effectColor || undefined
+
+      const applyTextEffect = (txtNode: Konva.Text) => {
+        if (!t.effect || t.effect === 'none') return
+        if (t.effect === 'shadow') {
+          const d = typeof t.effectOffset === 'number' ? Math.round((t.effectOffset / 50) * 8) : 5
+          txtNode.shadowColor(fxColor ? withAlpha(fxColor, 0.55) : withAlpha('#000000', 0.35))
+          txtNode.shadowBlur(typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 40) : 14)
+          txtNode.shadowOffset({ x: Math.round(Math.cos(dirRad) * d), y: Math.round(Math.sin(dirRad) * d) })
+        } else if (t.effect === 'lift') {
+          txtNode.shadowColor(fxColor ? withAlpha(fxColor, 0.55) : withAlpha('#000000', 0.55))
+          txtNode.shadowBlur(typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 40) : 18)
+          txtNode.shadowOffset({ x: 0, y: distPx(9) })
+        } else if (t.effect === 'hollow') {
+          txtNode.fill('transparent')
+          txtNode.stroke(fxColor ?? t.fill)
+          txtNode.strokeWidth(
+            typeof t.effectThickness === 'number'
+              ? Math.max(1, (t.effectThickness / 50) * effSize * 0.05)
+              : Math.max(1, effSize * 0.05),
+          )
+          txtNode.lineJoin('round')
+        } else if (t.effect === 'outline') {
+          txtNode.stroke(fxColor ?? t.fill)
+          txtNode.strokeWidth(
+            typeof t.effectThickness === 'number'
+              ? Math.max(1, (t.effectThickness / 50) * effSize * 0.045)
+              : Math.max(1, effSize * 0.045),
+          )
+          txtNode.lineJoin('round')
+        } else if (t.effect === 'neon') {
+          txtNode.shadowColor(fxColor ?? t.fill)
+          txtNode.shadowBlur(typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 50) : 30)
+          txtNode.shadowOffset({ x: 0, y: 0 })
+        } else if (t.effect === 'glow') {
+          txtNode.shadowColor(withAlpha(fxColor ?? t.fill, 0.85))
+          txtNode.shadowBlur(typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 32) : 12)
+          txtNode.shadowOffset({ x: 0, y: 0 })
+        } else if (t.effect === 'echo') {
+          const def = Math.max(4, effSize * 0.12)
+          const d = distPx(def)
+          txtNode.shadowColor(withAlpha(fxColor ?? t.fill, 0.45))
+          txtNode.shadowBlur(0)
+          txtNode.shadowOffset({
+            x: typeof t.effectDirection === 'number' ? Math.round(Math.cos(dirRad) * d) : d,
+            y: typeof t.effectDirection === 'number' ? Math.round(Math.sin(dirRad) * d) : d,
+          })
+        }
+      }
+
+      if (t.effect === 'background') {
+        const spread = typeof t.effectSpread === 'number' ? Math.round((t.effectSpread / 100) * Math.max(16, effSize * 0.6)) : 4
+        const roundness =
+          typeof t.effectRoundness === 'number'
+            ? Math.round((t.effectRoundness / 100) * Math.max(12, (effSize * t.lineHeight) / 2))
+            : Math.min(8, effSize * 0.2)
+        const h = Math.max(t.height, effSize * t.lineHeight + 8)
+        const grp = new Konva.Group({ id: t.id, x: t.x, y: t.y, width: t.width, height: h, rotation: t.rotation })
+        grp.add(
+          new Konva.Rect({
+            x: -spread,
+            y: -spread / 2,
+            width: t.width + spread * 2,
+            height: h + spread,
+            fill: t.effectBackground ?? '#EFEFEF',
+            cornerRadius: roundness,
+          }),
+        )
+        grp.add(
+          new Konva.Text({
+            width: t.width,
+            text: renderedText,
+            fontSize: effSize,
+            fontFamily: t.fontFamily,
+            fontStyle: fontStyleStr,
+            textDecoration: textDec,
+            fill: t.fill,
+            align: alignAttr,
+            lineHeight: t.lineHeight,
+            letterSpacing: t.letterSpacing,
+            wrap: 'word',
+          }),
+        )
+        return grp
+      }
+
+      if (t.effect === 'splice') {
+        const ghostColor = withAlpha(t.effectColor || t.fill, 0.35)
+        const off =
+          typeof t.effectOffset === 'number'
+            ? Math.max(1, Math.round((t.effectOffset / 50) * Math.max(3, effSize * 0.09)))
+            : Math.max(3, effSize * 0.09)
+        const dx = Math.round(Math.cos(dirRad) * off)
+        const dy = Math.round(Math.sin(dirRad) * off)
+        const grp = new Konva.Group({ id: t.id, x: t.x, y: t.y, width: t.width, height: Math.max(t.height, effSize * t.lineHeight), rotation: t.rotation })
+        for (const [ox, oy, col] of [[-dx, -dy, ghostColor], [dx, dy, ghostColor], [0, 0, t.fill]] as const) {
+          grp.add(
+            new Konva.Text({
+              x: ox,
+              y: oy,
+              width: t.width,
+              text: renderedText,
+              fontSize: effSize,
+              fontFamily: t.fontFamily,
+              fontStyle: fontStyleStr,
+              textDecoration: textDec,
+              fill: col,
+              align: alignAttr,
+              lineHeight: t.lineHeight,
+              letterSpacing: t.letterSpacing,
+              wrap: 'word',
+            }),
+          )
+        }
+        return grp
+      }
+
+      const txt = new Konva.Text({
         id: t.id,
         x: t.x,
         y: t.y,
+        rotation: t.rotation,
         width: t.width,
-        text: t.uppercase ? t.text.toUpperCase() : t.text,
+        text: renderedText,
         fontSize: effSize,
         fontFamily: t.fontFamily,
-        fontStyle: `${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`,
-        textDecoration: [t.underline ? 'underline' : '', t.strike ? 'line-through' : ''].filter(Boolean).join(' '),
-        fill: t.fill,
+        fontStyle: fontStyleStr,
+        textDecoration: textDec,
+        fill: t.fillGradient && t.effect !== 'hollow' ? undefined : t.fill,
         align: alignAttr,
         lineHeight: t.lineHeight,
         letterSpacing: t.letterSpacing,
         wrap: 'word',
       })
+      if (t.fillGradient && t.effect !== 'hollow') {
+        applyGradient(txt, { fillGradient: t.fillGradient, width: t.width, height: Math.max(t.height, effSize * t.lineHeight) })
+      }
+      applyTextEffect(txt)
+      return txt
     }
     case 'rect': {
       const s = el
@@ -1490,7 +1652,14 @@ export async function createRenderSession(
     const pageOffY = (height - pgh * pageScale) / 2
     const stage = new Konva.Stage({ container: host, width, height })
 
-    const bgLayer = new Konva.Layer({ listening: false, x: pageOffX, y: pageOffY, scale: { x: pageScale, y: pageScale } })
+    // Keep page background and elements in ONE Layer so Canvas 2D blend modes composite against background
+    const layer = new Konva.Layer({
+      listening: false,
+      x: pageOffX,
+      y: pageOffY,
+      scale: { x: pageScale, y: pageScale },
+      clip: { x: 0, y: 0, width: pw, height: pgh },
+    })
     const bg = page.background
     const bgRect =
       bg.type === 'gradient'
@@ -1505,29 +1674,15 @@ export async function createRenderSession(
             fillLinearGradientColorStops: [0, bg.from, 1, bg.to],
           })
         : new Konva.Rect({ width: pw, height: pgh, fill: bg.type === 'image' ? (bg.fallbackColor ?? '#FFFFFF') : bg.color })
-    bgLayer.add(bgRect)
+    layer.add(bgRect)
     bgForPage.set(index, bgRect)
-    stage.add(bgLayer)
-
-    const layer = new Konva.Layer({
-      listening: false,
-      x: pageOffX,
-      y: pageOffY,
-      scale: { x: pageScale, y: pageScale },
-      clip: { x: 0, y: 0, width: pw, height: pgh },
-    })
     stage.add(layer)
 
     nodes = page.elements
       .filter((el) => el.visible)
       .map((el) => {
         const node = buildKonvaNode(el, images, videos)
-        const shape = node as Konva.Shape
-        if (el.shadow?.enabled && typeof shape.shadowColor === 'function') {
-          shape.shadowColor(el.shadow.color)
-          shape.shadowBlur(el.shadow.blur)
-          shape.shadowOffset({ x: el.shadow.offsetX, y: el.shadow.offsetY })
-        }
+        applyShadowToKonvaNode(node, el.shadow)
         if (typeof node.opacity === 'function') node.opacity(el.opacity ?? 1)
         if (el.blendMode && el.blendMode !== 'source-over' && typeof node.globalCompositeOperation === 'function') {
           node.globalCompositeOperation(el.blendMode)

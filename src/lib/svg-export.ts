@@ -518,7 +518,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
             const y = (t.y + line.y + size * 0.8).toFixed(1)
             const anchor = t.align === 'center' ? 'middle' : t.align === 'right' ? 'end' : 'start'
             const anchorX = t.align === 'center' ? t.x + line.textX + line.textWidth / 2 : t.align === 'right' ? t.x + line.textX + line.textWidth : t.x + line.textX
-            let out = `<tspan x="${anchorX.toFixed(1)}" y="${y}"${line.textWidth ? ` textLength=""` : ''}>${esc(line.text)}</tspan>`
+            let out = `<tspan x="${anchorX.toFixed(1)}" y="${y}">${esc(line.text)}</tspan>`
             if (line.marker) {
               const mAnchor = rtl ? 'end' : 'start'
               const mX = rtl ? (t.x + line.markerX).toFixed(1) : (t.x + line.markerX).toFixed(1)
@@ -566,7 +566,15 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
 
       const lines = wrapText(rendered, t.fontFamily, effSize, t.bold, t.width)
       const lineHeight = effSize * t.lineHeight
-      const fill = t.fillGradient ? gradientRefFor(t, ctx) : t.fill
+      const fill = t.effect === 'hollow' ? 'none' : t.fillGradient ? gradientRefFor(t, ctx) : t.fill
+      const fxStroke =
+        t.effect === 'hollow' || t.effect === 'outline'
+          ? `stroke="${esc(t.effectColor || t.fill)}" stroke-width="${(
+              typeof t.effectThickness === 'number'
+                ? Math.max(1, (t.effectThickness / 50) * effSize * (t.effect === 'hollow' ? 0.05 : 0.045))
+                : Math.max(1, effSize * (t.effect === 'hollow' ? 0.05 : 0.045))
+            ).toFixed(2)}" stroke-linejoin="round"`
+          : ''
       // v0.18 (Wave 3): rtl mirrors the alignment (centre stays)
       const rtl = t.direction === 'rtl'
       const effAlign = t.align === 'center' ? 'center' : t.align === 'justify' ? 'left' : rtl ? (t.align === 'left' ? 'right' : 'left') : t.align
@@ -588,6 +596,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         rtl ? `direction="rtl"` : '',
         `text-anchor="${anchor}"`,
         `fill="${esc(fill)}"`,
+        fxStroke,
         opacityAttr(t),
         shadowAttrs(t, ctx),
       ]
@@ -595,6 +604,15 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         .join(' ')
       // rotation around the text box top-left (Konva semantics)
       const transform = t.rotation ? ` transform="rotate(${t.rotation} ${t.x} ${t.y})"` : ''
+      if (t.effect === 'background') {
+        const spread = typeof t.effectSpread === 'number' ? Math.round((t.effectSpread / 100) * Math.max(16, effSize * 0.6)) : 4
+        const roundness =
+          typeof t.effectRoundness === 'number'
+            ? Math.round((t.effectRoundness / 100) * Math.max(12, lineHeight / 2))
+            : Math.min(8, effSize * 0.2)
+        const h = Math.max(t.height, lines.length * lineHeight + 8)
+        return `  <g${transform}>\n    <rect x="${(t.x - spread).toFixed(1)}" y="${(t.y - spread / 2).toFixed(1)}" width="${(t.width + spread * 2).toFixed(1)}" height="${(h + spread).toFixed(1)}" rx="${roundness.toFixed(1)}" fill="${esc(t.effectBackground ?? '#EFEFEF')}" />\n    <text ${attrs} xml:space="preserve">${tspans}</text>\n  </g>`
+      }
       return `  <text ${attrs}${transform} xml:space="preserve">${tspans}</text>`
     }
 
@@ -785,7 +803,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       for (let i = 0; i + 1 < s.points.length; i += 2) {
         pts.push(`${(s.x + s.points[i]).toFixed(1)},${(s.y + s.points[i + 1]).toFixed(1)}`)
       }
-      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="${esc(s.lineCap ?? 'round')}" stroke-linejoin="round"${opacityAttr(s)}${blendStyleAttr(s)} />`
+      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="${esc(s.lineCap ?? 'round')}" stroke-linejoin="round"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase} />`
     }
 
     case 'image': {
@@ -1085,7 +1103,14 @@ export function exportPageToSVG(
   }
 
   const elements = page.elements
-    .map((el) => serializeElement(el, ctx))
+    .map((el) => {
+      const out = serializeElement(el, ctx)
+      if (!out) return ''
+      if (el.blendMode && el.blendMode !== 'source-over' && !out.includes('mix-blend-mode:')) {
+        return `  <g${blendStyleAttr(el)}>\n${out}\n  </g>`
+      }
+      return out
+    })
     .filter(Boolean)
     .join('\n')
 

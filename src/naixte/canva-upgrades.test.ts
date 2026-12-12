@@ -210,4 +210,95 @@ describe('Canva parity upgrades', () => {
     expect(updatedShape.cornerRadii).toEqual([24, 8, 24, 8])
     expect(updatedShape.blendMode).toBe('multiply')
   })
+
+  it('prevents bug regressions: single undo on photo grid + per-page size, universal blend copy, PDF blend/gradient/cap parity, and SVG effects', async () => {
+    // 1. Photo grid respects per-page custom size, pushes exactly 1 undo entry, and creates 0 fake Magic Layers versions
+    const st = useEditorStore.getState()
+    const beforePast = st.past.length
+    const beforeVersions = st.versions.length
+    st.resizePage(st.pages[0].id, 600, 400)
+    const pastAfterResize = useEditorStore.getState().past.length
+    const created = addPhotoGrid('2-col', { gap: 10, radius: 8 })
+    expect(created).toHaveLength(2)
+    expect(useEditorStore.getState().past.length).toBe(pastAfterResize + 1)
+    expect(useEditorStore.getState().versions.length).toBe(beforeVersions)
+    expect(created[1].x + created[1].width).toBeLessThanOrEqual(600)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().pages[0].elements).toHaveLength(0)
+    expect(useEditorStore.getState().past.length).toBe(pastAfterResize)
+    expect(beforePast).toBe(0)
+
+    // 2. Format Painter copies blendMode across element types and strips cornerRadii on non-rect shapes
+    const rectSrc = createShapeElement('rect', { cornerRadius: 16, cornerRadii: [20, 4, 20, 4], blendMode: 'screen' })
+    const ellipseDst = createShapeElement('ellipse', { x: 100, y: 100 })
+    const textDst = createTextElement({ text: 'Hello' })
+    useEditorStore.getState().addElement(rectSrc)
+    useEditorStore.getState().addElement(ellipseDst)
+    useEditorStore.getState().addElement(textDst)
+
+    useEditorStore.getState().setSelection([rectSrc.id])
+    useEditorStore.getState().copyStyleFromSelection()
+    useEditorStore.getState().applyCopiedStyleTo(ellipseDst.id)
+    const patchedEllipse = useEditorStore.getState().pages[0].elements.find((e) => e.id === ellipseDst.id) as ShapeElement
+    expect(patchedEllipse.blendMode).toBe('screen')
+    expect(patchedEllipse.cornerRadii).toBeUndefined()
+
+    useEditorStore.getState().setSelection([rectSrc.id])
+    useEditorStore.getState().copyStyleFromSelection()
+    useEditorStore.getState().applyCopiedStyleTo(textDst.id)
+    const patchedText = useEditorStore.getState().pages[0].elements.find((e) => e.id === textDst.id) as TextElement
+    expect(patchedText.blendMode).toBe('screen')
+
+    // 3. PDF export aligns gradient Matrix with print margin (+36,+36), emits /BM /Multiply, 2 J square cap, and crop marks outside bleed
+    const pdfPage: PageData = {
+      id: 'p-pdf-parity',
+      background: { type: 'gradient', from: '#111111', to: '#EEEEEE', angle: 90 },
+      elements: [
+        createShapeElement('rect', {
+          x: 20,
+          y: 20,
+          width: 200,
+          height: 100,
+          fill: '#7630D7',
+          cornerRadii: [24, 6, 24, 6],
+          blendMode: 'multiply',
+        }),
+        createStrokeElement({
+          x: 40,
+          y: 160,
+          points: [0, 0, 120, 0],
+          stroke: '#FFE066',
+          strokeWidth: 24,
+          lineCap: 'square',
+        }),
+      ],
+    }
+    const printPdf = await exportDesignToPdf({
+      designWidth: 800,
+      designHeight: 600,
+      pages: [pdfPage],
+      cropMarksAndBleed: true,
+    })
+    const pdfText = new TextDecoder('latin1').decode(await printPdf.blob.arrayBuffer())
+    expect(pdfText).toContain('/Matrix [800 0 0 -600 36 636]')
+    expect(pdfText).toContain('/BM /Multiply')
+    expect(pdfText).toContain('2 J 1 j')
+    // Crop mark gap is 11pt > bleed 9pt -> horizontal bottom-left mark ends at x=36-11=25 (outside BleedBox min x=27)
+    expect(pdfText).toContain('9 36 m 25 36 l S')
+
+    // 4. SVG export wraps universal blend modes, supports hollow/background text effects, and omits invalid empty textLength=""
+    const svgPage: PageData = {
+      id: 'p-svg-parity',
+      background: { type: 'solid', color: '#FFFFFF' },
+      elements: [
+        createTextElement({ text: 'Hollow', effect: 'hollow', effectColor: '#02C0CC', blendMode: 'overlay' }),
+        createTextElement({ text: 'Item 1\nItem 2', listStyle: 'bullet' }),
+      ],
+    }
+    const svg = exportPageToSVG(svgPage, 800, 600)
+    expect(svg).toContain('mix-blend-mode:overlay')
+    expect(svg).toContain('fill="none"')
+    expect(svg).toContain('stroke="#02C0CC"')
+    expect(svg).not.toContain('textLength=""')
+  })
 })

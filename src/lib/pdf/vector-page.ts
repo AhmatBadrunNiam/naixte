@@ -327,9 +327,21 @@ function ellipseCmds(cx: number, cy: number, rx: number, ry: number): PathCmd[] 
   ]
 }
 
-function roundRectCmds(x: number, y: number, w: number, h: number, r: number): PathCmd[] {
-  const rr = Math.max(0, Math.min(r, Math.min(w, h) / 2))
-  if (rr <= 0.01)
+function roundRectCmds(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number | [number, number, number, number],
+): PathCmd[] {
+  const maxR = Math.min(w, h) / 2
+  const [tl, tr, br, bl] = Array.isArray(r)
+    ? r.map((v) => Math.max(0, Math.min(v, maxR)))
+    : (() => {
+        const rr = Math.max(0, Math.min(r, maxR))
+        return [rr, rr, rr, rr]
+      })()
+  if (tl <= 0.01 && tr <= 0.01 && br <= 0.01 && bl <= 0.01)
     return [
       { c: 'M', x, y },
       { c: 'L', x: x + w, y },
@@ -337,19 +349,25 @@ function roundRectCmds(x: number, y: number, w: number, h: number, r: number): P
       { c: 'L', x, y: y + h },
       { c: 'Z' },
     ]
-  const k = 0.5523 * rr
-  return [
-    { c: 'M', x: x + rr, y },
-    { c: 'L', x: x + w - rr, y },
-    { c: 'C', x1: x + w - rr + k, y1: y, x2: x + w, y2: y + rr - k, x: x + w, y: y + rr },
-    { c: 'L', x: x + w, y: y + h - rr },
-    { c: 'C', x1: x + w, y1: y + h - rr + k, x2: x + w - rr + k, y2: y + h, x: x + w - rr, y: y + h },
-    { c: 'L', x: x + rr, y: y + h },
-    { c: 'C', x1: x + rr - k, y1: y + h, x2: x, y2: y + h - rr + k, x: x, y: y + h - rr },
-    { c: 'L', x, y: y + rr },
-    { c: 'C', x1: x, y1: y + rr - k, x2: x + rr - k, y2: y, x: x + rr, y },
-    { c: 'Z' },
-  ]
+  const k = 0.5523
+  const cmds: PathCmd[] = [{ c: 'M', x: x + tl, y }, { c: 'L', x: x + w - tr, y }]
+  if (tr > 0.01) {
+    cmds.push({ c: 'C', x1: x + w - tr + k * tr, y1: y, x2: x + w, y2: y + tr - k * tr, x: x + w, y: y + tr })
+  }
+  cmds.push({ c: 'L', x: x + w, y: y + h - br })
+  if (br > 0.01) {
+    cmds.push({ c: 'C', x1: x + w, y1: y + h - br + k * br, x2: x + w - br + k * br, y2: y + h, x: x + w - br, y: y + h })
+  }
+  cmds.push({ c: 'L', x: x + bl, y: y + h })
+  if (bl > 0.01) {
+    cmds.push({ c: 'C', x1: x + bl - k * bl, y1: y + h, x2: x, y2: y + h - bl + k * bl, x: x, y: y + h - bl })
+  }
+  cmds.push({ c: 'L', x, y: y + tl })
+  if (tl > 0.01) {
+    cmds.push({ c: 'C', x1: x, y1: y + tl - k * tl, x2: x + tl - k * tl, y2: y, x: x + tl, y })
+  }
+  cmds.push({ c: 'Z' })
+  return cmds
 }
 
 function polygonCmds(pts: Array<[number, number]>): PathCmd[] {
@@ -406,7 +424,7 @@ export interface VectorPageIo {
 export class VectorPageRenderer {
   private patterns = new Map<string, number>()
   private xobjects = new Map<string, number>()
-  private extgstates = new Map<number, string>()
+  private extgstates = new Map<string, string>()
   private gsObjects = new Map<string, number>()
   private counters = { pattern: 0, gs: 0 }
 
@@ -417,6 +435,7 @@ export class VectorPageRenderer {
     private ctx: VectorPageIo,
     private designW: number,
     private designH: number,
+    private originOffset?: { x: number; y: number },
   ) {}
 
   /** Render one page → { content ops, /Resources dict body }. */
@@ -469,19 +488,32 @@ export class VectorPageRenderer {
     return this.patternObjects.get(id)!
   }
 
-  private gsName(alpha: number): string {
-    const key = Math.round(alpha * 100) / 100
+  private gsName(alpha: number, blendMode?: string): string {
+    const a = Math.round(alpha * 100) / 100
+    const pdfBmMap: Record<string, string> = {
+      multiply: 'Multiply',
+      screen: 'Screen',
+      overlay: 'Overlay',
+      darken: 'Darken',
+      lighten: 'Lighten',
+      'soft-light': 'SoftLight',
+    }
+    const bm = blendMode ? pdfBmMap[blendMode] : undefined
+    const key = `${a}|${bm ?? 'Normal'}`
     let name = this.extgstates.get(key)
     if (!name) {
       name = `GS${++this.counters.gs}`
       this.extgstates.set(key, name)
-      this.gsObjects.set(name, this.pdf.addObject(`<< /Type /ExtGState /CA ${pdfNum(key)} /ca ${pdfNum(key)} >>`))
+      const bmEntry = bm ? ` /BM /${bm}` : ''
+      this.gsObjects.set(name, this.pdf.addObject(`<< /Type /ExtGState /CA ${pdfNum(a)} /ca ${pdfNum(a)}${bmEntry} >>`))
     }
     return name
   }
 
   private gradientPattern(grad: GradientFill, x: number, y: number, w: number, h: number): string {
-    const key = `${grad.type}|${grad.from}|${grad.to}|${grad.angle}|${x},${y},${w},${h}`
+    const ox = this.originOffset?.x ?? 0
+    const oy = this.originOffset?.y ?? 0
+    const key = `${grad.type}|${grad.from}|${grad.to}|${grad.angle}|${x + ox},${y},${w},${h},${oy}`
     const existing = this.patterns.get(key)
     if (existing !== undefined) return `/P${existing}`
     const id = ++this.counters.pattern
@@ -501,9 +533,9 @@ export class VectorPageRenderer {
       shadingDict = `<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [${pdfNum(x1)} ${pdfNum(y1)} ${pdfNum(x2)} ${pdfNum(y2)}] /Function ${this.pdf.ref(fn)} /Extend [true true] >>`
     }
     const shading = this.pdf.addObject(shadingDict)
-    // pattern space = bbox units (y-down) → page space via Matrix
+    // pattern space = bbox units (y-down) → page default user space via Matrix (offset by print margin if present)
     const pattern = this.pdf.addObject(
-      `<< /Type /Pattern /PatternType 2 /Shading ${this.pdf.ref(shading)} /Matrix [${pdfNum(w)} 0 0 ${pdfNum(-h)} ${pdfNum(x)} ${pdfNum(this.designH - y)}] >>`,
+      `<< /Type /Pattern /PatternType 2 /Shading ${this.pdf.ref(shading)} /Matrix [${pdfNum(w)} 0 0 ${pdfNum(-h)} ${pdfNum(x + ox)} ${pdfNum(this.designH - y + oy)}] >>`,
     )
     this.patterns.set(key, id)
     this.patternObjects.set(id, pattern)
@@ -512,8 +544,9 @@ export class VectorPageRenderer {
 
   private wrapOpacity(el: AnyElement, ops: string): string {
     const a = el.opacity ?? 1
-    if (a >= 0.999) return ops
-    return `q /${this.gsName(a)} gs\n${ops}\nQ`
+    const hasBm = Boolean(el.blendMode && el.blendMode !== 'source-over')
+    if (a >= 0.999 && !hasBm) return ops
+    return `q /${this.gsName(a, el.blendMode)} gs\n${ops}\nQ`
   }
 
   private wrapRotation(el: AnyElement, ops: string, originX?: number, originY?: number): string {
@@ -598,10 +631,11 @@ export class VectorPageRenderer {
     return ''
   }
 
-  private strokeOf(cmds: PathCmd[], color: string, width: number, dash?: [number, number]): string {
+  private strokeOf(cmds: PathCmd[], color: string, width: number, dash?: [number, number], lineCap?: 'round' | 'square' | 'butt'): string {
     if (!color || color === 'transparent' || !width) return ''
+    const capCode = lineCap === 'butt' ? 0 : lineCap === 'square' ? 2 : 1
     const dashOps = dash ? `[${pdfNum(dash[0])} ${pdfNum(dash[1])}] 0 d` : '[] 0 d'
-    return `1 J 1 j ${dashOps} ${pdfRgb(color)} RG ${pdfNum(width)} w ${emitPath(cmds, this.designH)} S [] 0 d`
+    return `${capCode} J 1 j ${dashOps} ${pdfRgb(color)} RG ${pdfNum(width)} w ${emitPath(cmds, this.designH)} S [] 0 d`
   }
 
   private async renderShape(s: ShapeElement): Promise<string | null> {
@@ -610,7 +644,7 @@ export class VectorPageRenderer {
     let origin: [number, number] | undefined
     switch (s.type) {
       case 'rect':
-        cmds = roundRectCmds(s.x, s.y, s.width, s.height, s.cornerRadius)
+        cmds = roundRectCmds(s.x, s.y, s.width, s.height, s.cornerRadii ?? s.cornerRadius)
         break
       case 'ellipse':
         cmds = ellipseCmds(s.x + s.width / 2, s.y + s.height / 2, s.width / 2, s.height / 2)
@@ -749,7 +783,7 @@ export class VectorPageRenderer {
     for (let i = 0; i + 1 < s.points.length; i += 2) {
       cmds.push({ c: i === 0 ? 'M' : 'L', x: s.x + s.points[i], y: s.y + s.points[i + 1] })
     }
-    const ops = this.strokeOf(cmds, s.stroke, s.strokeWidth)
+    const ops = this.strokeOf(cmds, s.stroke, s.strokeWidth, undefined, s.lineCap)
     return ops ? this.wrapOpacity(s, ops) : ''
   }
 
@@ -1074,17 +1108,9 @@ export class VectorPageRenderer {
           x: -bx * scale,
           y: -by * scale,
         })
+        const { buildKonvaNode, applyShadowToKonvaNode } = await import('@/lib/video-export')
         const node = buildKonvaNode(el, this.ctx.images, new Map())
-        const shape = node as unknown as {
-          shadowColor?: (c: string) => void
-          shadowBlur?: (n: number) => void
-          shadowOffset?: (o: { x: number; y: number }) => void
-        }
-        if (el.shadow?.enabled && typeof shape.shadowColor === 'function') {
-          shape.shadowColor!(el.shadow.color)
-          shape.shadowBlur!(el.shadow.blur)
-          shape.shadowOffset!({ x: el.shadow.offsetX, y: el.shadow.offsetY })
-        }
+        applyShadowToKonvaNode(node, el.shadow)
         node.opacity(el.opacity ?? 1)
         layer.add(node as never)
         stage.add(layer)

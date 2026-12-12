@@ -69,6 +69,7 @@ export async function exportDesignToPdf(opts: PdfExportOptions): Promise<PdfExpo
   for (let i = 0; i < n; i++) {
     opts.onProgress?.(0.26 + (0.62 * i) / n, `Rendering page ${i + 1} of ${n}…`)
     const { width: pw, height: ph } = pageSize(opts.pages[i], opts.designWidth, opts.designHeight)
+    const printMargin = opts.cropMarksAndBleed ? 36 : 0
     const renderer = new VectorPageRenderer(
       pdf,
       fonts,
@@ -76,13 +77,14 @@ export async function exportDesignToPdf(opts: PdfExportOptions): Promise<PdfExpo
       { text: createBrowserTextIo(), images, pixelScale: opts.pixelScale ?? 2 },
       pw,
       ph,
+      printMargin ? { x: printMargin, y: printMargin } : undefined,
     )
     const { ops, resources } = await renderer.renderPage(opts.pages[i])
     if (opts.cropMarksAndBleed) {
-      const m = 36
+      const m = printMargin
       const bleed = 9
-      const markLen = 18
-      const markGap = 6
+      const markGap = 11
+      const markLen = 16
       const mw = pw + m * 2
       const mh = ph + m * 2
       const cropOps = [

@@ -576,7 +576,22 @@ export function drawTextElement(
       ? Math.max(...runs.map((r) => r.lineTop)) + effSize * el.lineHeight
       : effSize * el.lineHeight
     const h = Math.max(el.height, blockH, effSize * el.lineHeight + 8)
-    out.push(roundedRectOps(el.x, el.y, el.width, h, Math.min(8, effSize * 0.2), el.effectBackground ?? '#EFEFEF', pageH))
+    const spread = typeof el.effectSpread === 'number' ? Math.round((el.effectSpread / 100) * Math.max(16, effSize * 0.6)) : 4
+    const roundness =
+      typeof el.effectRoundness === 'number'
+        ? Math.round((el.effectRoundness / 100) * Math.max(12, (effSize * el.lineHeight) / 2))
+        : Math.min(8, effSize * 0.2)
+    out.push(
+      roundedRectOps(
+        el.x - spread,
+        el.y - spread / 2,
+        el.width + spread * 2,
+        h + spread,
+        roundness,
+        el.effectBackground ?? '#EFEFEF',
+        pageH,
+      ),
+    )
   }
   for (const run of runs) {
     const entry = fonts.get({ family: el.fontFamily, bold: run.bold, italic: run.italic })

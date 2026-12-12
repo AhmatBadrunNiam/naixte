@@ -122,10 +122,20 @@ export function ChartNode({ el, common }: { el: ChartElement; common: Record<str
   const tipX = activeTip ? Math.max(6, Math.min(el.width - tipW - 6, activeTip.cx - tipW / 2)) : 0
   const tipY = activeTip ? Math.max(6, Math.min(el.height - tipH - 6, activeTip.cy - tipH - 8)) : 0
 
+  const sh = el.shadow?.enabled
+    ? { shadowColor: el.shadow.color, shadowBlur: el.shadow.blur, shadowOffsetX: el.shadow.offsetX, shadowOffsetY: el.shadow.offsetY }
+    : {}
+
   return (
     <Group {...common} clip={undefined} onMouseLeave={() => setActiveTip(null)}>
-      {/* invisible hit area so transparent charts remain selectable & draggable */}
-      <Rect width={el.width} height={el.height} fill="rgba(0,0,0,0.001)" />
+      {/* invisible hit area so transparent charts remain selectable & draggable; casts card shadow when enabled */}
+      <Rect
+        width={el.width}
+        height={el.height}
+        cornerRadius={8}
+        fill={el.shadow?.enabled ? '#FFFFFF' : 'rgba(0,0,0,0.001)'}
+        {...sh}
+      />
       {prims.map((p, i) => (
         <PrimNode
           key={i}

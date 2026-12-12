@@ -15,7 +15,7 @@ import {
   type FrameShape,
 } from '@/lib/types'
 import { useEditorStore } from '@/store/editor-store'
-import { GRAPHICS } from '@/lib/editor-utils'
+import { GRAPHICS, pageSize } from '@/lib/editor-utils'
 
 /** center-ish placement with a small cascade so stacked adds are visible */
 export function placement(width: number, height: number, count: number) {
@@ -255,13 +255,14 @@ export function addPhotoGrid(presetId: string, opts?: { gap?: number; radius?: n
   const page = store.pages[store.currentPage]
   if (!page) return []
 
-  const margin = opts?.margin ?? Math.round(Math.min(store.width, store.height) * 0.06)
+  const { width: pw, height: ph } = pageSize(page, store.width, store.height)
+  const margin = opts?.margin ?? Math.round(Math.min(pw, ph) * 0.06)
   const gap = Math.max(0, Math.min(64, Math.round(opts?.gap ?? 16)))
   const radius = Math.max(0, Math.min(64, Math.round(opts?.radius ?? 12)))
   const areaX = margin
   const areaY = margin
-  const areaW = Math.max(120, store.width - margin * 2)
-  const areaH = Math.max(120, store.height - margin * 2)
+  const areaW = Math.max(120, pw - margin * 2)
+  const areaH = Math.max(120, ph - margin * 2)
   const halfGap = gap / 2
 
   const created = preset.cells.map(([cx, cy, cw, ch], idx) => {
@@ -278,9 +279,7 @@ export function addPhotoGrid(presetId: string, opts?: { gap?: number; radius?: n
     return el
   })
 
-  store.pushHistory()
-  store.replaceCurrentPage({ ...page, elements: [...page.elements, ...created] })
-  store.setSelection(created.map((c) => c.id))
+  store.addElementsBulk(created)
   return created
 }
 

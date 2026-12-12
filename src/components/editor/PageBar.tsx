@@ -32,6 +32,7 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
   const setPageTitle = useEditorStore((s) => s.setPageTitle)
   const setPageLocked = useEditorStore((s) => s.setPageLocked)
   const setGridViewOpen = useEditorStore((s) => s.setGridViewOpen)
+  const showGrid = useEditorStore((s) => s.showGrid)
   const pausedPresentation = useEditorStore((s) => s.pausedPresentation)
 
   const isStandbyOtherFile = Boolean(
@@ -100,7 +101,9 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
     <div
       className={cn(
         'absolute bottom-3 left-3 z-30 flex items-end gap-1.5',
-        splitView ? 'right-[258px]' : 'right-[272px]'
+        showGrid
+          ? (splitView ? 'right-[372px]' : 'right-[386px]')
+          : (splitView ? 'right-[258px]' : 'right-[272px]')
       )}
     >
       <div className="flex items-end gap-1.5 overflow-x-auto cv-scroll pb-1 min-w-0 flex-1">

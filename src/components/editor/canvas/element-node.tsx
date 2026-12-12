@@ -85,24 +85,33 @@ function shapeLabelNode(s: ShapeElement, hiding?: boolean) {
   )
 }
 
-function shapeOutlineNode(s: ShapeElement, fill: string | undefined, grad: Record<string, unknown>, stroke: string | undefined, strokeWidth: number, dash: number[] | undefined, listening: boolean) {
+function shapeOutlineNode(
+  s: ShapeElement,
+  fill: string | undefined,
+  grad: Record<string, unknown>,
+  stroke: string | undefined,
+  strokeWidth: number,
+  dash: number[] | undefined,
+  listening: boolean,
+  extra?: Record<string, unknown>,
+) {
   switch (s.type) {
     case 'rect':
-      return <Rect width={s.width} height={s.height} {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} cornerRadius={s.cornerRadius} listening={listening} perfectDrawEnabled={false} />
+      return <Rect width={s.width} height={s.height} {...grad} {...extra} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} cornerRadius={s.cornerRadii ?? s.cornerRadius} listening={listening} perfectDrawEnabled={false} />
     case 'ellipse':
-      return <Ellipse x={s.width / 2} y={s.height / 2} radiusX={s.width / 2} radiusY={s.height / 2} {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+      return <Ellipse x={s.width / 2} y={s.height / 2} radiusX={s.width / 2} radiusY={s.height / 2} {...grad} {...extra} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
     case 'triangle':
-      return <Line points={[0, s.height, s.width / 2, 0, s.width, s.height]} closed {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+      return <Line points={[0, s.height, s.width / 2, 0, s.width, s.height]} closed {...grad} {...extra} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
     case 'star': {
       const pts = stretchPts(starPointsEx(s.numPoints ?? 5, s.innerRatio), 0, 0, s.width, s.height)
-      return <Line points={pts.flat()} closed {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+      return <Line points={pts.flat()} closed {...grad} {...extra} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
     }
     case 'polygon': {
       const pts = stretchPts(polygonPoints(s.sides ?? 6), 0, 0, s.width, s.height)
-      return <Line points={pts.flat()} closed {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
+      return <Line points={pts.flat()} closed {...grad} {...extra} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} listening={listening} perfectDrawEnabled={false} />
     }
     case 'path':
-      return <Path data={transformPathDataToPixels(s.pathData ?? '', 0, 0, s.width / 100, s.height / 100)} {...grad} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} lineCap="round" lineJoin="round" listening={listening} perfectDrawEnabled={false} />
+      return <Path data={transformPathDataToPixels(s.pathData ?? '', 0, 0, s.width / 100, s.height / 100)} {...grad} {...extra} fill={fill} stroke={stroke} strokeWidth={strokeWidth} dash={dash} lineCap="round" lineJoin="round" listening={listening} perfectDrawEnabled={false} />
   }
 }
 
@@ -135,11 +144,12 @@ function ShapePowerClipNode({
     ? { x: s.x + s.width / 2, y: s.y + s.height / 2, offsetX: s.width / 2, offsetY: s.height / 2 }
     : {}
 
-  const baseFill = s.fillGradient ? undefined : (s.fill && s.fill !== 'transparent' ? s.fill : 'rgba(0,0,0,0.001)')
+  const baseFill = s.fillGradient ? undefined : (s.fill && s.fill !== 'transparent' ? s.fill : s.shadow?.enabled ? '#FFFFFF' : 'rgba(0,0,0,0.001)')
+  const sh = shadowProps(s)
 
   return (
     <Group {...common} {...groupPos} visible={s.visible} width={s.width} height={s.height}>
-      {shapeOutlineNode(s, baseFill, grad, undefined, 0, undefined, true)}
+      {shapeOutlineNode(s, baseFill, grad, undefined, 0, undefined, true, sh)}
       {image && imgRect && (
         <Group clipFunc={(ctx) => traceShapeClipPath(ctx, s)} listening={false}>
           <KonvaImage
@@ -284,6 +294,12 @@ function RichTextNode({
       ? elementGradientProps(t.fillGradient, t.width, Math.max(t.height, blockH), 'corner')
       : {}
   const strokeEffect = t.effect === 'hollow' || t.effect === 'outline'
+  const spread = typeof t.effectSpread === 'number' ? Math.round((t.effectSpread / 100) * Math.max(16, t.fontSize * 0.6)) : 4
+  const roundness =
+    typeof t.effectRoundness === 'number'
+      ? Math.round((t.effectRoundness / 100) * Math.max(12, (t.fontSize * t.lineHeight) / 2))
+      : Math.min(8, t.fontSize * 0.2)
+  const bgH = Math.max(t.height, blockH)
   return (
     <Group {...common} height={blockH}>
       {/* the element's declared box as a transparent hit rect — keeps the
@@ -293,16 +309,28 @@ function RichTextNode({
           it, a click at the element centre lands on a bottom anchor and
           fires a phantom transformstart → an undo step that changes
           nothing) */}
-      <Rect width={t.width} height={Math.max(t.height, blockH)} fill="transparent" perfectDrawEnabled={false} />
+      <Rect width={t.width} height={bgH} fill="transparent" perfectDrawEnabled={false} />
       {t.effect === 'background' && (
-        <Rect width={t.width} height={Math.max(t.height, blockH)} fill={t.effectBackground ?? '#EFEFEF'} cornerRadius={Math.min(8, t.fontSize * 0.2)} />
+        <Rect
+          x={-spread}
+          y={-spread / 2}
+          width={t.width + spread * 2}
+          height={bgH + spread}
+          fill={t.effectBackground ?? '#EFEFEF'}
+          cornerRadius={roundness}
+        />
       )}
       {runs.map((run, i) => {
         const runGrad =
           Object.keys(grad).length && !strokeEffect && run.style.color === t.fill
             ? shiftGradientForRun(grad, run.x, run.y)
             : {}
-        const runEffect = strokeEffect ? { ...effect, fill: 'transparent', stroke: run.style.color } : effect
+        const runEffect =
+          t.effect === 'hollow'
+            ? { ...effect, fill: 'transparent', stroke: t.effectColor || run.style.color }
+            : t.effect === 'outline'
+              ? { ...effect, stroke: t.effectColor || run.style.color }
+              : effect
         return (
           <Text
             key={i}
@@ -313,8 +341,8 @@ function RichTextNode({
             fontFamily={t.fontFamily}
             fontStyle={`${run.style.italic ? 'italic ' : ''}${run.style.bold ? 'bold' : 'normal'}`}
             textDecoration={[run.style.underline ? 'underline' : '', run.style.strike ? 'line-through' : ''].filter(Boolean).join(' ')}
-            fill={Object.keys(runGrad).length ? undefined : run.style.color}
             {...runGrad}
+            fill={t.effect === 'hollow' ? 'transparent' : Object.keys(runGrad).length ? undefined : run.style.color}
             {...runEffect}
             perfectDrawEnabled={false}
           />
@@ -364,12 +392,25 @@ function ListTextNode({
   // rtl mirrors the default alignment (an explicit centre stays centred)
   const align =
     t.align === 'center' ? 'center' : t.align === 'justify' ? 'left' : rtl ? (t.align === 'left' ? 'right' : 'left') : t.align
+  const spread = typeof t.effectSpread === 'number' ? Math.round((t.effectSpread / 100) * Math.max(16, size * 0.6)) : 4
+  const roundness =
+    typeof t.effectRoundness === 'number'
+      ? Math.round((t.effectRoundness / 100) * Math.max(12, (size * t.lineHeight) / 2))
+      : Math.min(8, size * 0.2)
+  const bgH = Math.max(t.height, blockH)
   return (
     <Group {...common} height={blockH}>
       {/* declared-box hit rect — mirrors RichTextNode */}
-      <Rect width={t.width} height={Math.max(t.height, blockH)} fill="transparent" perfectDrawEnabled={false} />
+      <Rect width={t.width} height={bgH} fill="transparent" perfectDrawEnabled={false} />
       {t.effect === 'background' && (
-        <Rect width={t.width} height={Math.max(t.height, blockH)} fill={t.effectBackground ?? '#EFEFEF'} cornerRadius={Math.min(8, size * 0.2)} />
+        <Rect
+          x={-spread}
+          y={-spread / 2}
+          width={t.width + spread * 2}
+          height={bgH + spread}
+          fill={t.effectBackground ?? '#EFEFEF'}
+          cornerRadius={roundness}
+        />
       )}
       {lines.map((line, i) => (
         <Group key={i}>
@@ -381,7 +422,8 @@ function ListTextNode({
               fontSize={size}
               fontFamily={t.fontFamily}
               fontStyle={fontStyle}
-              fill={t.fill}
+              fill={t.effect === 'hollow' ? 'transparent' : t.fill}
+              {...effect}
               width={t.width}
               align={rtl ? 'right' : 'left'}
               perfectDrawEnabled={false}
@@ -395,7 +437,8 @@ function ListTextNode({
             fontFamily={t.fontFamily}
             fontStyle={fontStyle}
             textDecoration={[t.underline ? 'underline' : '', t.strike ? 'line-through' : ''].filter(Boolean).join(' ')}
-            fill={t.fill}
+            fill={t.effect === 'hollow' ? 'transparent' : t.fill}
+            {...effect}
             align={align}
             width={line.textWidth}
             lineHeight={t.lineHeight}
@@ -410,23 +453,24 @@ function ListTextNode({
 }
 
 function textEffectProps(t: TextElement): Record<string, string | number> {
-  const dirRad = (((t.effectDirection ?? 90) - 90) * Math.PI) / 180
+  // Screen-space angle: 0° = right (+x), 90° = down (+y), -90° = up (-y)
+  const dirRad = ((t.effectDirection ?? 90) * Math.PI) / 180
+  const effSize = effectiveFontSize(t)
   const distPx = (defPx: number) =>
     typeof t.effectOffset === 'number' ? Math.round((t.effectOffset / 50) * defPx) : defPx
   const ox = (defPx: number) => Math.round(Math.cos(dirRad) * distPx(defPx))
   const oy = (defPx: number) => Math.round(Math.sin(dirRad) * distPx(defPx))
   const thickness = (defMult: number) =>
     typeof t.effectThickness === 'number'
-      ? Math.max(1, (t.effectThickness / 50) * t.fontSize * defMult)
-      : Math.max(1, t.fontSize * defMult)
+      ? Math.max(1, (t.effectThickness / 50) * effSize * defMult)
+      : Math.max(1, effSize * defMult)
   const fxColor = t.effectColor || undefined
 
   switch (t.effect) {
     case 'shadow': {
-      const def = 8
-      const d = typeof t.effectOffset === 'number' ? Math.round((t.effectOffset / 50) * def) : 5
-      const sx = typeof t.effectDirection === 'number' ? Math.round(Math.cos(dirRad) * d) : 0
-      const sy = typeof t.effectDirection === 'number' ? Math.round(Math.sin(dirRad) * d) : d
+      const d = typeof t.effectOffset === 'number' ? Math.round((t.effectOffset / 50) * 8) : 5
+      const sx = Math.round(Math.cos(dirRad) * d)
+      const sy = Math.round(Math.sin(dirRad) * d)
       const blur = typeof t.effectBlur === 'number' ? Math.round((t.effectBlur / 100) * 40) : 14
       return {
         shadowColor: fxColor ? withAlpha(fxColor, 0.55) : withAlpha('#000000', 0.35),
@@ -466,7 +510,7 @@ function textEffectProps(t: TextElement): Record<string, string | number> {
         lineJoin: 'round' as unknown as string,
       }
     case 'echo': {
-      const def = Math.max(4, t.fontSize * 0.12)
+      const def = Math.max(4, effSize * 0.12)
       const sx = typeof t.effectDirection === 'number' ? ox(def) : distPx(def)
       const sy = typeof t.effectDirection === 'number' ? oy(def) : distPx(def)
       return {
@@ -476,16 +520,15 @@ function textEffectProps(t: TextElement): Record<string, string | number> {
         shadowOffsetY: sy,
       }
     }
-    case 'splice':
+    case 'splice': {
+      const def = Math.max(3, effSize * 0.09)
       return {
         shadowColor: withAlpha(fxColor ?? t.fill, 0.5),
         shadowBlur: 0,
-        shadowOffsetX: typeof t.effectDirection === 'number' ? ox(Math.max(3, t.fontSize * 0.09)) : 0,
-        shadowOffsetY:
-          typeof t.effectDirection === 'number'
-            ? oy(Math.max(3, t.fontSize * 0.09))
-            : -distPx(Math.max(3, t.fontSize * 0.09)),
+        shadowOffsetX: ox(def),
+        shadowOffsetY: oy(def),
       }
+    }
     default:
       return {}
   }
@@ -558,6 +601,7 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
     return maskPolygon(el.maskShape as MaskShape, el.maskSides, el.maskInnerRatio)
   }, [el.maskShape, el.maskSides, el.maskInnerRatio])
 
+  const sh = shadowProps(el)
   const img = (
     <KonvaImage
       // inner node only: the wrapping Group registers via common.ref, and the
@@ -571,6 +615,7 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
       scaleY={el.flipV ? -1 : 1}
       offsetX={el.flipH ? el.width : 0}
       offsetY={el.flipV ? el.height : 0}
+      {...(!maskPts ? sh : {})}
     />
   )
 
@@ -597,14 +642,16 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
       </Group>
     )
   }
+  const maskFlat = maskPts.flatMap(([px, py]) => [px * el.width, py * el.height])
   return (
-    <Group
-      {...common}
-      clip={undefined}
-      clipShapeFunc={(ctx) => tracePts(ctx, maskPts, el.width, el.height)}
-    >
-      {img}
-      {borderStroke}
+    <Group {...common} clip={undefined}>
+      {el.shadow?.enabled && (
+        <Line points={maskFlat} closed fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+      )}
+      <Group clipShapeFunc={(ctx) => tracePts(ctx, maskPts, el.width, el.height)}>
+        {img}
+        {borderStroke}
+      </Group>
     </Group>
   )
 }
@@ -1174,7 +1221,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
             : Math.min(8, effSize * 0.2)
         const h = Math.max(t.height, effSize * t.lineHeight + 8)
         return (
-          <Group {...common}>
+          <Group {...common} width={t.width} height={h}>
             <Rect
               x={-spread}
               y={-spread / 2}
@@ -1203,17 +1250,22 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       }
 
       if (t.effect === 'splice') {
-        // canva "Splice": sliced look — ghost copies with customizable color & offset
+        // canva "Splice": sliced look — ghost copies with customizable color, offset & direction
         const ghostColor = withAlpha(t.effectColor || t.fill, 0.35)
         const off =
           typeof t.effectOffset === 'number'
             ? Math.max(1, Math.round((t.effectOffset / 50) * Math.max(3, effSize * 0.09)))
             : Math.max(3, effSize * 0.09)
+        const rad = ((t.effectDirection ?? 90) * Math.PI) / 180
+        const dx = Math.round(Math.cos(rad) * off)
+        const dy = Math.round(Math.sin(rad) * off)
+        const textDec = [t.underline ? 'underline' : '', t.strike ? 'line-through' : ''].filter(Boolean).join(' ')
+        const h = Math.max(t.height, effSize * t.lineHeight)
         return (
-          <Group {...common}>
-            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={ghostColor} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" y={-off} perfectDrawEnabled={false} />
-            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={ghostColor} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" y={off} perfectDrawEnabled={false} />
-            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} fill={t.fill} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" perfectDrawEnabled={false} />
+          <Group {...common} width={t.width} height={h}>
+            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} textDecoration={textDec} fill={ghostColor} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" x={-dx} y={-dy} perfectDrawEnabled={false} />
+            <Text text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} textDecoration={textDec} fill={ghostColor} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" x={dx} y={dy} perfectDrawEnabled={false} />
+            <Text {...gradProps} text={rendered} fontSize={effSize} fontFamily={t.fontFamily} fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`} textDecoration={textDec} fill={Object.keys(gradProps).length ? undefined : t.fill} align={alignAttr} width={t.width} lineHeight={t.lineHeight} letterSpacing={t.letterSpacing} wrap="word" perfectDrawEnabled={false} />
           </Group>
         )
       }
@@ -1228,7 +1280,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
           fontFamily={t.fontFamily}
           fontStyle={`${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`}
           textDecoration={[t.underline ? 'underline' : '', t.strike ? 'line-through' : ''].filter(Boolean).join(' ')}
-          fill={Object.keys(gradProps).length ? undefined : t.fill}
+          fill={t.effect === 'hollow' ? 'transparent' : Object.keys(gradProps).length ? undefined : t.fill}
           align={alignAttr}
           width={t.width}
           lineHeight={t.lineHeight}
@@ -1250,7 +1302,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} width={s.width} height={s.height}>
-            <Rect width={s.width} height={s.height} {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} cornerRadius={effCornerRadius} perfectDrawEnabled={false} />
+            <Rect width={s.width} height={s.height} {...grad} {...shadowProps(s)} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} cornerRadius={effCornerRadius} perfectDrawEnabled={false} />
             {shapeLabelNode(s, hiding)}
           </Group>
         )
@@ -1268,7 +1320,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} x={s.x + s.width / 2} y={s.y + s.height / 2} offsetX={s.width / 2} offsetY={s.height / 2} width={s.width} height={s.height}>
-            <Ellipse x={s.width / 2} y={s.height / 2} radiusX={s.width / 2} radiusY={s.height / 2} {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
+            <Ellipse x={s.width / 2} y={s.height / 2} radiusX={s.width / 2} radiusY={s.height / 2} {...grad} {...shadowProps(s)} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
             {shapeLabelNode(s, hiding)}
           </Group>
         )
@@ -1286,7 +1338,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} width={s.width} height={s.height}>
-            <Line points={[0, s.height, s.width / 2, 0, s.width, s.height]} closed {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
+            <Line points={[0, s.height, s.width / 2, 0, s.width, s.height]} closed {...grad} {...shadowProps(s)} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
             {shapeLabelNode(s, hiding)}
           </Group>
         )
@@ -1305,7 +1357,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} x={s.x + s.width / 2} y={s.y + s.height / 2} offsetX={s.width / 2} offsetY={s.height / 2} width={s.width} height={s.height}>
-            <Line x={s.width / 2} y={s.height / 2} points={pts.flatMap(([px, py]): number[] => [px - s.width / 2, py - s.height / 2])} closed {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
+            <Line x={s.width / 2} y={s.height / 2} points={pts.flatMap(([px, py]): number[] => [px - s.width / 2, py - s.height / 2])} closed {...grad} {...shadowProps(s)} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
             {shapeLabelNode(s, hiding)}
           </Group>
         )
@@ -1338,7 +1390,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       if (s.text) {
         return (
           <Group {...common} visible={el.visible} x={s.x + s.width / 2} y={s.y + s.height / 2} offsetX={s.width / 2} offsetY={s.height / 2} width={s.width} height={s.height}>
-            <Line x={s.width / 2} y={s.height / 2} points={pts.flatMap(([px, py]): number[] => [px - s.width / 2, py - s.height / 2])} closed {...grad} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
+            <Line x={s.width / 2} y={s.height / 2} points={pts.flatMap(([px, py]): number[] => [px - s.width / 2, py - s.height / 2])} closed {...grad} {...shadowProps(s)} fill={s.fillGradient ? undefined : s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} dash={dash} perfectDrawEnabled={false} />
             {shapeLabelNode(s, hiding)}
           </Group>
         )
@@ -1490,7 +1542,12 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
             .map((c) => (
               <ElementNode
                 key={c.id}
-                element={{ ...c, x: c.x - g.x, y: c.y - g.y } as AnyElement}
+                element={{
+                  ...c,
+                  x: c.x - g.x,
+                  y: c.y - g.y,
+                  ...(g.shadow?.enabled && !c.shadow?.enabled ? { shadow: g.shadow } : {}),
+                } as AnyElement}
                 interactive={false}
                 nested
               />

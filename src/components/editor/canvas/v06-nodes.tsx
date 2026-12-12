@@ -125,7 +125,26 @@ export function TableNode({
     )
   })
 
-  return <Group {...common} clip={undefined}>{cellNodes}</Group>
+  const sh = el.shadow?.enabled
+    ? { shadowColor: el.shadow.color, shadowBlur: el.shadow.blur, shadowOffsetX: el.shadow.offsetX, shadowOffsetY: el.shadow.offsetY }
+    : {}
+  const totalH = el.rows * rowH
+
+  return (
+    <Group {...common} clip={undefined}>
+      {el.shadow?.enabled && (
+        <Rect
+          width={el.width}
+          height={totalH}
+          fill={el.fill && el.fill !== 'transparent' ? el.fill : '#FFFFFF'}
+          listening={false}
+          perfectDrawEnabled={false}
+          {...sh}
+        />
+      )}
+      {cellNodes}
+    </Group>
+  )
 }
 
 // ── frames ───────────────────────────────────────────────────
@@ -199,8 +218,30 @@ function framePlaceholder(el: FrameElement) {
   }
 }
 
+function frameShadowShape(el: FrameElement, sh: Record<string, unknown>) {
+  switch (el.frameShape) {
+    case 'ellipse':
+    case 'circle': {
+      const rx = el.frameShape === 'circle' ? Math.min(el.width, el.height) / 2 : el.width / 2
+      const ry = el.frameShape === 'circle' ? Math.min(el.width, el.height) / 2 : el.height / 2
+      return <Ellipse x={el.width / 2} y={el.height / 2} radiusX={rx} radiusY={ry} fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+    }
+    case 'triangle':
+      return <Line points={[0, el.height, el.width / 2, 0, el.width, el.height]} closed fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+    case 'hexagon': {
+      const pts = hexPoints(el.width, el.height)
+      return <Line points={pts.flat()} closed fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+    }
+    default:
+      return <Rect width={el.width} height={el.height} cornerRadius={el.radius} fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+  }
+}
+
 export function FrameNode({ el, common }: { el: FrameElement; common: Record<string, unknown> }) {
   const image = useLoadedImage(el.src || undefined)
+  const sh = el.shadow?.enabled
+    ? { shadowColor: el.shadow.color, shadowBlur: el.shadow.blur, shadowOffsetX: el.shadow.offsetX, shadowOffsetY: el.shadow.offsetY }
+    : {}
 
   // cover-fit the image inside the frame box
   let img: React.ReactNode = null
@@ -214,8 +255,11 @@ export function FrameNode({ el, common }: { el: FrameElement; common: Record<str
   }
 
   return (
-    <Group {...common} clip={undefined} clipFunc={frameClip(el)}>
-      {img ?? framePlaceholder(el)}
+    <Group {...common} clip={undefined}>
+      {el.shadow?.enabled && frameShadowShape(el, sh)}
+      <Group clipFunc={frameClip(el)}>
+        {img ?? framePlaceholder(el)}
+      </Group>
     </Group>
   )
 }
@@ -266,9 +310,13 @@ export function EmbedNode({ el, common }: { el: EmbedElement; common: Record<str
     )
   }
 
+  const sh = el.shadow?.enabled
+    ? { shadowColor: el.shadow.color, shadowBlur: el.shadow.blur, shadowOffsetX: el.shadow.offsetX, shadowOffsetY: el.shadow.offsetY }
+    : {}
+
   return (
     <Group {...common} clip={undefined}>
-      <Rect width={w} height={h} cornerRadius={14} fill="#15171C" />
+      <Rect width={w} height={h} cornerRadius={14} fill="#15171C" {...sh} />
       {/* media band */}
       {thumb ? (
         <KonvaImage image={thumb} y={0} width={w} height={bandH} crop={{ x: 45, y: 0, width: 270, height: 157 }} listening={false} />

@@ -342,7 +342,15 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
     >
       {scale > 0 && (
         <Stage width={size.w} height={size.h}>
-          <Layer listening={false} x={offsetX} y={offsetY} scale={{ x: scale, y: scale }}>
+          {/* Background and elements share one Layer so Canvas 2D blend modes composite against page background */}
+          <Layer
+            ref={layerRef}
+            listening={false}
+            x={offsetX}
+            y={offsetY}
+            scale={{ x: scale, y: scale }}
+            clip={{ x: 0, y: 0, width: pw, height: ph }}
+          >
             <Rect ref={bgRef} width={pw} height={ph} {...bgProps} />
             {bg.type === 'image' && bgImage && (() => {
               const iw = bgImage.naturalWidth || bgImage.width || pw
@@ -356,15 +364,6 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
                 </Group>
               )
             })()}
-          </Layer>
-          <Layer
-            ref={layerRef}
-            listening={false}
-            x={offsetX}
-            y={offsetY}
-            scale={{ x: scale, y: scale }}
-            clip={{ x: 0, y: 0, width: pw, height: ph }}
-          >
             <PreviewElements elements={page.elements} />
           </Layer>
           {/* v0.6: embed cards are clickable in preview — open in a new tab */}

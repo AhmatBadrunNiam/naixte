@@ -35,6 +35,19 @@ import { useLoadedImage } from './canvas/use-loaded-image'
 import { ToolbarPopover, SliderRow, IconTile } from './toolbar/popover-kit'
 import { BgRemoverPopover, MagicEraserPopover, EnhanceButton, UpscaleButton, BrushEraserDialog, AltTextPopover, AutoAdjustButton } from './ImageAI'
 
+/** Normalize any hex/css color to a valid 6-digit `#rrggbb` string for `<input type="color">`. */
+function toHex6(color: string | undefined, fallback: string): string {
+  if (!color) return fallback
+  const trimmed = color.trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const [, r, g, b] = trimmed
+    return `#${r}${r}${g}${g}${b}${b}`
+  }
+  if (/^#[0-9a-fA-F]{8}$/.test(trimmed)) return trimmed.slice(0, 7)
+  return fallback
+}
+
 const ALIGN_ICONS = {
   left: AlignLeft,
   center: AlignCenter,
@@ -381,20 +394,23 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
           )}>
             <div className="text-[12px] font-bold text-white/90 mb-2">Text effects</div>
             <div className="grid grid-cols-3 gap-1.5">
-              {TEXT_EFFECTS.map((fx) => (
-                <button
-                  key={fx.id}
-                  onClick={() => update(ids, { effect: fx.id })}
-                  className={cn(
-                    'flex flex-col items-center justify-center rounded-lg py-2 gap-1 border transition-colors',
-                    text.effect === fx.id ? 'bg-white/[0.14] border-white/30' : 'border-white/[0.09] hover:bg-white/[0.07]'
-                  )}
-                  aria-label={`Effect ${fx.label}`}
-                >
-                  <span className="text-[19px] leading-none text-white" style={{ fontFamily: 'Poppins', ...EFFECT_PREVIEW[fx.id] }}>Ag</span>
-                  <span className="text-[9.5px] text-white/65 font-medium">{fx.label}</span>
-                </button>
-              ))}
+              {TEXT_EFFECTS.map((fx) => {
+                const isActive = fx.id === 'none' ? (!text.effect || text.effect === 'none') : text.effect === fx.id
+                return (
+                  <button
+                    key={fx.id}
+                    onClick={() => update(ids, { effect: fx.id === 'none' ? undefined : fx.id })}
+                    className={cn(
+                      'flex flex-col items-center justify-center rounded-lg py-2 gap-1 border transition-colors',
+                      isActive ? 'bg-white/[0.14] border-white/30' : 'border-white/[0.09] hover:bg-white/[0.07]'
+                    )}
+                    aria-label={`Effect ${fx.label}`}
+                  >
+                    <span className="text-[19px] leading-none text-white" style={{ fontFamily: 'Poppins', ...EFFECT_PREVIEW[fx.id] }}>Ag</span>
+                    <span className="text-[9.5px] text-white/65 font-medium">{fx.label}</span>
+                  </button>
+                )
+              })}
             </div>
             {text.effect && text.effect !== 'none' && (
               <div className="mt-2.5 border-t border-white/[0.08] pt-2.5 space-y-2.5">
@@ -405,12 +421,12 @@ export function ContextToolbar({ variant = 'floating' }: { variant?: 'floating' 
                     </span>
                     <input
                       type="color"
-                      value={
-                        (text.effect === 'background' ? text.effectBackground : text.effectColor)?.startsWith('#')
-                          ? (text.effect === 'background' ? text.effectBackground : text.effectColor)!
-                          : '#7630D7'
-                      }
+                      value={toHex6(text.effect === 'background' ? text.effectBackground : text.effectColor, text.effect === 'background' ? '#EFEFEF' : '#1F2226')}
                       onChange={(e) => {
+                        const patch = text.effect === 'background' ? { effectBackground: e.target.value } : { effectColor: e.target.value }
+                        updateLive(ids, patch)
+                      }}
+                      onBlur={(e) => {
                         const patch = text.effect === 'background' ? { effectBackground: e.target.value } : { effectColor: e.target.value }
                         update(ids, patch)
                       }}
@@ -1935,18 +1951,8 @@ function ChartToolbar({ chart, ids }: { chart: ChartElement; ids: string[] }) {
           max={24}
           step={1}
           onChange={(v) => updateLive(ids, { fontSize: v })}
-          onCommit={() => update(ids, { fontSize: chart.fontSize })}
+          onCommit={(v) => update(ids, { fontSize: v })}
         />
-      </ToolbarPopover>
-      <ToolbarPopover trigger={(open) => (
-        <button className="cv-tbtn" data-active={open} aria-label="Transparency" title="Transparency">
-          <Percent size={14} />
-        </button>
-      )}>
-        <SliderRow label="Transparency" value={Math.round(chart.opacity * 100)} min={0} max={100} step={1}
-          onChange={(v) => updateLive(ids, { opacity: v / 100 })}
-          onCommit={() => update(ids, { opacity: chart.opacity })}
-          format={(v) => `${100 - v}% transparent`} />
       </ToolbarPopover>
     </>
   )
@@ -2696,8 +2702,9 @@ function ElementShadowPopover({ el, ids }: { el: AnyElement; ids: string[] }) {
                 <span className="text-[11px] text-white/65">Color</span>
                 <input
                   type="color"
-                  value={sh.color.startsWith('#') ? sh.color : '#000000'}
-                  onChange={(e) => patchShadow({ color: e.target.value }, true)}
+                  value={toHex6(sh.color, '#0F172A')}
+                  onChange={(e) => patchShadow({ color: e.target.value }, false)}
+                  onBlur={(e) => patchShadow({ color: e.target.value }, true)}
                   className="h-5 w-7 rounded border border-white/20 bg-transparent cursor-pointer"
                   aria-label="Custom shadow color"
                 />

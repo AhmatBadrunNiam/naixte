@@ -871,7 +871,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
 
   const beginGuideFromRuler = (axis: 'x' | 'y', pagePos: number) => {
     ensurePaneFocused()
-    if (editingMode !== 'editing' || tool === 'draw') return
+    if (editingMode !== 'editing' || tool !== 'select') return
     clearSelection()
     setDraftGuide({ axis, position: pagePos })
   }
@@ -911,6 +911,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       return
     }
     if (tool === 'draw') {
+      if (e.evt.button !== 0 || pageLocked) return
       const stage = stageRef.current
       const pointer = stage?.getPointerPosition()
       if (!pointer) return
@@ -921,63 +922,11 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       return
     }
     if (tool === 'erase') {
+      if (e.evt.button !== 0 || pageLocked) return
       const pt = pagePoint(e.evt.clientX, e.evt.clientY)
       if (!pt) return
       erasingRef.current = { active: true, pushedHistory: false }
-      const eraseAt = (px: number, py: number) => {
-        const st = useEditorStore.getState()
-        const pg = st.pages[st.currentPage]
-        if (!pg) return
-        const hitIds: string[] = []
-        for (const el of pg.elements) {
-          if (el.type !== 'stroke' || !el.visible || el.locked) continue
-          const hitRadius = Math.max(18, el.strokeWidth / 2 + 10)
-          const pts = el.points
-          let hit = false
-          for (let i = 0; i + 1 < pts.length; i += 2) {
-            const x1 = el.x + pts[i]
-            const y1 = el.y + pts[i + 1]
-            if (Math.hypot(px - x1, py - y1) <= hitRadius) {
-              hit = true
-              break
-            }
-            if (i + 3 < pts.length) {
-              const x2 = el.x + pts[i + 2]
-              const y2 = el.y + pts[i + 3]
-              const dx = x2 - x1
-              const dy = y2 - y1
-              const lenSq = dx * dx + dy * dy
-              const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq)) : 0
-              if (Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)) <= hitRadius) {
-                hit = true
-                break
-              }
-            }
-          }
-          if (hit) hitIds.push(el.id)
-        }
-        if (hitIds.length > 0) {
-          if (!erasingRef.current.pushedHistory) {
-            st.pushHistory()
-            erasingRef.current.pushedHistory = true
-          }
-          const hitSet = new Set(hitIds)
-          st.replaceCurrentPage({ ...pg, elements: pg.elements.filter((item) => !hitSet.has(item.id)) })
-        }
-      }
-      eraseAt(pt.x, pt.y)
-      const onEraseMove = (ev: MouseEvent) => {
-        if (!erasingRef.current.active) return
-        const p = pagePoint(ev.clientX, ev.clientY)
-        if (p) eraseAt(p.x, p.y)
-      }
-      const onEraseUp = () => {
-        erasingRef.current = { active: false, pushedHistory: false }
-        window.removeEventListener('mousemove', onEraseMove)
-        window.removeEventListener('mouseup', onEraseUp)
-      }
-      window.addEventListener('mousemove', onEraseMove)
-      window.addEventListener('mouseup', onEraseUp)
+      eraseStrokesAt(pt.x, pt.y)
       return
     }
     // Right-click hold & drag ANYWHERE (even on top of crowded objects!) → marquee grab.
@@ -1035,7 +984,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
 
   const handleStageTouchStart = (e: KonvaEventObject<TouchEvent>) => {
     ensurePaneFocused()
-    if (editingMode !== 'editing' || tool === 'draw') return
+    if (editingMode !== 'editing' || tool !== 'select') return
     if (e.evt.touches.length === 2) {
       const [a, b] = [e.evt.touches[0], e.evt.touches[1]]
       const container = containerRef.current?.getBoundingClientRect()
@@ -1258,6 +1207,87 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       setPan(nextPan)
     }
   }
+
+  const eraseStrokesAt = useCallback((px: number, py: number) => {
+    const st = useEditorStore.getState()
+    const pg = st.pages[st.currentPage]
+    if (!pg || pg.locked) return
+    const hitIds: string[] = []
+    for (const el of pg.elements) {
+      if (el.type !== 'stroke' || !el.visible || el.locked) continue
+      const hitRadius = Math.max(18, el.strokeWidth / 2 + 10)
+      const pts = el.points
+      // Transform pointer into the stroke's local (unrotated) coordinate frame
+      const rad = -((el.rotation ?? 0) * Math.PI) / 180
+      const cos = Math.cos(rad)
+      const sin = Math.sin(rad)
+      const rdx = px - el.x
+      const rdy = py - el.y
+      const lpx = rdx * cos - rdy * sin
+      const lpy = rdx * sin + rdy * cos
+      let hit = false
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        const x1 = pts[i]
+        const y1 = pts[i + 1]
+        if (Math.hypot(lpx - x1, lpy - y1) <= hitRadius) {
+          hit = true
+          break
+        }
+        if (i + 3 < pts.length) {
+          const x2 = pts[i + 2]
+          const y2 = pts[i + 3]
+          const dx = x2 - x1
+          const dy = y2 - y1
+          const lenSq = dx * dx + dy * dy
+          const t = lenSq > 0 ? Math.max(0, Math.min(1, ((lpx - x1) * dx + (lpy - y1) * dy) / lenSq)) : 0
+          if (Math.hypot(lpx - (x1 + t * dx), lpy - (y1 + t * dy)) <= hitRadius) {
+            hit = true
+            break
+          }
+        }
+      }
+      if (hit) hitIds.push(el.id)
+    }
+    if (hitIds.length > 0) {
+      if (!erasingRef.current.pushedHistory) {
+        st.pushHistory()
+        erasingRef.current.pushedHistory = true
+      }
+      const hitSet = new Set(hitIds)
+      st.replaceCurrentPage(
+        { ...pg, elements: pg.elements.filter((item) => !hitSet.has(item.id)) },
+        { skipHistory: true, autoVersionReason: false },
+      )
+    }
+  }, [])
+
+  // Window-level eraser listeners — cleaned up automatically on unmount, blur, or tool switch
+  useEffect(() => {
+    if (tool !== 'erase') {
+      erasingRef.current = { active: false, pushedHistory: false }
+      return
+    }
+    const onEraseMove = (ev: MouseEvent) => {
+      if (!erasingRef.current.active) return
+      const rect = containerRef.current?.getBoundingClientRect()
+      if (!rect) return
+      const px = (ev.clientX - rect.left - pan.x) / zoom
+      const py = (ev.clientY - rect.top - pan.y) / zoom
+      eraseStrokesAt(px, py)
+    }
+    const onEraseEnd = () => {
+      erasingRef.current = { active: false, pushedHistory: false }
+    }
+    window.addEventListener('mousemove', onEraseMove)
+    window.addEventListener('mouseup', onEraseEnd)
+    window.addEventListener('blur', onEraseEnd)
+    return () => {
+      erasingRef.current = { active: false, pushedHistory: false }
+      window.removeEventListener('mousemove', onEraseMove)
+      window.removeEventListener('mouseup', onEraseEnd)
+      window.removeEventListener('blur', onEraseEnd)
+    }
+  }, [tool, pan, zoom, eraseStrokesAt])
 
   // ── freehand drawing (window-level so strokes continue off-element) ────
   useEffect(() => {
@@ -1578,7 +1608,20 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
               {gridLines.map((l, i) => (
                 <Line key={i} name="editor-grid" points={[l.x1, l.y1, l.x2, l.y2]} stroke="#B3B6C4" strokeWidth={1 / zoom} listening={false} perfectDrawEnabled={false} />
               ))}
-              {/* Print margins & bleed guides — editor-only overlays, never exported */}
+              {page.elements.map((el) => (
+                <ElementNode
+                  key={el.id}
+                  element={el}
+                  interactive={interactive}
+                  registerNode={registerNode}
+                  onDragMoveNode={handleDragMoveNode}
+                  onDragEndNode={handleDragEndNode}
+                  onDoubleClick={startEditText}
+                  hiding={editingTextId === el.id || editingShapeId === el.id}
+                  hideCell={editingCell && editingCell.id === el.id ? { row: editingCell.row, col: editingCell.col } : null}
+                />
+              ))}
+              {/* Print margins & bleed guides — above elements so opaque backgrounds never hide them, never exported */}
               {showMargins && pw > 120 && ph > 120 && (
                 <Rect
                   name="editor-grid"
@@ -1589,7 +1632,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
                   stroke="#02C0CC"
                   strokeWidth={1.25 / zoom}
                   dash={[8 / zoom, 5 / zoom]}
-                  opacity={0.75}
+                  opacity={0.8}
                   listening={false}
                   perfectDrawEnabled={false}
                 />
@@ -1604,24 +1647,11 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
                   stroke="#EC4899"
                   strokeWidth={1.25 / zoom}
                   dash={[6 / zoom, 4 / zoom]}
-                  opacity={0.8}
+                  opacity={0.85}
                   listening={false}
                   perfectDrawEnabled={false}
                 />
               )}
-              {page.elements.map((el) => (
-                <ElementNode
-                  key={el.id}
-                  element={el}
-                  interactive={interactive}
-                  registerNode={registerNode}
-                  onDragMoveNode={handleDragMoveNode}
-                  onDragEndNode={handleDragEndNode}
-                  onDoubleClick={startEditText}
-                  hiding={editingTextId === el.id || editingShapeId === el.id}
-                  hideCell={editingCell && editingCell.id === el.id ? { row: editingCell.row, col: editingCell.col } : null}
-                />
-              ))}
             </Group>
           </Layer>
           {/* v0.7 rendering performance: interaction chrome lives in its own

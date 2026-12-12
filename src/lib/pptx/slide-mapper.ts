@@ -532,7 +532,9 @@ async function rasterXml(el: AnyElement, id: number, ctx: SlideMapContext, image
     try {
       const stage = new K.Stage({ container: host, width: cw, height: chh })
       const layer = new K.Layer({ listening: false, scale: { x: scale, y: scale }, x: -bx * scale, y: -by * scale })
+      const { buildKonvaNode, applyShadowToKonvaNode } = await import('@/lib/video-export')
       const node = buildKonvaNode(el, ctx.images, new Map())
+      applyShadowToKonvaNode(node, el.shadow)
       node.opacity(el.opacity ?? 1)
       layer.add(node as never)
       stage.add(layer)
@@ -657,8 +659,8 @@ export async function mapSlide(
       if (el.animation && el.animation.kind !== 'none') animated.push({ spid: id, animation: el.animation })
       if (el.type === 'text') {
         const te = el as TextElement
-        // curved text / text effects / shadowed text → raster
-        if (te.curve || te.effect || te.effectBackground || te.shadow?.enabled) native = false
+        // curved text / active text effects / shadowed text → raster
+        if (te.curve || (te.effect && te.effect !== 'none') || te.effectBackground || te.shadow?.enabled) native = false
         else xml = textXml(te, id, ctx)
       } else if (el.type === 'rect' || el.type === 'ellipse' || el.type === 'triangle' || el.type === 'star' || el.type === 'polygon') {
         xml = shapeXml(el as ShapeElement, id, ctx)

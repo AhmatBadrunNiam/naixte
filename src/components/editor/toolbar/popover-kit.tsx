@@ -104,6 +104,18 @@ export function SliderRow({
   onCommit?: (v: number) => void
   format?: (v: number) => string
 }) {
+  void defaultValue
+  // Capture pre-drag value so committing restores it briefly before pushing Undo history.
+  const startValRef = useRef<number | null>(null)
+  const commitFromStart = (finalVal: number) => {
+    if (!onCommit) return
+    const startVal = startValRef.current
+    startValRef.current = null
+    if (startVal !== null && startVal === finalVal) return
+    if (startVal !== null) onChange(startVal)
+    onCommit(finalVal)
+  }
+
   return (
     <div className="mb-3.5 last:mb-0">
       <div className="flex items-center justify-between mb-1.5">
@@ -114,11 +126,15 @@ export function SliderRow({
           min={min}
           max={max}
           step={step}
+          onFocus={() => {
+            if (startValRef.current === null) startValRef.current = value
+          }}
           onChange={(e) => {
+            if (startValRef.current === null) startValRef.current = value
             const v = Number(e.target.value)
             if (!Number.isNaN(v)) onChange(v)
           }}
-          onBlur={() => onCommit?.(value)}
+          onBlur={() => commitFromStart(value)}
           className="h-7 w-16 rounded-lg bg-white/[0.07] border border-white/10 px-2 text-[12px] text-white outline-none focus:border-[#7630D7] [color-scheme:dark]"
           aria-label={label}
         />
@@ -131,8 +147,23 @@ export function SliderRow({
         max={max}
         step={step}
         value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        onPointerUp={() => onCommit?.(value)}
+        onPointerDown={() => {
+          startValRef.current = value
+        }}
+        onFocus={() => {
+          if (startValRef.current === null) startValRef.current = value
+        }}
+        onChange={(e) => {
+          if (startValRef.current === null) startValRef.current = value
+          onChange(Number(e.target.value))
+        }}
+        onPointerUp={(e) => commitFromStart(Number((e.target as HTMLInputElement).value))}
+        onKeyUp={(e) => {
+          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+            commitFromStart(Number((e.target as HTMLInputElement).value))
+          }
+        }}
+        onBlur={(e) => commitFromStart(Number(e.target.value))}
         aria-label={`${label} slider`}
       />
       {format && <div className="text-[10px] text-white/40 mt-1">{format(value)}</div>}
