@@ -42,10 +42,12 @@ import {
 } from '@/lib/types'
 import { naixteQuery } from '@/naixte/db/pg'
 import { auditBrandCompliance } from '@/naixte/brand-guard'
-import { extractPdfBuffer } from '@/naixte/pdf-import'
+import { extractPdfBuffer, MAX_PDF_IMPORT_BYTES } from '@/naixte/pdf-import'
 import { repairImportedPdfPage } from '@/naixte/pdf-repair'
 import { autoFixSlidePage, estimateTextHeight, inspectDeckLayout, type InspectDesignType } from '@/naixte/slide-inspector'
 import { safeFetch } from '@/lib/mcp/ssrf-guard'
+import { reconcileSpans } from '@/lib/rich-text'
+import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
 import {
   exportDesignHeadlessPptx,
   exportDesignHeadlessSvg,
@@ -175,6 +177,32 @@ function okJson(data: unknown): NaixteToolResult {
 
 function errText(message: string): NaixteToolResult {
   return { isError: true, content: [{ type: 'text', text: message }] }
+}
+
+function shiftElementTree(el: AnyElement, dx: number, dy: number): AnyElement {
+  if (dx === 0 && dy === 0) return el
+  if (el.type === 'group') {
+    return {
+      ...el,
+      x: el.x + dx,
+      y: el.y + dy,
+      children: el.children.map((c) => shiftElementTree(c, dx, dy)),
+    }
+  }
+  return { ...el, x: el.x + dx, y: el.y + dy } as AnyElement
+}
+
+function shiftGroupChildrenInPlace(el: AnyElement, dx: number, dy: number): void {
+  if (el.type !== 'group' || (dx === 0 && dy === 0)) return
+  el.children = el.children.map((c) => shiftElementTree(c, dx, dy))
+}
+
+async function verifyOwnedFolder(folderId: string, auth: NaixteMcpAuth): Promise<boolean> {
+  const folder = await db.folder.findUnique({ where: { id: folderId } })
+  if (!folder) return false
+  if (auth.kind === 'operator') return true
+  if (auth.userId && folder.ownerId === auth.userId) return true
+  return false
 }
 
 export async function resolveBrandProfile(brandId: string | undefined, userId: string | null): Promise<BrandProfile> {
@@ -1317,7 +1345,11 @@ export function buildNaixteTools(): NaixteToolDef[] {
             }
             const el = findElementDeep(page.elements, op)
             if (el && el.type === 'text') {
-              ;(el as TextElement).text = op.text
+              const te = el as TextElement
+              if (Array.isArray(te.spans) && te.spans.length) {
+                te.spans = reconcileSpans(te.spans, te.text, op.text) ?? undefined
+              }
+              te.text = op.text
               applied++
             } else {
               warnings.push(`op[${oi}] replace_text: text element "${String(op.element_id || op.element_name || op.slot || '?')}" not found on slide ${slideIdx + 1}`)
@@ -1368,8 +1400,13 @@ export function buildNaixteTools(): NaixteToolDef[] {
             const el = findElementDeep(page.elements, op)
             if (el) {
               const p = patchObj as Record<string, unknown>
+              const prevX = el.x
+              const prevY = el.y
               if (typeof p.x === 'number' && Number.isFinite(p.x)) el.x = p.x
               if (typeof p.y === 'number' && Number.isFinite(p.y)) el.y = p.y
+              if (el.type === 'group' && (el.x !== prevX || el.y !== prevY)) {
+                shiftGroupChildrenInPlace(el, el.x - prevX, el.y - prevY)
+              }
               if (typeof p.width === 'number' && Number.isFinite(p.width) && p.width >= 1) el.width = p.width
               if (typeof p.height === 'number' && Number.isFinite(p.height) && p.height >= 0) el.height = p.height
               if (typeof p.rotation === 'number' && Number.isFinite(p.rotation)) el.rotation = p.rotation
@@ -1407,7 +1444,12 @@ export function buildNaixteTools(): NaixteToolDef[] {
               }
               if (el.type === 'text') {
                 const te = el as TextElement
-                if (typeof p.text === 'string') te.text = p.text
+                if (typeof p.text === 'string') {
+                  if (Array.isArray(te.spans) && te.spans.length) {
+                    te.spans = reconcileSpans(te.spans, te.text, p.text) ?? undefined
+                  }
+                  te.text = p.text
+                }
                 if (typeof p.fontFamily === 'string' && p.fontFamily.trim()) te.fontFamily = p.fontFamily.trim()
                 if (typeof p.fontSize === 'number' && Number.isFinite(p.fontSize)) te.fontSize = Math.max(6, p.fontSize)
                 if (typeof p.bold === 'boolean') te.bold = p.bold
@@ -1580,10 +1622,11 @@ export function buildNaixteTools(): NaixteToolDef[] {
           if (!rawSvg.toLowerCase().includes('<svg') || rawSvg.length > 250_000) {
             return errText('svg must be valid <svg> markup under 250 KB')
           }
-          const sanitized = rawSvg
-            .replace(/<script[\s\S]*?<\/script>/gi, '')
-            .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
-          sourceRef = `data:image/svg+xml;base64,${Buffer.from(sanitized, 'utf8').toString('base64')}`
+          const checked = sanitizePluginSvg(rawSvg)
+          if (!checked.ok) {
+            return errText(`Unsafe SVG rejected: ${checked.error}`)
+          }
+          sourceRef = `data:image/svg+xml;base64,${Buffer.from(checked.svg, 'utf8').toString('base64')}`
         } else if (rawUrl) {
           if (!rawUrl.startsWith('/photos/') && !rawUrl.startsWith('https://') && !rawUrl.startsWith('data:image/')) {
             return errText('url must start with /photos/, https://, or data:image/')
@@ -3231,6 +3274,14 @@ export function buildNaixteTools(): NaixteToolDef[] {
             .replace(/[^A-Z0-9-_]/g, '-')
             .slice(0, 40)
           const admin = await isCallerAdmin(auth)
+          const existingTpl = await naixteQuery<{ owner_id: string | null }>(
+            `SELECT owner_id FROM naixte.slide_templates WHERE code = $1 LIMIT 1`,
+            [tplCode]
+          )
+          const existingRow = existingTpl.rows[0]
+          if (!admin && existingRow && (existingRow.owner_id === null || existingRow.owner_id !== auth.userId)) {
+            return errText(`Template code "${tplCode}" is owned by another user or is a global template.`)
+          }
           const tplOwner = admin ? null : auth.userId
           const slug = `naixte-${tplCode.toLowerCase()}-${Date.now().toString(36).slice(-4)}`
           const cat = ['social', 'presentation', 'print', 'logo', 'thumbnail'].includes(String(st.category))
@@ -4299,11 +4350,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
           const design = await loadOwnedDesign(designId, auth)
           if (!design) return errText(`Design not found or access denied: ${designId}`)
           const folderId = typeof args.folder_id === 'string' && args.folder_id.trim() ? args.folder_id.trim() : null
-          if (folderId) {
-            const folder = await db.folder.findUnique({ where: { id: folderId } })
-            if (!folder || (auth.userId && folder.ownerId && folder.ownerId !== auth.userId)) {
-              return errText(`Folder not found or access denied: ${folderId}`)
-            }
+          if (folderId && !(await verifyOwnedFolder(folderId, auth))) {
+            return errText(`Folder not found or access denied: ${folderId}`)
           }
           await db.design.update({ where: { id: design.id }, data: { folderId } })
           await logAudit(auth, 'naixte_deck_manage', design.id, null, `Moved deck to folder ${folderId ?? 'root'}`)
@@ -4322,6 +4370,9 @@ export function buildNaixteTools(): NaixteToolDef[] {
               ? args.new_name.trim().slice(0, 120)
               : `${design.name} (Copy)`
           const folderId = typeof args.folder_id === 'string' && args.folder_id.trim() ? args.folder_id.trim() : null
+          if (folderId && !(await verifyOwnedFolder(folderId, auth))) {
+            return errText(`Folder not found or access denied: ${folderId}`)
+          }
           const created = await db.design.create({
             data: {
               name: copyName,
@@ -4447,17 +4498,6 @@ export function buildNaixteTools(): NaixteToolDef[] {
         if (!design) return errText(`Design not found or access denied: ${designId}`)
         const pages = JSON.parse(JSON.stringify(Array.isArray(design.pages) ? design.pages : [])) as PageData[]
 
-        const snap = await db.designVersion.create({
-          data: {
-            designId: design.id,
-            label: `Pre-${action} (${new Date().toISOString().slice(0, 16)})`,
-            name: design.name,
-            width: design.width,
-            height: design.height,
-            pages: pages as unknown as object,
-          },
-        })
-
         if (action === 'list_slides_grid') {
           return okJson({
             ok: true,
@@ -4476,6 +4516,17 @@ export function buildNaixteTools(): NaixteToolDef[] {
             })),
           })
         }
+
+        const snap = await db.designVersion.create({
+          data: {
+            designId: design.id,
+            label: `Pre-${action} (${new Date().toISOString().slice(0, 16)})`,
+            name: design.name,
+            width: design.width,
+            height: design.height,
+            pages: pages as unknown as object,
+          },
+        })
 
         if (action === 'set_page_meta') {
           let nextPages = pages
@@ -4814,6 +4865,9 @@ export function buildNaixteTools(): NaixteToolDef[] {
             ? args.title_pattern.trim()
             : `${baseName} (Bulk)`
         const folderId = typeof args.folder_id === 'string' && args.folder_id.trim() ? args.folder_id.trim() : null
+        if (folderId && !(await verifyOwnedFolder(folderId, auth))) {
+          return errText(`Folder not found or access denied: ${folderId}`)
+        }
 
         if (mode === 'single_deck') {
           const allFilled: PageData[] = []
@@ -5786,17 +5840,6 @@ export function buildNaixteTools(): NaixteToolDef[] {
           return errText('replacement string is required for action="replace"')
         }
 
-        const snap = await db.designVersion.create({
-          data: {
-            designId: design.id,
-            label: `Pre-find-replace (${new Date().toISOString().slice(0, 16)})`,
-            name: design.name,
-            width: design.width,
-            height: design.height,
-            pages: pages as unknown as object,
-          },
-        })
-
         const result = replaceTextInPages(pages, query, args.replacement, {
           ...opts,
           ...(typeof args.target_element_id === 'string' && args.target_element_id.trim()
@@ -5804,7 +5847,19 @@ export function buildNaixteTools(): NaixteToolDef[] {
             : {}),
         })
 
+        let snapId: string | null = null
         if (result.replacements > 0) {
+          const snap = await db.designVersion.create({
+            data: {
+              designId: design.id,
+              label: `Pre-find-replace (${new Date().toISOString().slice(0, 16)})`,
+              name: design.name,
+              width: design.width,
+              height: design.height,
+              pages: pages as unknown as object,
+            },
+          })
+          snapId = snap.id
           await db.design.update({ where: { id: design.id }, data: { pages: result.pages as unknown as object } })
           await emitLivePagesReplace(design.id, result.pages)
           await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, result.pages, null)
@@ -5826,7 +5881,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
           replacements: result.replacements,
           elements_changed: result.elementsChanged,
           slides_changed: result.pagesChanged.map((i) => i + 1),
-          rollback_version_id: snap.id,
+          rollback_version_id: snapId,
         })
       },
     },
@@ -5885,17 +5940,6 @@ export function buildNaixteTools(): NaixteToolDef[] {
             ? (args.slide_numbers as unknown[]).map((n) => Math.floor(Number(n)) - 1).filter((i) => i >= 0 && i < pages.length)
             : undefined
 
-          const snap = await db.designVersion.create({
-            data: {
-              designId: design.id,
-              label: `Pre-color-swap (${new Date().toISOString().slice(0, 16)})`,
-              name: design.name,
-              width: design.width,
-              height: design.height,
-              pages: pages as unknown as object,
-            },
-          })
-
           const res = replaceColorInPages(pages, fromColor, toColor, {
             ...(pageIndices && pageIndices.length ? { pageIndices } : {}),
             includeBackgrounds: args.include_backgrounds !== false,
@@ -5903,7 +5947,19 @@ export function buildNaixteTools(): NaixteToolDef[] {
             includeImages: args.include_images !== false,
           })
 
+          let snapId: string | null = null
           if (res.changes > 0) {
+            const snap = await db.designVersion.create({
+              data: {
+                designId: design.id,
+                label: `Pre-color-swap (${new Date().toISOString().slice(0, 16)})`,
+                name: design.name,
+                width: design.width,
+                height: design.height,
+                pages: pages as unknown as object,
+              },
+            })
+            snapId = snap.id
             await db.design.update({ where: { id: design.id }, data: { pages: res.pages as unknown as object } })
             await emitLivePagesReplace(design.id, res.pages)
             await logAudit(auth, 'naixte_color_ops', design.id, snap.id, `Changed color ${fromColor} -> ${toColor} (${res.changes} hits)`)
@@ -5917,7 +5973,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
             to_color: toColor,
             changes: res.changes,
             slides_changed: res.pagesChanged.map((i) => i + 1),
-            rollback_version_id: snap.id,
+            rollback_version_id: snapId,
           })
         }
 
@@ -6141,7 +6197,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
           const patchMap = new Map(patches.map((p) => [p.id, p]))
           page.elements = page.elements.map((el) => {
             const p = patchMap.get(el.id)
-            return p ? ({ ...el, x: p.x, y: p.y } as AnyElement) : el
+            if (!p) return el
+            return shiftElementTree(el, p.x - el.x, p.y - el.y)
           })
           summary = `Tidied up ${patches.length} element(s) (mode=${mode}) on slide ${slideNum}`
           details = { elements_tidied: patches.length, mode }
@@ -6248,8 +6305,13 @@ export function buildNaixteTools(): NaixteToolDef[] {
             fw: Number(cropObj.fw ?? 1),
             fh: Number(cropObj.fh ?? 1),
           })
+          const needsPreResize =
+            !probed ||
+            Math.round(geom.renderSrcW) !== Math.round(probed.width) ||
+            Math.round(geom.renderSrcH) !== Math.round(probed.height)
           const processed = await processImageSharp({
             bytes: loaded.bytes,
+            ...(needsPreResize ? { preResize: { width: geom.renderSrcW, height: geom.renderSrcH } } : {}),
             crop: { left: geom.cropX, top: geom.cropY, width: geom.cropW, height: geom.cropH },
           })
           const stored = await storeBinaryMedia({
@@ -6349,7 +6411,33 @@ export function buildNaixteTools(): NaixteToolDef[] {
           if (!/^https?:\/\//i.test(urlRaw)) return errText('pdf_url must use http:// or https://')
           const fetched = await safeFetch(urlRaw, { method: 'GET', signal: AbortSignal.timeout(25_000) })
           if (!fetched.ok) return errText(`Failed to fetch PDF (${fetched.status})`)
-          buffer = Buffer.from(await fetched.arrayBuffer())
+          const cl = Number(fetched.headers.get('content-length') || '0')
+          if (cl > MAX_PDF_IMPORT_BYTES) {
+            return errText(`PDF exceeds ${Math.round(MAX_PDF_IMPORT_BYTES / 1048576)} MB limit`)
+          }
+          if (fetched.body && typeof fetched.body.getReader === 'function') {
+            const reader = fetched.body.getReader()
+            const chunks: Buffer[] = []
+            let total = 0
+            try {
+              while (true) {
+                const { done, value } = await reader.read()
+                if (done) break
+                if (!value) continue
+                total += value.byteLength
+                if (total > MAX_PDF_IMPORT_BYTES) {
+                  await reader.cancel().catch(() => {})
+                  return errText(`PDF exceeds ${Math.round(MAX_PDF_IMPORT_BYTES / 1048576)} MB limit`)
+                }
+                chunks.push(Buffer.from(value))
+              }
+            } finally {
+              reader.releaseLock()
+            }
+            buffer = Buffer.concat(chunks, total)
+          } else {
+            buffer = Buffer.from(await fetched.arrayBuffer())
+          }
         }
 
         const extracted = await extractPdfBuffer(buffer)

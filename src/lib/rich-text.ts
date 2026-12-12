@@ -159,9 +159,9 @@ function mergeSpans(spans: TextSpan[] | null | undefined, text: string): TextSpa
   }
   if (cleaned.length === 0) return null
   if (cleaned.length === 1 && isPlain(cleaned[0])) return null
-  let total = 0
-  for (const s of cleaned) total += s.text.length
-  if (total !== text.length) return null
+  let joined = ''
+  for (const s of cleaned) joined += s.text
+  if (joined !== text) return null
   return cleaned
 }
 

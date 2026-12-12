@@ -104,7 +104,7 @@ async function __naixte_connector_get(req: NextRequest) {
   const queryDesignId = req.nextUrl.searchParams.get('designId')?.trim() || active?.design_id || null
   if (queryDesignId) {
     const d = await db.design.findUnique({ where: { id: queryDesignId }, select: { id: true, ownerId: true, pages: true, deletedAt: true } })
-    if (d && !d.deletedAt && (d.ownerId === user.id || admin || !d.ownerId)) {
+    if (d && !d.deletedAt && (d.ownerId === user.id || admin)) {
       const idxRes = await naixteQuery<{
         brand_profile_id: string | null
         brand_locked: boolean
@@ -184,6 +184,17 @@ async function __naixte_connector_post(req: NextRequest) {
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : ''
     const slideCount = Math.max(1, Number(body.slideCount) || 1)
     if (!designId) return NextResponse.json({ error: 'designId required' }, { status: 400 })
+
+    const design = await db.design.findUnique({
+      where: { id: designId },
+      select: { id: true, ownerId: true, deletedAt: true },
+    })
+    if (!design || design.deletedAt) {
+      return NextResponse.json({ error: 'Design not found' }, { status: 404 })
+    }
+    if (design.ownerId !== user.id && !isAdminUser(user)) {
+      return NextResponse.json({ error: 'Forbidden: design belongs to another account' }, { status: 403 })
+    }
 
     await naixteQuery(
       `INSERT INTO naixte.active_worksheets (user_id, design_id, design_title, slide_count, updated_at)

@@ -28,6 +28,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import { db } from '@/lib/db'
+import { isBlockedHostname } from '@/lib/mcp/ssrf-guard'
 import { maskApiKey, validateProvider, type AiSlot } from '@/lib/admin/config'
 
 /** The AI slots a user provider can answer — same universe as the admin table. */
@@ -66,7 +67,10 @@ export function parseSlots(raw: string | undefined | null): AiSlot[] {
  * optional per-slot model ids. Reuses the admin base checks so the
  * accepted input shapes stay identical.
  */
-export function validateUserProvider(input: unknown): ByokCheck<{
+export function validateUserProvider(
+  input: unknown,
+  opts?: { allowEmptyApiKey?: boolean }
+): ByokCheck<{
   label: string
   baseUrl: string
   apiKey: string
@@ -79,10 +83,27 @@ export function validateUserProvider(input: unknown): ByokCheck<{
   if (typeof raw.label !== 'string' || raw.label.trim().length < 3 || raw.label.trim().length > 60) {
     return { ok: false, error: 'Label must be 3–60 characters.' }
   }
+  const hasKey = typeof raw.apiKey === 'string' && raw.apiKey.trim().length > 0
   // baseUrl + apiKey: same rules as the admin table (http(s), no
   // embedded credentials, length caps) — validateProvider does both.
-  const prov = validateProvider({ baseUrl: raw.baseUrl, apiKey: raw.apiKey })
+  const prov = validateProvider({
+    baseUrl: raw.baseUrl,
+    apiKey: !hasKey && opts?.allowEmptyApiKey ? 'sk-keep-existing-key' : raw.apiKey,
+  })
   if (!prov.ok) return prov
+  // SSRF guard for user-supplied BYOK baseUrl: require public https:// target unless explicitly opted in.
+  const allowLocalByok = process.env.NAIXTE_ALLOW_LOCAL_BYOK === '1'
+  try {
+    const parsed = new URL(prov.value.baseUrl)
+    if (!allowLocalByok && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Base URL must use https://.' }
+    }
+    if (!allowLocalByok && isBlockedHostname(parsed.hostname)) {
+      return { ok: false, error: 'Private, loopback, or internal base URLs are not allowed.' }
+    }
+  } catch {
+    return { ok: false, error: 'Invalid base URL.' }
+  }
   // slots: at least one known slot
   let slots: AiSlot[] = []
   if (Array.isArray(raw.slots)) {
@@ -106,7 +127,16 @@ export function validateUserProvider(input: unknown): ByokCheck<{
       models[slot as AiSlot] = id.trim()
     }
   }
-  return { ok: true, value: { label: raw.label.trim(), baseUrl: prov.value.baseUrl, apiKey: prov.value.apiKey, slots, models } }
+  return {
+    ok: true,
+    value: {
+      label: raw.label.trim(),
+      baseUrl: prov.value.baseUrl,
+      apiKey: !hasKey && opts?.allowEmptyApiKey ? '' : prov.value.apiKey,
+      slots,
+      models,
+    },
+  }
 }
 
 // ── reads (masked) ────────────────────────────────────────────
@@ -199,12 +229,16 @@ async function fetchUserProviderRowsCached(userId: string): Promise<UserProvider
       select: { id: true, label: true, baseUrl: true, apiKey: true, slots: true, models: true },
     })
     .then((rows) => {
-      userProvidersCache.set(userId, { rows, expiresAt: Date.now() + USER_PROVIDERS_TTL_MS })
-      userProvidersInFlight.delete(userId)
+      if (userProvidersInFlight.get(userId) === p) {
+        userProvidersCache.set(userId, { rows, expiresAt: Date.now() + USER_PROVIDERS_TTL_MS })
+        userProvidersInFlight.delete(userId)
+      }
       return rows
     })
     .catch((err) => {
-      userProvidersInFlight.delete(userId)
+      if (userProvidersInFlight.get(userId) === p) {
+        userProvidersInFlight.delete(userId)
+      }
       throw err
     })
 

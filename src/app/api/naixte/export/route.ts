@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getSessionUser } from '@/lib/auth/session'
@@ -33,8 +34,11 @@ function operatorTokenMatches(req: NextRequest): boolean {
   if (!expected) return false
   const header = req.headers.get('authorization') ?? ''
   const bearer = header.replace(/^Bearer\s+/i, '').trim()
-  if (!bearer || bearer.length !== expected.length) return false
-  return Buffer.from(bearer).compare(Buffer.from(expected)) === 0
+  if (!bearer) return false
+  const a = Buffer.from(bearer)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length) return false
+  return crypto.timingSafeEqual(a, b)
 }
 
 async function __naixte_export_get(req: NextRequest) {
@@ -157,6 +161,8 @@ async function __naixte_export_get(req: NextRequest) {
         headers: {
           'Content-Type': 'image/svg+xml; charset=utf-8',
           'Content-Disposition': `inline; filename="${baseName}-slide-${idx}.svg"`,
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'private, max-age=60',
         },
       })

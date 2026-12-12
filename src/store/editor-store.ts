@@ -446,6 +446,8 @@ export interface StandbyWorkspaceDoc {
   zoom: number
   brand: BrandKit
   aiBrief: DesignBrief | null
+  aiPendingProvenance: { prompt: string; outcome: string; brief: DesignBrief } | null
+  versions: DesignVersion[]
 }
 
 export const useEditorStore = create<EditorState>((set, get) => ({
@@ -1007,9 +1009,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       splitPageIndex,
       designId,
     } = get()
-    // Only route directly into the alternate slide if a legacy caller used setActivePane(2) without switchActivePane(2)
+    // Only route directly into the alternate slide if a legacy caller used setActivePane(2) without switchActivePane(2).
+    // Note: switchActivePane(2) sets currentPage === panePages[2] (and splitPageIndex to Tab 1's page),
+    // whereas legacy setActivePane(2) leaves currentPage on Tab 1 and panePages[2] on Tab 2.
     const isSameFileMode = splitView && (!standbyDoc || !splitDesignId || splitDesignId === designId)
-    const legacyAltSlideIdx = splitPageIndex >= 0 && splitPageIndex < pages.length ? splitPageIndex : panePages[2]
+    const legacyAltSlideIdx = panePages[2]
     const routeLegacySplit =
       isSameFileMode && activePane === 2 && currentPage !== legacyAltSlideIdx && legacyAltSlideIdx >= 0 && legacyAltSlideIdx < pages.length
     const targetIdx = routeLegacySplit ? legacyAltSlideIdx : currentPage
@@ -1461,18 +1465,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
 
   setPageBackground: (bg) => {
-    const { splitView, activePane, splitDesignId, splitPageIndex, designId, standbyDoc, currentPage, panePages } = get()
-    // Only route to splitPageIndex if legacy test used setActivePane(2) without switching slot
+    const { splitView, activePane, splitDesignId, designId, standbyDoc, currentPage, panePages, pages } = get()
+    // Only route to panePages[2] if legacy caller used setActivePane(2) without switchActivePane(2)
     const isSameFileMode = splitView && (!standbyDoc || !splitDesignId || splitDesignId === designId)
-    if (isSameFileMode && activePane === 2 && currentPage !== splitPageIndex) {
-      get().setPageBackgroundAt(splitPageIndex, bg)
+    const legacyAltSlideIdx = panePages[2]
+    if (
+      isSameFileMode &&
+      activePane === 2 &&
+      currentPage !== legacyAltSlideIdx &&
+      legacyAltSlideIdx >= 0 &&
+      legacyAltSlideIdx < pages.length
+    ) {
+      get().setPageBackgroundAt(legacyAltSlideIdx, bg)
       return
     }
     const targetIdx = currentPage ?? panePages[activePane] ?? 0
     get().pushHistory()
-    const { pages, version } = get()
+    const { pages: latestPages, version } = get()
     const h = nowHlc()
-    const next = pages.map((p, i) => (i !== targetIdx ? p : { ...p, background: bg, _pm: h }))
+    const next = latestPages.map((p, i) => (i !== targetIdx ? p : { ...p, background: bg, _pm: h }))
     set({ pages: next, dirty: true, version: version + 1 })
     emit({ kind: 'page:background', pageId: next[targetIdx].id, background: bg })
   },
@@ -1590,22 +1601,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
   resumePresentation: () => {
-    const { pausedPresentation, currentPage } = get()
-    if (pausedPresentation) {
+    const st = get()
+    const { pausedPresentation, currentPage, designId, standbyDoc, activePane } = st
+    if (pausedPresentation && pausedPresentation.designId !== designId && standbyDoc?.designId === pausedPresentation.designId) {
+      st.switchActivePane(activePane === 1 ? 2 : 1)
+    }
+    const latest = get()
+    if (latest.pausedPresentation) {
       set({
         presentOpen: true,
-        pausedPresentation: { ...pausedPresentation, index: pausedPresentation.index ?? currentPage },
+        selectedIds: [],
+        pausedPresentation: { ...latest.pausedPresentation, index: latest.pausedPresentation.index ?? currentPage },
       })
     } else {
-      set({ presentOpen: true })
+      set({ presentOpen: true, selectedIds: [] })
     }
   },
   endPresentationSession: () => {
-    const { designId, presenterInkByDesign } = get()
-    if (designId) savePausedPresentationStorage(null, designId)
-    if (designId && presenterInkByDesign[designId]) {
+    const { designId, pausedPresentation, presenterInkByDesign } = get()
+    const targetId = pausedPresentation?.designId ?? designId
+    if (targetId) savePausedPresentationStorage(null, targetId)
+    if (designId && designId !== targetId) savePausedPresentationStorage(null, designId)
+    if (targetId && presenterInkByDesign[targetId]) {
       const nextInk = { ...presenterInkByDesign }
-      delete nextInk[designId]
+      delete nextInk[targetId]
       set({ presentOpen: false, pausedPresentation: null, presenterInkByDesign: nextInk })
     } else {
       set({ presentOpen: false, pausedPresentation: null })
@@ -1623,17 +1642,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })),
   setPausedLiveSync: (liveSync) => {
     const { pausedPresentation, designId } = get()
-    if (!pausedPresentation || !designId) return
+    const targetId = pausedPresentation?.designId ?? designId
+    if (!pausedPresentation || !targetId) return
     const updated = { ...pausedPresentation, liveSync }
-    savePausedPresentationStorage(updated, designId)
+    savePausedPresentationStorage(updated, targetId)
     set({ pausedPresentation: updated })
   },
   setPausedIndex: (index, step = 0) => {
-    const { pausedPresentation, designId, pages } = get()
-    if (!pausedPresentation || !designId) return
-    const safeIdx = Math.max(0, Math.min(index, Math.max(0, pages.length - 1)))
+    const { pausedPresentation, designId, pages, standbyDoc } = get()
+    if (!pausedPresentation) return
+    const targetId = pausedPresentation.designId || designId
+    if (!targetId) return
+    const targetPages =
+      designId === targetId
+        ? pages
+        : standbyDoc?.designId === targetId
+          ? standbyDoc.pages
+          : pages
+    const safeIdx = Math.max(0, Math.min(index, Math.max(0, targetPages.length - 1)))
     const updated = { ...pausedPresentation, index: safeIdx, step }
-    savePausedPresentationStorage(updated, designId)
+    savePausedPresentationStorage(updated, targetId)
     set({ pausedPresentation: updated })
   },
   toggleSplitView: () => {
@@ -1722,6 +1750,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           zoom: 1,
           brand: DEFAULT_BRAND,
           aiBrief: doc.aiProvenance?.brief ?? null,
+          aiPendingProvenance: null,
+          versions: loadVersions(doc.id),
         },
         splitDesignId: doc.id,
         splitPageIndex: safeIdx,
@@ -1757,6 +1787,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         zoom: s.zoom,
         brand: s.brand,
         aiBrief: s.aiBrief,
+        aiPendingProvenance: s.aiPendingProvenance,
+        versions: s.versions,
       }
       const nextActive = s.standbyDoc
       // Silently persist previous pane if dirty and mark standbyDoc clean on success
@@ -1809,6 +1841,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         zoom: s.paneZooms[targetPane] ?? nextActive.zoom,
         brand: nextActive.brand,
         aiBrief: nextActive.aiBrief,
+        aiPendingProvenance: nextActive.aiPendingProvenance,
+        versions: nextActive.versions,
+        replacingElementId: null,
+        powerClipShapeId: null,
+        editingGroupId: null,
+        cropTargetId: null,
         standbyDoc: { ...nextStandby, saving: false },
         splitDesignId: nextStandby.designId,
         splitPageIndex: nextStandby.currentPage,
@@ -1831,6 +1869,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       panePages: { ...s.panePages, [prevPane]: s.currentPage, [targetPane]: nextIdx },
       selectedIds: preselectElementId ? [preselectElementId] : [],
       pageSelected: false,
+      replacingElementId: null,
+      powerClipShapeId: null,
+      editingGroupId: null,
+      cropTargetId: null,
     })
   },
   setSplitSelectedIds: (ids) => set({ splitSelectedIds: ids }),

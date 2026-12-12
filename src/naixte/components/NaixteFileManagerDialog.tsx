@@ -106,6 +106,10 @@ export function NaixteFileManagerDialog() {
   const pdfInputRef = useRef<HTMLInputElement>(null)
 
   const fetchKey = open ? `${viewMode}:${refreshTick}` : ''
+  const fetchKeyRef = useRef(fetchKey)
+  useEffect(() => {
+    fetchKeyRef.current = fetchKey
+  }, [fetchKey])
   const loading = Boolean(fetchKey) && loadedKey !== fetchKey
 
   const bumpRefresh = useCallback(() => setRefreshTick((t) => t + 1), [])
@@ -175,22 +179,82 @@ export function NaixteFileManagerDialog() {
   const flushDirtySlot = async (slot: 'active' | 'standby') => {
     const st = useEditorStore.getState()
     if (slot === 'active' && st.designId && st.dirty && !st.readOnly) {
-      await fetch(`/api/designs/${encodeURIComponent(st.designId)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: st.designName, pages: st.pages, baseUpdatedAt: st.baseUpdatedAt }),
-      }).catch(() => {})
+      const targetId = st.designId
+      try {
+        const res = await fetch(`/api/designs/${encodeURIComponent(targetId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: st.designName, pages: st.pages, baseUpdatedAt: st.baseUpdatedAt }),
+        })
+        if (res.ok) {
+          const saved = (await res.json().catch(() => null)) as { updatedAt?: string } | null
+          const cur = useEditorStore.getState()
+          if (cur.designId === targetId) {
+            useEditorStore.setState({
+              dirty: false,
+              savedAt: Date.now(),
+              ...(saved?.updatedAt ? { baseUpdatedAt: saved.updatedAt } : {}),
+            })
+          }
+        }
+      } catch {
+        // best-effort flush
+      }
     } else if (slot === 'standby' && st.standbyDoc?.designId && st.standbyDoc.dirty && !st.standbyDoc.readOnly) {
-      await fetch(`/api/designs/${encodeURIComponent(st.standbyDoc.designId)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: st.standbyDoc.designName,
-          pages: st.standbyDoc.pages,
-          baseUpdatedAt: st.standbyDoc.baseUpdatedAt,
-        }),
-      }).catch(() => {})
+      const targetId = st.standbyDoc.designId
+      try {
+        const res = await fetch(`/api/designs/${encodeURIComponent(targetId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: st.standbyDoc.designName,
+            pages: st.standbyDoc.pages,
+            baseUpdatedAt: st.standbyDoc.baseUpdatedAt,
+          }),
+        })
+        if (res.ok) {
+          const saved = (await res.json().catch(() => null)) as { updatedAt?: string } | null
+          const cur = useEditorStore.getState()
+          if (cur.standbyDoc?.designId === targetId) {
+            useEditorStore.setState({
+              standbyDoc: {
+                ...cur.standbyDoc,
+                dirty: false,
+                savedAt: Date.now(),
+                ...(saved?.updatedAt ? { baseUpdatedAt: saved.updatedAt } : {}),
+              },
+            })
+          }
+        }
+      } catch {
+        // best-effort flush
+      }
     }
+  }
+
+  const preserveOtherPaneInSameFileSplit = (incomingDocId: string, destPane: 1 | 2) => {
+    const cur = useEditorStore.getState()
+    if (!cur.splitView || cur.standbyDoc || !cur.designId || incomingDocId === cur.designId || destPane !== cur.activePane) {
+      return
+    }
+    const otherPane: 1 | 2 = destPane === 1 ? 2 : 1
+    const otherIdx = Math.max(0, Math.min(cur.panePages[otherPane] ?? 0, Math.max(0, cur.pages.length - 1)))
+    const nowIso = cur.baseUpdatedAt ?? new Date().toISOString()
+    setStandbyDoc(
+      {
+        id: cur.designId,
+        name: cur.designName,
+        width: cur.width,
+        height: cur.height,
+        pages: cur.pages,
+        thumbnail: null,
+        source: 'user',
+        readOnly: cur.readOnly,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      otherIdx
+    )
   }
 
   const placeDocInPane = async (doc: DesignRecord, destPane: 1 | 2) => {
@@ -211,6 +275,7 @@ export function NaixteFileManagerDialog() {
         openSameDesignSplit()
       } else {
         await flushDirtySlot('active')
+        preserveOtherPaneInSameFileSplit(doc.id, 1)
         openEditor(doc)
         loadDesign(doc, { preserveSplit: st.splitView })
         setActivePane(1)
@@ -238,6 +303,7 @@ export function NaixteFileManagerDialog() {
     if (!st.splitView) toggleSplitView()
     if (useEditorStore.getState().activePane === 2) {
       await flushDirtySlot('active')
+      preserveOtherPaneInSameFileSplit(doc.id, 2)
       openEditor(doc)
       loadDesign(doc, { preserveSplit: true })
     } else {
@@ -376,6 +442,10 @@ export function NaixteFileManagerDialog() {
       })
       if (!r.ok) throw new Error(await readErrMsg(r, 'Gagal mengganti nama'))
       if (row.id === activeDesignId) renameActive(clean)
+      const curSb = useEditorStore.getState().standbyDoc
+      if (curSb?.designId === row.id) {
+        useEditorStore.setState({ standbyDoc: { ...curSb, designName: clean } })
+      }
       setDesigns((prev) => prev.map((d) => (d.id === row.id ? { ...d, name: clean } : d)))
       toast({ title: `Nama diubah jadi "${clean}"` })
     } catch (err) {
@@ -998,12 +1068,14 @@ export function NaixteFileManagerDialog() {
                     disabled={loadingMore}
                     onClick={() => {
                       if (!nextCursor || loadingMore) return
+                      const reqKey = fetchKeyRef.current
                       setLoadingMore(true)
                       const base = viewMode === 'trash' ? '/api/designs?trash=1&' : '/api/designs?'
                       const url = `${base}cursor=${encodeURIComponent(nextCursor.cursor)}&id=${encodeURIComponent(nextCursor.id)}`
                       void fetch(url, { cache: 'no-store' })
                         .then((r) => (r.ok ? r.json() : { designs: [], nextCursor: null }))
                         .then((moreJson) => {
+                          if (fetchKeyRef.current !== reqKey) return
                           const moreRows = Array.isArray(moreJson?.designs) ? moreJson.designs : []
                           setDesigns((prev) => {
                             const seen = new Set(prev.map((p) => p.id))
@@ -1026,8 +1098,14 @@ export function NaixteFileManagerDialog() {
                               : null
                           )
                         })
-                        .catch(() => toast({ title: 'Gagal memuat halaman berikutnya', variant: 'destructive' }))
-                        .finally(() => setLoadingMore(false))
+                        .catch(() => {
+                          if (fetchKeyRef.current === reqKey) {
+                            toast({ title: 'Gagal memuat halaman berikutnya', variant: 'destructive' })
+                          }
+                        })
+                        .finally(() => {
+                          if (fetchKeyRef.current === reqKey) setLoadingMore(false)
+                        })
                     }}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] px-3 py-1.5 text-xs font-medium text-white/85 disabled:opacity-50 cursor-pointer"
                   >

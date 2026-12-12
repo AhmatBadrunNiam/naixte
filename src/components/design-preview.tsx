@@ -27,7 +27,7 @@ export const DesignPreview = memo(function DesignPreview({
   lazy = false,
 }: DesignPreviewProps) {
   const hostRef = useRef<HTMLDivElement>(null)
-  const [inView, setInView] = useState(() => !lazy || typeof IntersectionObserver === 'undefined')
+  const [inView, setInView] = useState(!lazy)
 
   useEffect(() => {
     if (!lazy || typeof IntersectionObserver === 'undefined') {

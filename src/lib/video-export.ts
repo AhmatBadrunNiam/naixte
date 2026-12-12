@@ -1131,8 +1131,8 @@ export function buildKonvaNode(
       const group = new Konva.Group({ id: g.id, x: g.x, y: g.y, rotation: g.rotation ?? 0 })
       for (const child of g.children.filter((c) => c.visible)) {
         const childNode = buildKonvaNode(child, images, videos)
-        childNode.x(child.x - g.x)
-        childNode.y(child.y - g.y)
+        childNode.x(childNode.x() - g.x)
+        childNode.y(childNode.y() - g.y)
         group.add(childNode as Konva.Shape | Konva.Group)
       }
       return group
@@ -1528,7 +1528,7 @@ export async function createRenderSession(
           shape.shadowBlur(el.shadow.blur)
           shape.shadowOffset({ x: el.shadow.offsetX, y: el.shadow.offsetY })
         }
-        node.setAttrs({ x: el.x, y: el.y, offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, rotation: el.rotation ?? 0, opacity: el.opacity ?? 1 })
+        if (typeof node.opacity === 'function') node.opacity(el.opacity ?? 1)
         const wrapper = new Konva.Group()
         wrapper.add(node as Konva.Shape | Konva.Group)
         layer.add(wrapper)

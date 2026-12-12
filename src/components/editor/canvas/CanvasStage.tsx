@@ -82,6 +82,11 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       standbyDoc.designId !== mainDesignId
   )
   const isFocusedPane = !pane || !splitView || activePane === pane
+  const isFocusedPaneRef = useRef(isFocusedPane)
+  useEffect(() => {
+    isFocusedPaneRef.current = isFocusedPane
+  }, [isFocusedPane])
+  const editTargetRef = useRef<{ designId: string | null; pageIndex: number } | null>(null)
 
   const pages = isStandbyOtherFile && standbyDoc ? standbyDoc.pages : mainPages
   const currentPage =
@@ -386,7 +391,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
         setPan((p) => {
           const next = { x: p.x + dx, y: p.y + dy }
           prevPanRef.current = next
-          canvasBridge.pan = next
+          if (isFocusedPaneRef.current) canvasBridge.pan = next
           return next
         })
       }
@@ -441,7 +446,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     const next = { x: cx - pagePt.x * zoom, y: cy - pagePt.y * zoom }
     prevPanRef.current = next
     setPan(next)
-    canvasBridge.pan = next
+    if (isFocusedPaneRef.current) canvasBridge.pan = next
   }, [zoom])
 
   // ── transformer sync ───────────────────────────────────────
@@ -612,6 +617,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     const p = currentPageData(state)
     const el = p.elements.find((e) => e.id === id)
     if (!el || el.locked || p.locked) return
+    editTargetRef.current = { designId: state.designId, pageIndex: state.currentPage }
     if (el.type === 'group') {
       // Feature 8: double-click Group enters inline Group Child Edit mode without ungrouping!
       state.setEditingGroupId(el.id)
@@ -663,34 +669,74 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     setSelState(null)
     setHasSelRange(false)
     setLinkOpen(false)
-  }, [setActiveGroupChildId, setEditValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen])
+  }, [ensurePaneFocused, setActiveGroupChildId, setEditValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen])
 
   const commitEditText = useCallback(async () => {
     const cellRef = editingCell
     const shapeId = editingShapeId
     const id = editingTextId
     const text = editValue
+    const target = editTargetRef.current
+
+    const resolveTargetPage = (state: ReturnType<typeof useEditorStore.getState>) => {
+      if (target && state.designId === target.designId) {
+        return state.pages[target.pageIndex] ?? currentPageData(state)
+      }
+      if (target && state.standbyDoc?.designId === target.designId) {
+        return state.standbyDoc.pages[target.pageIndex] ?? null
+      }
+      return currentPageData(state)
+    }
+
+    const patchTargetElement = (elId: string, patch: Partial<Record<string, unknown>>) => {
+      const state = useEditorStore.getState()
+      if (!target || (state.designId === target.designId && state.currentPage === target.pageIndex)) {
+        state.updateElementsLive([elId], patch)
+        return
+      }
+      if (state.designId === target.designId) {
+        state.updateElementsAt(target.pageIndex, [elId], patch)
+        return
+      }
+      if (state.standbyDoc?.designId === target.designId) {
+        const sb = state.standbyDoc
+        const nextPages = sb.pages.map((pg, idx) =>
+          idx !== target.pageIndex
+            ? pg
+            : {
+                ...pg,
+                elements: pg.elements.map((e) => (e.id === elId ? ({ ...e, ...patch } as typeof e) : e)),
+              }
+        )
+        useEditorStore.setState({
+          standbyDoc: { ...sb, pages: nextPages, dirty: true, version: sb.version + 1 },
+        })
+      }
+    }
+
     if (shapeId) {
       setEditingShapeId(null)
+      editTargetRef.current = null
       const state = useEditorStore.getState()
-      const p = currentPageData(state)
-      const el = p.elements.find((e) => e.id === shapeId)
+      const p = resolveTargetPage(state)
+      const el = p?.elements.find((e) => e.id === shapeId)
       if (el?.type === 'line') {
-        state.updateElementsLive([shapeId], { label: text.trim() || undefined })
+        patchTargetElement(shapeId, { label: text.trim() || undefined })
       } else if (el) {
-        state.updateElementsLive([shapeId], { text: text || undefined })
+        patchTargetElement(shapeId, { text: text || undefined })
       }
       return
     }
     if (cellRef) {
       const { id: tid, row, col } = cellRef
       setEditingCell(null)
+      editTargetRef.current = null
       const state = useEditorStore.getState()
-      const p = currentPageData(state)
-      const el = p.elements.find((e) => e.id === tid) as import('@/lib/types').TableElement | undefined
+      const p = resolveTargetPage(state)
+      const el = p?.elements.find((e) => e.id === tid) as import('@/lib/types').TableElement | undefined
       if (el && el.type === 'table') {
         const cells = el.cells.map((c, i) => (i === row * el.cols + col ? { ...c, text } : c))
-        state.updateElementsLive([tid], { cells })
+        patchTargetElement(tid, { cells })
       }
       return
     }
@@ -700,15 +746,17 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     setSelState(null)
     setHasSelRange(false)
     setLinkOpen(false)
+    editTargetRef.current = null
     const final = textEditRef.current
-    ensurePaneFocused()
-    useEditorStore.getState().updateElementsLive([id], { text: final.value, spans: final.spans })
-    // sync measured height after the Konva text re-renders
+    patchTargetElement(id, { text: final.value, spans: final.spans })
+    // sync measured height after the Konva text re-renders (only if same design & slide still focused)
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        const cur = useEditorStore.getState()
+        if (target && (cur.designId !== target.designId || cur.currentPage !== target.pageIndex)) return
         const node = nodesRef.current.get(id)
         if (node) {
-          useEditorStore.getState().updateElementsLive([id], { height: node.height() })
+          cur.updateElementsLive([id], { height: node.height() })
         }
       })
     )
@@ -746,7 +794,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     if (!g?.active) return
     const next = { x: g.baseX + (clientX - g.startX), y: g.baseY + (clientY - g.startY) }
     setPan(next)
-    canvasBridge.pan = next
+    if (isFocusedPaneRef.current) canvasBridge.pan = next
   }
   const endPan = () => {
     panGestureRef.current = null
@@ -817,6 +865,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   }, [guideDragging, pan, zoom, pw, ph, addManualGuide])
 
   const beginGuideFromRuler = (axis: 'x' | 'y', pagePos: number) => {
+    ensurePaneFocused()
     if (editingMode !== 'editing' || tool === 'draw') return
     clearSelection()
     setDraftGuide({ axis, position: pagePos })
@@ -920,6 +969,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   }
 
   const handleStageTouchStart = (e: KonvaEventObject<TouchEvent>) => {
+    ensurePaneFocused()
     if (editingMode !== 'editing' || tool === 'draw') return
     if (e.evt.touches.length === 2) {
       const [a, b] = [e.evt.touches[0], e.evt.touches[1]]
@@ -1285,10 +1335,10 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   }, [interactive, hoveredMeta, selectedIds, page.elements])
 
   const powerClipShape = useMemo(() => {
-    if (!interactive || !powerClipShapeId) return null
+    if (!isFocusedPane || !interactive || !powerClipShapeId) return null
     const found = page.elements.find((e) => e.id === powerClipShapeId)
     return found && isPowerClipShape(found) ? (found as ShapeElement) : null
-  }, [interactive, powerClipShapeId, page.elements])
+  }, [isFocusedPane, interactive, powerClipShapeId, page.elements])
   const powerClipImage = useLoadedImage(powerClipShape?.imageFill?.src)
 
   // Attach dedicated CorelDRAW PowerClip Transformer (resize, rotate, drag-mirror) to the ghost image
@@ -2210,7 +2260,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       )}
 
       {/* text editing overlay */}
-      {editingText && textareaStyle && (
+      {isFocusedPane && editingText && textareaStyle && (
         <>
           {editSpans && (
             <div
@@ -2291,7 +2341,10 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
           <span>Halaman dikunci</span>
           <button
             type="button"
-            onClick={() => setPageLocked(currentPage, false)}
+            onClick={() => {
+              ensurePaneFocused()
+              setPageLocked(currentPage, false)
+            }}
             className="rounded-full bg-[#FFD166]/20 hover:bg-[#FFD166]/30 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors"
           >
             Buka kunci
@@ -2300,7 +2353,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       )}
 
       {/* Feature 8: Inline Group Child Editor (edit child text/color/delete without ungrouping) */}
-      {editingGroupId && (() => {
+      {isFocusedPane && editingGroupId && (() => {
         const grp = page.elements.find((e) => e.id === editingGroupId && e.type === 'group') as GroupElement | undefined
         if (!grp) return null
         const activeChild = grp.children.find((c) => c.id === activeGroupChildId) ?? grp.children[0]

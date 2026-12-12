@@ -6,6 +6,7 @@ import sharp from 'sharp'
 import { db } from '@/lib/db'
 import { canonicalMediaMime, uploadBytesMatchMime } from '@/lib/media/sniff'
 import { isKnownFamily, parseTtfUrlFromCss2, snapWeight } from '@/lib/pdf/fonts'
+import { isBlockedHostname, safeFetch } from '@/lib/mcp/ssrf-guard'
 import { exportPageToSVG } from '@/lib/svg-export'
 import type { PageData } from '@/lib/types'
 import { naixteQuery } from '@/naixte/db/pg'
@@ -13,26 +14,13 @@ import { fixNonSquareSvgPathsForResvg } from '@/naixte/vector-utils'
 
 const MAX_INGEST_BYTES = 12 * 1024 * 1024 // 12 MB safety cap
 
-const BLOCKED_HOST_PATTERNS = [
-  /^localhost$/i,
-  /^127\./,
-  /^10\./,
-  /^192\.168\./,
-  /^169\.254\./,
-  /^0\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^\[?::1\]?$/,
-  /\.local$/i,
-  /\.internal$/i,
-]
-
 export function isSafeRemoteImageUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl)
     if (u.protocol !== 'https:') return false
     const host = u.hostname.toLowerCase()
     if (!host) return false
-    return !BLOCKED_HOST_PATTERNS.some((re) => re.test(host))
+    return !isBlockedHostname(host)
   } catch {
     return false
   }
@@ -45,17 +33,45 @@ export async function fetchRemoteImageSafe(url: string): Promise<{ bytes: Buffer
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15_000)
   try {
-    const res = await fetch(url, {
-      redirect: 'follow',
+    const res = await safeFetch(url, {
       signal: controller.signal,
       headers: { Accept: 'image/*' },
     })
+    if (res.url) {
+      const finalUrl = new URL(res.url)
+      if (finalUrl.protocol !== 'https:') {
+        throw new Error('Only public https:// image URLs are allowed (redirect to non-https blocked).')
+      }
+    }
     if (!res.ok) throw new Error(`Remote image returned HTTP ${res.status}`)
     const contentLength = Number(res.headers.get('content-length') || '0')
     if (contentLength > MAX_INGEST_BYTES) {
       throw new Error(`Image exceeds ${Math.round(MAX_INGEST_BYTES / 1048576)} MB limit`)
     }
-    const buf = Buffer.from(await res.arrayBuffer())
+    let buf: Buffer
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader()
+      const chunks: Buffer[] = []
+      let total = 0
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value) continue
+          total += value.byteLength
+          if (total > MAX_INGEST_BYTES) {
+            await reader.cancel().catch(() => {})
+            throw new Error(`Image exceeds ${Math.round(MAX_INGEST_BYTES / 1048576)} MB limit`)
+          }
+          chunks.push(Buffer.from(value))
+        }
+      } finally {
+        reader.releaseLock()
+      }
+      buf = Buffer.concat(chunks, total)
+    } else {
+      buf = Buffer.from(await res.arrayBuffer())
+    }
     if (buf.length === 0 || buf.length > MAX_INGEST_BYTES) {
       throw new Error(`Invalid image size (${buf.length} bytes)`)
     }
@@ -267,14 +283,20 @@ async function inlinePageMediaForServerSvg(page: PageData): Promise<PageData> {
   const walk = async (els: unknown[]): Promise<void> => {
     for (const raw of els) {
       if (!raw || typeof raw !== 'object') continue
-      const item = raw as { src?: unknown; children?: unknown[] }
+      const item = raw as { src?: unknown; imageFill?: { src?: unknown } | null; children?: unknown[] }
       if (typeof item.src === 'string' && !item.src.startsWith('data:')) {
         item.src = await resolveSrc(item.src)
+      }
+      if (item.imageFill && typeof item.imageFill.src === 'string' && !item.imageFill.src.startsWith('data:')) {
+        item.imageFill.src = await resolveSrc(item.imageFill.src)
       }
       if (Array.isArray(item.children)) await walk(item.children)
     }
   }
 
+  if (copy.background?.type === 'image' && typeof copy.background.src === 'string' && !copy.background.src.startsWith('data:')) {
+    copy.background.src = await resolveSrc(copy.background.src)
+  }
   await walk(copy.elements ?? [])
   return copy
 }
@@ -561,6 +583,7 @@ export async function buildFilmGrainOverlayDataUrl(
 
 export interface ProcessImageOptions {
   bytes: Buffer
+  preResize?: { width: number; height: number }
   crop?: { left: number; top: number; width: number; height: number }
   resize?: { width: number; height?: number; fit?: 'cover' | 'contain' | 'fill' }
   fadeBottom?: number // 0..0.85 fraction of height to fade smoothly to alpha=0
@@ -597,10 +620,17 @@ function parseHexRgb(hex: string): [number, number, number] {
  * so subject photos blend seamlessly into poster backgrounds with zero box edges.
  */
 export async function processImageSharp(opts: ProcessImageOptions): Promise<{ bytes: Buffer; width: number; height: number }> {
-  let pipeline = sharp(opts.bytes).ensureAlpha()
+  let workingBytes = opts.bytes
+  if (opts.preResize && opts.preResize.width > 0 && opts.preResize.height > 0) {
+    workingBytes = await sharp(opts.bytes)
+      .resize(Math.min(4096, Math.round(opts.preResize.width)), Math.min(4096, Math.round(opts.preResize.height)), { fit: 'fill' })
+      .png()
+      .toBuffer()
+  }
+  let pipeline = sharp(workingBytes).ensureAlpha()
 
   if (opts.crop) {
-    const meta = await sharp(opts.bytes).metadata()
+    const meta = await sharp(workingBytes).metadata()
     const mw = meta.width || 1
     const mh = meta.height || 1
     const left = Math.max(0, Math.min(mw - 1, Math.round(opts.crop.left)))

@@ -10,6 +10,19 @@ function hexLuminance(hex: string | undefined): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+function hasVisibleFill(s: ShapeElement): boolean {
+  return Boolean(s.fill && s.fill !== 'transparent' && s.fill !== 'none')
+}
+
+function hasVisibleStroke(s: ShapeElement): boolean {
+  return Boolean(s.stroke && s.stroke !== 'transparent' && s.stroke !== 'none' && (s.strokeWidth ?? 0) > 0)
+}
+
+function isBlackHex(hex: string | undefined): boolean {
+  const norm = (hex || '#000000').trim().toUpperCase()
+  return norm === '#000000' || norm === '#010101'
+}
+
 export interface PdfRepairSummary {
   page: PageData
   removedGlyphRects: number
@@ -30,6 +43,10 @@ export function repairImportedPdfPage(page: PageData): PdfRepairSummary {
   const colorHints: Array<{ x0: number; y0: number; x1: number; y1: number; fill: string }> = []
 
   for (const t of texts) {
+    // Legacy PDF OCR fallback emits black text overlaid by colored vector glyph rectangles.
+    // Restricting to black text + unstroked micro-shapes directly overlapping the text box avoids
+    // deleting intentional legend swatches, step dots, or timeline markers on normal slides.
+    if (!isBlackHex(t.fill)) continue
     const ty0 = t.y
     const ty1 = t.y + t.height
     const lh = Math.max(14, t.fontSize * (t.lineHeight || 1.25))
@@ -38,6 +55,7 @@ export function repairImportedPdfPage(page: PageData): PdfRepairSummary {
     for (const el of copy.elements) {
       if ((el.type !== 'rect' && el.type !== 'ellipse') || el.visible === false) continue
       const shp = el as ShapeElement
+      if (hasVisibleStroke(shp)) continue
       if (shp.width > Math.max(72, lh * 1.65) || shp.height > Math.max(78, lh * 1.45)) continue
       const cy = shp.y + shp.height / 2
       if (cy < ty0 - 12 || cy > ty1 + 12) continue
@@ -50,7 +68,7 @@ export function repairImportedPdfPage(page: PageData): PdfRepairSummary {
           other.y + other.height <= shp.y + shp.height + 3
       )
       if (enclosesText) continue
-      if (shp.x + shp.width >= t.x - 16 && shp.x <= Math.max(t.x + t.width + 220, t.x + t.width * 1.5)) {
+      if (shp.x + shp.width >= t.x - 8 && shp.x <= t.x + t.width + 8) {
         matches.push(shp)
       }
     }
@@ -87,12 +105,14 @@ export function repairImportedPdfPage(page: PageData): PdfRepairSummary {
           Math.abs(a.y - b.y) <= 3 &&
           Math.abs(a.width - b.width) <= 4 &&
           Math.abs(a.height - b.height) <= 4
-        const complementary =
-          (Boolean(a.fill && a.fill !== 'transparent') !== Boolean(b.fill && b.fill !== 'transparent')) ||
-          (Boolean(a.stroke) !== Boolean(b.stroke))
+        const aHasFill = hasVisibleFill(a)
+        const bHasFill = hasVisibleFill(b)
+        const aHasStroke = hasVisibleStroke(a)
+        const bHasStroke = hasVisibleStroke(b)
+        const complementary = aHasFill !== bHasFill && aHasStroke !== bHasStroke
         if (sameBox && complementary) {
-          if ((!a.fill || a.fill === 'transparent') && b.fill && b.fill !== 'transparent') a.fill = b.fill
-          if (!a.stroke && b.stroke) {
+          if (!aHasFill && bHasFill) a.fill = b.fill
+          if (!aHasStroke && bHasStroke) {
             a.stroke = b.stroke
             a.strokeWidth = b.strokeWidth
           }
@@ -113,7 +133,12 @@ export function repairImportedPdfPage(page: PageData): PdfRepairSummary {
     if (el.type !== 'text') continue
     const t = el as TextElement
     const norm = (t.fill || '#000000').toUpperCase()
-    if (norm === '#000000' || norm === '#010101') {
+    const hasBlackSpan = Array.isArray(t.spans) && t.spans.some((sp) => sp.color && isBlackHex(sp.color))
+    if (norm === '#000000' || norm === '#010101' || hasBlackSpan) {
+      const replaceBlackSpans = (nextColor: string) => {
+        if (!Array.isArray(t.spans)) return
+        t.spans = t.spans.map((sp) => (sp.color && isBlackHex(sp.color) ? { ...sp, color: nextColor } : sp))
+      }
       const votes = new Map<string, number>()
       for (const h of colorHints) {
         if (h.x1 >= t.x - 6 && h.x0 <= t.x + t.width + 6 && h.y1 >= t.y - 6 && h.y0 <= t.y + t.height + 6) {
@@ -130,7 +155,8 @@ export function repairImportedPdfPage(page: PageData): PdfRepairSummary {
           }
         }
         if (best && best.toUpperCase() !== norm) {
-          t.fill = best
+          if (norm === '#000000' || norm === '#010101') t.fill = best
+          replaceBlackSpans(best)
           fixedContrastTexts++
           continue
         }
@@ -155,7 +181,8 @@ export function repairImportedPdfPage(page: PageData): PdfRepairSummary {
         }
       }
       if (hexLuminance(localBg) < 0.35) {
-        t.fill = '#F8FAFC'
+        if (norm === '#000000' || norm === '#010101') t.fill = '#F8FAFC'
+        replaceBlackSpans('#F8FAFC')
         fixedContrastTexts++
       }
     }

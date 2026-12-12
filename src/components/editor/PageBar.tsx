@@ -80,6 +80,7 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
 
   const applyResize = () => {
     if (!sizeDraft || !page) return
+    focusThisPane()
     const w = Math.round(Number(sizeDraft.w))
     const h = Math.round(Number(sizeDraft.h))
     if (Number.isFinite(w) && Number.isFinite(h) && w >= 32 && h >= 32 && w <= 8000 && h <= 8000) {
@@ -90,6 +91,7 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
 
   const resetPageSize = () => {
     if (!page) return
+    focusThisPane()
     resizePage(page.id, width, height)
     setResizeOpen(false)
   }
@@ -242,11 +244,13 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
               value={titleDraft}
               onChange={(e) => setTitleDraft(e.target.value)}
               onBlur={() => {
+                focusThisPane()
                 setPageTitle(currentPage, titleDraft)
                 setEditingTitle(false)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
+                  focusThisPane()
                   setPageTitle(currentPage, titleDraft)
                   setEditingTitle(false)
                 } else if (e.key === 'Escape') {
@@ -274,7 +278,10 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
           )}
           <button
             type="button"
-            onClick={() => setPageLocked(currentPage, !page.locked)}
+            onClick={() => {
+              focusThisPane()
+              setPageLocked(currentPage, !page.locked)
+            }}
             data-testid="lock-page-btn"
             className={cn(
               'h-6 w-6 rounded flex items-center justify-center transition-colors',
@@ -310,7 +317,10 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
             </div>
             <textarea
               value={page.notes ?? ''}
-              onChange={(e) => setPageNotes(page.id, e.target.value)}
+              onChange={(e) => {
+                focusThisPane()
+                setPageNotes(page.id, e.target.value)
+              }}
               placeholder="Type speaker notes…"
               data-testid="notes-textarea"
               className="w-full h-28 resize-none rounded-lg bg-black/30 border border-white/10 px-2.5 py-2 text-[13px] text-white/85 placeholder:text-white/30 focus:outline-none focus:border-[#02C0CC]"

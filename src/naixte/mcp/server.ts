@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import type { NextRequest } from 'next/server'
 import { authenticateApiKey } from '@/lib/auth/api-key'
 import { rateLimit } from '@/lib/ai/provider'
@@ -27,10 +28,10 @@ function tokenMatches(expected: string, provided: string): boolean {
   const a = Buffer.from(expected)
   const b = Buffer.from(provided)
   if (a.length !== b.length) {
-    a.compare(Buffer.alloc(a.length))
+    crypto.timingSafeEqual(a, Buffer.alloc(a.length))
     return false
   }
-  return a.compare(b) === 0
+  return crypto.timingSafeEqual(a, b)
 }
 
 function operatorToken(): string {
@@ -120,13 +121,19 @@ export async function handleNaixteMcpRequest(req: NextRequest): Promise<{ status
     return { status: authRes.status, body: authRes.body }
   }
 
+  const MEDIA_TOOLS = new Set([
+    'naixte_upload_media',
+    'naixte_image_process',
+    'naixte_image_edit',
+    'naixte_import_pdf',
+  ])
+
   let payload: JsonRpcRequest
+  let rawBytes = 0
   try {
     const raw = await req.text()
-    // Allow up to 12 MB for media upload / image processing / PDF import payloads; 2 MB for standard JSON-RPC calls
-    const isMediaPayload = /"(?:naixte_upload_media|naixte_image_process|naixte_image_edit|naixte_import_pdf)"/.test(raw.slice(0, 400))
-    const maxBytes = isMediaPayload ? 12_000_000 : 2_000_000
-    if (raw.length > maxBytes) {
+    rawBytes = Buffer.byteLength(raw, 'utf8')
+    if (rawBytes > 12_000_000) {
       return {
         status: 413,
         body: {
@@ -134,7 +141,7 @@ export async function handleNaixteMcpRequest(req: NextRequest): Promise<{ status
           id: null,
           error: {
             code: -32002,
-            message: `Request body exceeds ${Math.round(maxBytes / 1_000_000)} MB limit`,
+            message: 'Request body exceeds 12 MB limit',
           },
         },
       }
@@ -144,6 +151,24 @@ export async function handleNaixteMcpRequest(req: NextRequest): Promise<{ status
     return {
       status: 400,
       body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: invalid JSON' } },
+    }
+  }
+
+  const toolName =
+    payload && payload.method === 'tools/call' && typeof payload.params?.name === 'string'
+      ? payload.params.name
+      : ''
+  if (!MEDIA_TOOLS.has(toolName) && rawBytes > 2_000_000) {
+    return {
+      status: 413,
+      body: {
+        jsonrpc: '2.0',
+        id: payload?.id ?? null,
+        error: {
+          code: -32002,
+          message: 'Request body exceeds 2 MB limit',
+        },
+      },
     }
   }
 

@@ -198,6 +198,8 @@ export function buildCustomPolygonSvgDataUrl(opts: {
  * Sanitizes inline SVG markup (stripping scripts, event handlers, foreignObject, and
  * remote external references) and wraps it into a data URL for safe `type: "svg"` rendering.
  */
+import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
+
 export function sanitizeInlineSvgToDataUrl(rawSvg: string, width: number, height: number): string | null {
   const trimmed = rawSvg.trim()
   if (!trimmed || !/<svg[\s>]/i.test(trimmed)) return null
@@ -205,11 +207,12 @@ export function sanitizeInlineSvgToDataUrl(rawSvg: string, width: number, height
   let clean = trimmed
     .replace(/<\?xml[\s\S]*?\?>/gi, '')
     .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\s*script\b[\s\S]*?<\s*\/\s*script\s*>/gi, '')
+    .replace(/<\s*foreignObject\b[\s\S]*?<\s*\/\s*foreignObject\s*>/gi, '')
+    .replace(/<\s*iframe\b[\s\S]*?<\s*\/\s*iframe\s*>/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\s(?:xlink:)?href\s*=\s*(?:"(?:javascript:|https?:|\/\/)[^"]*"|'(?:javascript:|https?:|\/\/)[^']*')/gi, '')
+    .replace(/\s(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript:|https?:|\/\/)[^"]*"|'\s*(?:javascript:|https?:|\/\/)[^']*')/gi, '')
     .trim()
 
   if (!/<svg[\s>]/i.test(clean) || !/<\/svg>\s*$/i.test(clean)) return null
@@ -225,5 +228,9 @@ export function sanitizeInlineSvgToDataUrl(rawSvg: string, width: number, height
     clean = clean.replace(/<svg\b/i, `<svg viewBox="0 0 ${Math.max(16, Math.round(width))} ${Math.max(16, Math.round(height))}"`)
   }
 
-  return `data:image/svg+xml;base64,${Buffer.from(clean, 'utf8').toString('base64')}`
+  // Enforce strict allowlist validation so obfuscated tags/attributes/CSS urls cannot slip through
+  const checked = sanitizePluginSvg(clean)
+  if (!checked.ok) return null
+
+  return `data:image/svg+xml;base64,${Buffer.from(checked.svg, 'utf8').toString('base64')}`
 }

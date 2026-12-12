@@ -173,11 +173,15 @@ assert_reject version_ge "older major refused" v0.9.9 v1.0.0
 # ── layer 1b: the duplicate-platform manifest assertion, driven the
 # same way the workflow drives it (python over inspect JSON) ──────
 echo "manifest assertion fixtures (duplicate platforms rejected):"
+PYTHON_BIN=python3
+if ! "$PYTHON_BIN" -c 'import sys' >/dev/null 2>&1; then
+  PYTHON_BIN=python
+fi
 run_manifest_check() {
   # $1 = JSON entries, $2/$3 = expected platform digests — the SAME
   # script the workflow's promote step runs, so the fixture tests
   # the production assertion, not a copy of it
-  printf '%s' "$1" | AMD64_DIGEST="$2" ARM64_DIGEST="$3" python3 scripts/verify-unified-manifest.py
+  printf '%s' "$1" | AMD64_DIGEST="$2" ARM64_DIGEST="$3" "$PYTHON_BIN" scripts/verify-unified-manifest.py
 }
 GOOD='[{"digest":"sha256:aaa","platform":{"os":"linux","architecture":"amd64"}},{"digest":"sha256:bbb","platform":{"os":"linux","architecture":"arm64"}},{"digest":"sha256:att1","annotations":{"vnd.docker.reference.type":"attestation-manifest","vnd.docker.reference.digest":"sha256:aaa"}},{"digest":"sha256:att2","annotations":{"vnd.docker.reference.type":"attestation-manifest","vnd.docker.reference.digest":"sha256:bbb"}}]'
 run_manifest_check "$GOOD" sha256:aaa sha256:bbb >/dev/null 2>&1 \

@@ -10,6 +10,8 @@
 // itself must load our subset — skipped silently in CI.
 import { execFileSync } from 'node:child_process'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parseTtf, subsetTtf, TtfError } from './ttf'
 
@@ -157,18 +159,25 @@ describe('subsetTtf', () => {
 
   it('emits subsets fontTools can load (dev-machine cross-check)', () => {
     const sub = subsetTtf(fixture('poppins-400.ttf'), codepointsOf('Grüße aus München — déjà vu'))
-    const path = `/tmp/r4-subset-crosscheck-${Date.now()}.ttf`
-    try {
-      execFileSync('python3', ['-c', 'import fontTools.ttLib'], { stdio: 'ignore' })
-    } catch {
-      return // fontTools not installed (CI) — the in-suite checks above cover structure
+    const path = join(tmpdir(), `r4-subset-crosscheck-${Date.now()}.ttf`)
+    const candidates = process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python']
+    let pyBin: string | null = null
+    for (const bin of candidates) {
+      try {
+        execFileSync(bin, ['-c', 'import fontTools.ttLib'], { stdio: 'ignore', timeout: 2500 })
+        pyBin = bin
+        break
+      } catch {
+        // try next interpreter
+      }
     }
+    if (!pyBin) return // fontTools not installed (CI) — the in-suite checks above cover structure
     writeFileSync(path, sub.bytes)
     try {
       execFileSync(
-        'python3',
+        pyBin,
         ['-c', 'import sys; from fontTools.ttLib import TTFont; f = TTFont(sys.argv[1]); assert len(f.getGlyphOrder()) == f["maxp"].numGlyphs; f.getBestCmap()', path],
-        { stdio: 'ignore' },
+        { stdio: 'ignore', timeout: 10000 },
       )
     } finally {
       rmSync(path, { force: true })

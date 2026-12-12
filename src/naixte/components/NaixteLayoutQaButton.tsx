@@ -117,6 +117,9 @@ export function NaixteLayoutQaButton() {
           if (orig.fontSize !== nextEl.fontSize) patch.fontSize = nextEl.fontSize
           if (orig.autoFit !== nextEl.autoFit) patch.autoFit = nextEl.autoFit
           if (orig.fill !== nextEl.fill) patch.fill = nextEl.fill
+          if (JSON.stringify(orig.spans ?? null) !== JSON.stringify(nextEl.spans ?? null)) {
+            patch.spans = nextEl.spans
+          }
         }
         if ((orig.type === 'rect' || orig.type === 'ellipse') && orig.type === nextEl.type) {
           if (orig.fill !== nextEl.fill) patch.fill = nextEl.fill

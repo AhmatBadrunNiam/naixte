@@ -137,7 +137,7 @@ def detect_simple_rect_or_rounded(d: dict, w: float, h: float) -> tuple[bool, fl
                 for pt in (p0, p3):
                     total_pts += 1
                     if (
-                        abs(pt.x - rx0) <= bw * 0.45
+                        min(abs(pt.x - rx0), abs(pt.x - rx1)) <= bw * 0.5
                         and (abs(pt.y - ry0) <= 2.5 or abs(pt.y - ry1) <= 2.5 or abs(pt.x - rx0) <= 2.5 or abs(pt.x - rx1) <= 2.5)
                     ):
                         on_perim += 1
@@ -206,15 +206,25 @@ def items_to_svg_path_d(items: list, ox: float, oy: float, rx0: float, ry0: floa
                 parts.append(f"M{x0:.2f} {y0:.2f}")
             parts.append(f"C{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} {x3:.2f} {y3:.2f}")
             cur_end = (x3, y3)
-        elif op == "qu" and len(it) >= 4:
-            p0, p1, p2 = it[1], it[2], it[3]
-            x0, y0 = (p0.x - rx0) * sx - ox, (p0.y - ry0) * sy - oy
-            x1, y1 = (p1.x - rx0) * sx - ox, (p1.y - ry0) * sy - oy
-            x2, y2 = (p2.x - rx0) * sx - ox, (p2.y - ry0) * sy - oy
-            if cur_end is None or abs(cur_end[0] - x0) > 0.2 or abs(cur_end[1] - y0) > 0.2:
-                parts.append(f"M{x0:.2f} {y0:.2f}")
-            parts.append(f"Q{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}")
-            cur_end = (x2, y2)
+        elif op == "qu" and len(it) >= 2:
+            # PyMuPDF emits ('qu', fitz.Quad) for 4-corner quads (rotated rects / parallelograms)
+            q = it[1]
+            if hasattr(q, "ul") and hasattr(q, "ur") and hasattr(q, "lr") and hasattr(q, "ll"):
+                x0, y0 = (q.ul.x - rx0) * sx - ox, (q.ul.y - ry0) * sy - oy
+                x1, y1 = (q.ur.x - rx0) * sx - ox, (q.ur.y - ry0) * sy - oy
+                x2, y2 = (q.lr.x - rx0) * sx - ox, (q.lr.y - ry0) * sy - oy
+                x3, y3 = (q.ll.x - rx0) * sx - ox, (q.ll.y - ry0) * sy - oy
+                parts.append(f"M{x0:.2f} {y0:.2f}L{x1:.2f} {y1:.2f}L{x2:.2f} {y2:.2f}L{x3:.2f} {y3:.2f}Z")
+                cur_end = None
+            elif len(it) >= 4:
+                p0, p1, p2 = it[1], it[2], it[3]
+                x0, y0 = (p0.x - rx0) * sx - ox, (p0.y - ry0) * sy - oy
+                x1, y1 = (p1.x - rx0) * sx - ox, (p1.y - ry0) * sy - oy
+                x2, y2 = (p2.x - rx0) * sx - ox, (p2.y - ry0) * sy - oy
+                if cur_end is None or abs(cur_end[0] - x0) > 0.2 or abs(cur_end[1] - y0) > 0.2:
+                    parts.append(f"M{x0:.2f} {y0:.2f}")
+                parts.append(f"Q{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}")
+                cur_end = (x2, y2)
     return "".join(parts)
 
 
@@ -915,7 +925,7 @@ def extract_pdf(pdf_path: str) -> dict:
             if not full_text:
                 continue
 
-            tx = max(0.0, grp["x0"])
+            tx = min(max(0.0, grp["x0"]), max(0.0, float(out_width) - 24.0))
             ty = max(0.0, grp["y0"])
             raw_w = max(24.0, grp["x1"] - grp["x0"])
             raw_h = max(16.0, grp["y1"] - grp["y0"])
@@ -940,7 +950,7 @@ def extract_pdf(pdf_path: str) -> dict:
                 "type": "text",
                 "x": round(tx, 1),
                 "y": round(ty, 1),
-                "width": round(min(out_width - tx, tw), 1),
+                "width": round(max(24.0, min(float(out_width) - tx, tw)), 1),
                 "height": round(th, 1),
                 "rotation": 0,
                 "opacity": 1,

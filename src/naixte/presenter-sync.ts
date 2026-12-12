@@ -31,6 +31,7 @@ export interface PresenterSyncPayload {
   width: number
   height: number
   timestamp: number
+  pagesVersion?: number
   inkStrokes?: PresenterInkStroke[]
 }
 
@@ -47,7 +48,7 @@ export interface PresenterNavPayload {
 }
 
 export interface PresenterControlPayload {
-  kind: 'AUDIENCE_PING' | 'AUDIENCE_PONG' | 'AUDIENCE_CLOSED' | 'CLOSE_AUDIENCE'
+  kind: 'AUDIENCE_HELLO' | 'AUDIENCE_PING' | 'AUDIENCE_PONG' | 'AUDIENCE_CLOSED' | 'CLOSE_AUDIENCE'
   designId: string
 }
 

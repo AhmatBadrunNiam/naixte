@@ -212,41 +212,55 @@ export default function Editor() {
   // ── Paket Q/S: auto-sync & explicit push to Monitor 2 Audience screen while editing ──
   const pushLiveSlideToAudience = useCallback(
     (targetIdx?: number) => {
-      if (!designId || !pausedPresentation || presentOpen) return
-      const ch = openPresenterChannel(designId)
+      if (!pausedPresentation || presentOpen) return
+      const st = useEditorStore.getState()
+      const presId = pausedPresentation.designId
+      if (!presId) return
+      const isPresentingActiveDoc = st.designId === presId
+      const presPages = isPresentingActiveDoc
+        ? cropPages
+        : st.standbyDoc?.designId === presId
+          ? st.standbyDoc.pages
+          : null
+      if (!presPages || !presPages.length) return
+      const presWidth = isPresentingActiveDoc ? designWidth : (st.standbyDoc?.width ?? designWidth)
+      const presHeight = isPresentingActiveDoc ? designHeight : (st.standbyDoc?.height ?? designHeight)
+      const presVersion = isPresentingActiveDoc ? version : (st.standbyDoc?.version ?? version)
+      const ch = openPresenterChannel(presId)
       if (!ch) return
       const nextIdx =
         typeof targetIdx === 'number'
-          ? Math.max(0, Math.min(targetIdx, Math.max(0, cropPages.length - 1)))
-          : pausedPresentation.index
-      const livePageId = cropPages[nextIdx]?.id
-      const liveInk =
-        (livePageId ? useEditorStore.getState().presenterInkByDesign[designId]?.[livePageId] : undefined) ?? []
+          ? Math.max(0, Math.min(targetIdx, Math.max(0, presPages.length - 1)))
+          : Math.max(0, Math.min(pausedPresentation.index, Math.max(0, presPages.length - 1)))
+      const livePageId = presPages[nextIdx]?.id
+      const liveInk = (livePageId ? st.presenterInkByDesign[presId]?.[livePageId] : undefined) ?? []
       postPresenterMessage(ch, {
         kind: 'SYNC_STATE',
-        designId,
+        designId: presId,
         index: nextIdx,
         fromIndex: null,
         step: typeof targetIdx === 'number' ? 0 : pausedPresentation.step,
-        playKey: version,
+        playKey: presVersion,
+        pagesVersion: presVersion,
         withTransition: typeof targetIdx === 'number',
         blankMode: 'none',
-        pages: cropPages,
-        width: designWidth,
-        height: designHeight,
+        pages: presPages,
+        width: presWidth,
+        height: presHeight,
         timestamp: Date.now(),
         inkStrokes: liveInk,
       })
       ch.close()
     },
-    [designId, pausedPresentation, presentOpen, version, cropPages, designWidth, designHeight]
+    [pausedPresentation, presentOpen, version, cropPages, designWidth, designHeight]
   )
 
   useEffect(() => {
     if (!pausedPresentation || !pausedPresentation.liveSync || presentOpen) return
+    if (designId !== pausedPresentation.designId) return
     const timer = window.setTimeout(() => pushLiveSlideToAudience(), 180)
     return () => window.clearTimeout(timer)
-  }, [pausedPresentation, presentOpen, pushLiveSlideToAudience])
+  }, [pausedPresentation, presentOpen, designId, pushLiveSlideToAudience])
 
   // ── autosave ───────────────────────────────────────────────
   // v0.9: view-only designs (owned by another account) never autosave —
@@ -409,6 +423,16 @@ export default function Editor() {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey
       const state = useEditorStore.getState()
+
+      // Do not intercept or mutate canvas elements while full-screen Presenter/Preview overlays are open
+      if (state.presentOpen || state.previewOpen) return
+      if (state.fileManagerOpen) {
+        if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault()
+          state.setFileManagerOpen(false)
+        }
+        return
+      }
 
       if (e.key === 'Escape') {
         if (state.quickInsertOpen) {

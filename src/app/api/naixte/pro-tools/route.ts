@@ -192,12 +192,12 @@ async function __naixte_pro_tools_post(req: NextRequest) {
       const h = Math.max(200, Number(body.height) || 1080)
       const slideNum = Math.max(1, Number(body.slideNumber) || 1)
       const pageCopy = JSON.parse(JSON.stringify(body.page)) as PageData
-      const fixedCount = autoFixSlidePage(pageCopy, w, h)
-      const report = inspectSlidePage(pageCopy, slideNum, w, h)
+      const { page: fixedPage, fixesApplied } = autoFixSlidePage(pageCopy, w, h)
+      const report = inspectSlidePage(fixedPage, slideNum, w, h)
       return NextResponse.json({
         ok: true,
-        fixedCount,
-        elements: pageCopy.elements,
+        fixedCount: fixesApplied,
+        elements: fixedPage.elements,
         report,
       })
     }

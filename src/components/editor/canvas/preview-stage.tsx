@@ -113,6 +113,7 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
     const rest = () => {
       for (const { wrapper, box } of tracked) applyAnimationState(wrapper, IDENTITY, box)
       bgRef.current?.opacity(1)
+      bgRef.current?.getLayer()?.batchDraw()
       layer.batchDraw()
     }
     // reduce-motion still honours clicks and exits, it only skips the movement
@@ -151,6 +152,7 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
         if (morphRaw < 1 && state.opacity > 0) state = morphState(el, morphFrom?.get(el.id), morphRaw)
         applyAnimationState(wrapper, state, box)
       }
+      bgRef.current?.getLayer()?.batchDraw()
       layer.batchDraw()
       if (active) raf = requestAnimationFrame(tick)
     }
@@ -324,8 +326,20 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
     }
   }, [elements, animated, silent, reduceMotion, playKey, stageReady])
 
+  const containerBg =
+    bg.type === 'gradient'
+      ? `linear-gradient(${bg.angle}deg, ${bg.from}, ${bg.to})`
+      : bg.type === 'image'
+        ? (bg.fallbackColor ?? '#FFFFFF')
+        : bg.color
+
   return (
-    <div ref={containerRef} className="w-full h-full overflow-hidden" data-testid="preview-stage">
+    <div
+      ref={containerRef}
+      className="w-full h-full overflow-hidden"
+      style={{ background: containerBg }}
+      data-testid="preview-stage"
+    >
       {scale > 0 && (
         <Stage width={size.w} height={size.h}>
           <Layer listening={false} x={offsetX} y={offsetY} scale={{ x: scale, y: scale }}>

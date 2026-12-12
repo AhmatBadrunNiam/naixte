@@ -76,6 +76,7 @@ export function PresenterOverlay() {
 function PresenterOverlayInner() {
   const designId = useEditorStore((s) => s.designId) ?? ''
   const pages = useEditorStore((s) => s.pages)
+  const version = useEditorStore((s) => s.version)
   const width = useEditorStore((s) => s.width)
   const height = useEditorStore((s) => s.height)
   const readOnly = useEditorStore((s) => s.readOnly)
@@ -194,15 +195,14 @@ function PresenterOverlayInner() {
   usePlaybackKeys(next, prev, pauseToEditor)
 
   const toggleFreeze = useCallback(() => {
-    setBlankMode((prevMode) => {
-      if (prevMode === 'frozen') {
-        setFrozenSnapshot(null)
-        return 'none'
-      }
-      setFrozenSnapshot({ pages, index: safeIndex, step, playKey: stage.playKey, blankMode: 'frozen' })
-      return 'frozen'
-    })
-  }, [pages, safeIndex, step, stage.playKey])
+    if (blankMode === 'frozen') {
+      setFrozenSnapshot(null)
+      setBlankMode('none')
+      return
+    }
+    setFrozenSnapshot({ pages, index: safeIndex, step, playKey: stage.playKey, blankMode: 'frozen' })
+    setBlankMode('frozen')
+  }, [blankMode, pages, safeIndex, step, stage.playKey])
 
   const toggleBlank = useCallback((mode: 'black' | 'white') => {
     setFrozenSnapshot(null)
@@ -222,6 +222,7 @@ function PresenterOverlayInner() {
   // PowerPoint hotkeys: N=Notes, E=Quick Edit, F=Freeze, B=Blackout, W=Whiteout, L=Laser, P=Pen, H=Highlighter, C=Clear Ink, Z=Zoom, G=Grid
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       if ((e.target as HTMLElement | null)?.closest?.('textarea, input, select')) return
       const k = e.key.toLowerCase()
       if (k === 'n') setNotesOpen((v) => !v)
@@ -270,6 +271,7 @@ function PresenterOverlayInner() {
             fromIndex,
             step,
             playKey: stage.playKey,
+            pagesVersion: version,
             withTransition: stage.withTransition,
             blankMode,
             pages,
@@ -279,7 +281,7 @@ function PresenterOverlayInner() {
             inkStrokes: combinedInk,
           }
         : null,
-    [designId, safeIndex, fromIndex, step, stage.playKey, stage.withTransition, blankMode, pages, width, height, combinedInk]
+    [designId, safeIndex, fromIndex, step, stage.playKey, version, stage.withTransition, blankMode, pages, width, height, combinedInk]
   )
   const syncPayloadRef = useRef(syncPayload)
   useEffect(() => {
@@ -293,15 +295,26 @@ function PresenterOverlayInner() {
     channelRef.current = ch
     if (!ch) return
 
-    let lastPong = 0
+    let lastPong = paused?.audienceOpen ? Date.now() : 0
+    let connected = Boolean(paused?.audienceOpen)
     ch.onmessage = (ev: MessageEvent<PresenterChannelMessage>) => {
       const msg = ev.data
       if (!msg || msg.designId !== designId) return
-      if (msg.kind === 'AUDIENCE_PONG') {
+      if (msg.kind === 'AUDIENCE_HELLO') {
         lastPong = Date.now()
+        connected = true
         setAudienceConnected(true)
         if (syncPayloadRef.current) postPresenterMessage(ch, syncPayloadRef.current)
+      } else if (msg.kind === 'AUDIENCE_PONG') {
+        lastPong = Date.now()
+        const wasDisconnected = !connected
+        connected = true
+        setAudienceConnected(true)
+        if (wasDisconnected && syncPayloadRef.current) {
+          postPresenterMessage(ch, syncPayloadRef.current)
+        }
       } else if (msg.kind === 'AUDIENCE_CLOSED') {
+        connected = false
         setAudienceConnected(false)
       } else if (msg.kind === 'AUDIENCE_NAV') {
         if (msg.delta > 0) navRef.current.next()
@@ -315,6 +328,7 @@ function PresenterOverlayInner() {
     const pingTimer = window.setInterval(() => {
       postPresenterMessage(ch, { kind: 'AUDIENCE_PING', designId })
       if (lastPong > 0 && Date.now() - lastPong > 6500) {
+        connected = false
         setAudienceConnected(false)
       }
     }, 2000)

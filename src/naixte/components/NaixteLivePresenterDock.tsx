@@ -32,6 +32,17 @@ export function NaixteLivePresenterDock({
   const currentPage = useEditorStore((s) => s.currentPage)
   const width = useEditorStore((s) => s.width)
   const height = useEditorStore((s) => s.height)
+  const standbyDoc = useEditorStore((s) => s.standbyDoc)
+
+  const presDesignId = paused?.designId ?? designId
+  const isEditingPresentedDoc = Boolean(presDesignId && designId === presDesignId)
+  const presPages = isEditingPresentedDoc
+    ? pages
+    : standbyDoc?.designId === presDesignId
+      ? standbyDoc.pages
+      : pages
+  const presWidth = isEditingPresentedDoc ? width : (standbyDoc?.designId === presDesignId ? standbyDoc.width : width)
+  const presHeight = isEditingPresentedDoc ? height : (standbyDoc?.designId === presDesignId ? standbyDoc.height : height)
 
   const setPausedIndex = useEditorStore((s) => s.setPausedIndex)
   const setPausedLiveSync = useEditorStore((s) => s.setPausedLiveSync)
@@ -45,12 +56,18 @@ export function NaixteLivePresenterDock({
 
   // Listen to PageUp/PageDown wireless presenter remote & Monitor 2 AUDIENCE_NAV clicks safely!
   useEffect(() => {
-    if (!paused || presentOpen || !designId) return
+    if (!paused || presentOpen || !presDesignId) return
+    const resolvePresPagesLen = () => {
+      const st = useEditorStore.getState()
+      if (st.designId === presDesignId) return st.pages.length
+      if (st.standbyDoc?.designId === presDesignId) return st.standbyDoc.pages.length
+      return st.pages.length
+    }
     const stepLiveAudience = (delta: -1 | 1) => {
       const st = useEditorStore.getState()
       const p = st.pausedPresentation
       if (!p) return
-      const nextIdx = Math.max(0, Math.min(Math.max(0, st.pages.length - 1), p.index + delta))
+      const nextIdx = Math.max(0, Math.min(Math.max(0, resolvePresPagesLen() - 1), p.index + delta))
       st.setPausedIndex(nextIdx, 0)
       onPushRef.current(nextIdx)
     }
@@ -66,27 +83,23 @@ export function NaixteLivePresenterDock({
       }
     }
 
-    const ch = openPresenterChannel(designId)
+    const ch = openPresenterChannel(presDesignId)
     if (ch) {
       ch.onmessage = (ev: MessageEvent<PresenterChannelMessage>) => {
         const msg = ev.data
-        if (!msg || msg.designId !== designId) return
+        if (!msg || msg.designId !== presDesignId) return
         if (msg.kind === 'AUDIENCE_NAV') {
-          const st = useEditorStore.getState()
-          const p = st.pausedPresentation
-          if (!p) return
-          const nextIdx = Math.max(0, Math.min(Math.max(0, st.pages.length - 1), p.index + msg.delta))
-          st.setPausedIndex(nextIdx, 0)
-          onPushRef.current(nextIdx)
-        } else if (msg.kind === 'AUDIENCE_PONG') {
-          onPushRef.current()
+          stepLiveAudience(msg.delta)
+        } else if (msg.kind === 'AUDIENCE_HELLO') {
+          const p = useEditorStore.getState().pausedPresentation
+          if (p?.liveSync) onPushRef.current()
         }
       }
-      postPresenterMessage(ch, { kind: 'AUDIENCE_PING', designId })
+      postPresenterMessage(ch, { kind: 'AUDIENCE_PING', designId: presDesignId })
     }
 
     const pingId = ch
-      ? window.setInterval(() => postPresenterMessage(ch, { kind: 'AUDIENCE_PING', designId }), 3000)
+      ? window.setInterval(() => postPresenterMessage(ch, { kind: 'AUDIENCE_PING', designId: presDesignId }), 3000)
       : null
 
     window.addEventListener('keydown', onKeyDown, true)
@@ -95,17 +108,17 @@ export function NaixteLivePresenterDock({
       window.removeEventListener('keydown', onKeyDown, true)
       ch?.close()
     }
-  }, [Boolean(paused), presentOpen, designId])
+  }, [Boolean(paused), presentOpen, presDesignId])
 
   if (!paused || presentOpen) return null
 
-  const liveIdx = Math.max(0, Math.min(paused.index, Math.max(0, pages.length - 1)))
-  const livePage = pages[liveIdx]
-  const ps = livePage ? pageSize(livePage, width, height) : { width, height }
+  const liveIdx = Math.max(0, Math.min(paused.index, Math.max(0, presPages.length - 1)))
+  const livePage = presPages[liveIdx]
+  const ps = livePage ? pageSize(livePage, presWidth, presHeight) : { width: presWidth, height: presHeight }
   const thumbW = Math.round(38 * (ps.width / Math.max(1, ps.height)))
 
   const moveAudience = (delta: -1 | 1) => {
-    const nextIdx = Math.max(0, Math.min(Math.max(0, pages.length - 1), liveIdx + delta))
+    const nextIdx = Math.max(0, Math.min(Math.max(0, presPages.length - 1), liveIdx + delta))
     setPausedIndex(nextIdx, 0)
     onPushSlide(nextIdx)
   }
@@ -130,7 +143,7 @@ export function NaixteLivePresenterDock({
           <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-300">
             <Radio size={12} className="text-emerald-400 animate-pulse shrink-0" />
             <span className="truncate">
-              PRESENTASI AKTIF · Layar Audience: Slide {liveIdx + 1}/{pages.length}
+              PRESENTASI AKTIF · Layar Audience: Slide {liveIdx + 1}/{presPages.length}
             </span>
           </div>
           <div className="text-[10px] text-white/60 truncate">
@@ -152,11 +165,11 @@ export function NaixteLivePresenterDock({
             <ChevronLeft size={14} />
           </button>
           <span className="px-2 text-[11px] font-mono font-bold text-emerald-200 tabular-nums">
-            Live {liveIdx + 1}/{pages.length}
+            Live {liveIdx + 1}/{presPages.length}
           </span>
           <button
             type="button"
-            disabled={liveIdx >= pages.length - 1}
+            disabled={liveIdx >= presPages.length - 1}
             onClick={() => moveAudience(1)}
             className="p-1 text-white/85 hover:text-white disabled:opacity-30 cursor-pointer"
             title="Slide Audience Berikutnya (PgDn)"
@@ -174,26 +187,28 @@ export function NaixteLivePresenterDock({
           Auto-Sync: {paused.liveSync ? 'ON' : 'OFF'}
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setPausedIndex(currentPage, 0)
-            onPushSlide(currentPage)
-            toast({ title: `Slide ${currentPage + 1} ditampilkan ke Layar Audience` })
-          }}
-          className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 px-2.5 py-1 text-[10.5px] font-semibold text-cyan-200 cursor-pointer"
-          title="Tayangkan slide yang sedang diedit ke Monitor 2"
-        >
-          <Send size={11} /> Kirim Slide {currentPage + 1}
-        </button>
+        {isEditingPresentedDoc && (
+          <button
+            type="button"
+            onClick={() => {
+              setPausedIndex(currentPage, 0)
+              onPushSlide(currentPage)
+              toast({ title: `Slide ${currentPage + 1} ditampilkan ke Layar Audience` })
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 px-2.5 py-1 text-[10.5px] font-semibold text-cyan-200 cursor-pointer"
+            title="Tayangkan slide yang sedang diedit ke Monitor 2"
+          >
+            <Send size={11} /> Kirim Slide {currentPage + 1}
+          </button>
+        )}
       </div>
 
       {/* Right: Re-open Monitor 2, Console Penuh, End */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {designId && (
+        {presDesignId && (
           <button
             type="button"
-            onClick={() => openAudienceWindow(designId, liveIdx)}
+            onClick={() => openAudienceWindow(presDesignId, liveIdx)}
             className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 hover:text-white cursor-pointer"
             title="Buka ulang jendela Monitor 2"
           >
@@ -210,9 +225,9 @@ export function NaixteLivePresenterDock({
         <button
           type="button"
           onClick={() => {
-            if (designId) {
-              const ch = openPresenterChannel(designId)
-              postPresenterMessage(ch, { kind: 'CLOSE_AUDIENCE', designId })
+            if (presDesignId) {
+              const ch = openPresenterChannel(presDesignId)
+              postPresenterMessage(ch, { kind: 'CLOSE_AUDIENCE', designId: presDesignId })
               ch?.close()
             }
             endPresentationSession()

@@ -3,6 +3,7 @@ import { getSessionUser } from '@/lib/auth/session'
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { rateLimit } from '@/lib/ai/provider'
 import { listUserProviders, validateUserProvider, saveUserProvider, updateUserProvider, deleteUserProvider } from '@/lib/ai/byok'
+import { resolvePublicHost } from '@/lib/mcp/ssrf-guard'
 import { withLogging } from '@/lib/observability'
 
 export const runtime = 'nodejs'
@@ -47,6 +48,13 @@ async function __naixte_post(req: NextRequest) {
     const body = await req.json().catch(() => null)
     const check = validateUserProvider(body)
     if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400 })
+    if (process.env.NAIXTE_ALLOW_LOCAL_BYOK !== '1') {
+      try {
+        await resolvePublicHost(new URL(check.value.baseUrl).hostname)
+      } catch (e) {
+        return NextResponse.json({ error: e instanceof Error ? e.message : 'Base URL host is blocked.' }, { status: 400 })
+      }
+    }
     const saved = await saveUserProvider(user.id, check.value)
     if (!saved.ok) return NextResponse.json({ error: saved.error }, { status: 400 })
     return NextResponse.json({ provider: saved.value }, { status: 201 })
@@ -73,8 +81,15 @@ async function __naixte_put(req: NextRequest) {
       return NextResponse.json({ error: 'Provider id is required.' }, { status: 400 })
     }
     // The edit path may omit the apiKey — the stored key is kept then.
-    const check = validateUserProvider(body)
+    const check = validateUserProvider(body, { allowEmptyApiKey: true })
     if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400 })
+    if (process.env.NAIXTE_ALLOW_LOCAL_BYOK !== '1') {
+      try {
+        await resolvePublicHost(new URL(check.value.baseUrl).hostname)
+      } catch (e) {
+        return NextResponse.json({ error: e instanceof Error ? e.message : 'Base URL host is blocked.' }, { status: 400 })
+      }
+    }
     const saved = await updateUserProvider(user.id, body.id, check.value)
     if (!saved.ok) return NextResponse.json({ error: saved.error }, { status: 404 })
     return NextResponse.json({ provider: saved.value })

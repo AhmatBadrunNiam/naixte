@@ -38,6 +38,18 @@ export default function AudienceDisplayPage() {
   const [connected, setConnected] = useState(false)
   const [isFs, setIsFs] = useState(false)
   const [hudVisible, setHudVisible] = useState(true)
+  const [loadError, setLoadError] = useState<{ designId: string; message: string } | null>(null)
+  const lastPagesVersionRef = useRef<number | null>(null)
+  const connectedRef = useRef(false)
+  const blankModeRef = useRef<BlankMode>('none')
+
+  useEffect(() => {
+    connectedRef.current = connected
+  }, [connected])
+
+  useEffect(() => {
+    blankModeRef.current = blankMode
+  }, [blankMode])
 
   const [frozenSnapshot, setFrozenSnapshot] = useState<{
     pages: PageData[]
@@ -60,14 +72,39 @@ export default function AudienceDisplayPage() {
     if (!designId) return
     let cancelled = false
     void fetch(`/api/designs/${encodeURIComponent(designId)}`, { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
+      .then(async (r) => {
+        if (!r.ok) {
+          throw new Error(r.status === 404 ? 'Desain tidak ditemukan atau tidak dapat diakses.' : `Gagal memuat desain (HTTP ${r.status}).`)
+        }
+        return r.json()
+      })
       .then((d) => {
-        if (cancelled || !d || !Array.isArray(d.pages)) return
-        setPages((prev) => (prev.length ? prev : d.pages))
+        if (cancelled) return
+        const rawPages = Array.isArray(d?.pages)
+          ? d.pages
+          : typeof d?.pages === 'string'
+            ? (() => {
+                try {
+                  const parsed = JSON.parse(d.pages)
+                  return Array.isArray(parsed) ? parsed : []
+                } catch {
+                  return []
+                }
+              })()
+            : []
+        if (!rawPages.length) {
+          setLoadError({ designId, message: 'Desain ini belum memiliki slide untuk ditampilkan.' })
+          return
+        }
+        setLoadError(null)
+        setPages((prev) => (prev.length ? prev : rawPages))
         setWidth(Number(d.width) || 1920)
         setHeight(Number(d.height) || 1080)
       })
-      .catch(() => {})
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setLoadError({ designId, message: err instanceof Error ? err.message : 'Gagal memuat desain.' })
+      })
     return () => {
       cancelled = true
     }
@@ -84,7 +121,7 @@ export default function AudienceDisplayPage() {
     const ch = openPresenterChannel(designId)
     if (!ch) return
 
-    postPresenterMessage(ch, { kind: 'AUDIENCE_PONG', designId })
+    postPresenterMessage(ch, { kind: 'AUDIENCE_HELLO', designId })
 
     ch.onmessage = (ev: MessageEvent<PresenterChannelMessage>) => {
       const msg = ev.data
@@ -105,13 +142,43 @@ export default function AudienceDisplayPage() {
       if (msg.kind === 'SYNC_STATE') {
         setConnected(true)
         if (msg.blankMode === 'frozen') {
-          setFrozenSnapshot((prev) => prev ?? (latestLiveRef.current.pages.length ? latestLiveRef.current : null))
+          setFrozenSnapshot((prev) => {
+            if (prev) return prev
+            if (latestLiveRef.current.pages.length) return latestLiveRef.current
+            if (Array.isArray(msg.pages) && msg.pages.length) {
+              return {
+                pages: msg.pages,
+                index: msg.index,
+                fromIndex: msg.fromIndex,
+                step: msg.step,
+                playKey: msg.playKey,
+                withTransition: false,
+              }
+            }
+            return null
+          })
+          if (!latestLiveRef.current.pages.length && Array.isArray(msg.pages) && msg.pages.length) {
+            setPages(msg.pages)
+            setLoadError(null)
+          }
+          if (Number.isFinite(msg.width)) setWidth(msg.width)
+          if (Number.isFinite(msg.height)) setHeight(msg.height)
           setBlankMode('frozen')
           return
         }
         setFrozenSnapshot(null)
         setBlankMode(msg.blankMode)
-        if (Array.isArray(msg.pages) && msg.pages.length) setPages(msg.pages)
+        if (Array.isArray(msg.pages) && msg.pages.length) {
+          const sameVersion =
+            typeof msg.pagesVersion === 'number' &&
+            lastPagesVersionRef.current === msg.pagesVersion &&
+            latestLiveRef.current.pages.length === msg.pages.length
+          if (!sameVersion) {
+            lastPagesVersionRef.current = typeof msg.pagesVersion === 'number' ? msg.pagesVersion : null
+            setPages(msg.pages)
+          }
+          setLoadError(null)
+        }
         if (Number.isFinite(msg.width)) setWidth(msg.width)
         if (Number.isFinite(msg.height)) setHeight(msg.height)
         setIndex(msg.index)
@@ -136,13 +203,25 @@ export default function AudienceDisplayPage() {
 
   // Presenter remote / clicker navigation directly on Monitor 2 (keeps working even while Operator edits!)
   const sendAudienceNav = (delta: -1 | 1) => {
-    setIndex((prev) => Math.max(0, Math.min(Math.max(0, pages.length - 1), prev + delta)))
-    if (!designId) return
-    const ch = openPresenterChannel(designId)
-    if (ch) {
-      postPresenterMessage(ch, { kind: 'AUDIENCE_NAV', designId, delta })
-      ch.close()
+    if (blankModeRef.current === 'frozen') return
+    if (connectedRef.current && designId) {
+      const ch = openPresenterChannel(designId)
+      if (ch) {
+        postPresenterMessage(ch, { kind: 'AUDIENCE_NAV', designId, delta })
+        ch.close()
+      }
+      return
     }
+    setIndex((prev) => {
+      const nextIdx = Math.max(0, Math.min(Math.max(0, pages.length - 1), prev + delta))
+      if (nextIdx !== prev) {
+        setFromIndex(prev)
+        setStep(0)
+        setInkStrokes([])
+        setPlayKey((k) => k + 1)
+      }
+      return nextIdx
+    })
   }
   const navFnRef = useRef(sendAudienceNav)
   useEffect(() => {
@@ -261,6 +340,13 @@ export default function AudienceDisplayPage() {
               />
             )}
           </div>
+        </div>
+      ) : loadError && loadError.designId === designId ? (
+        <div className="h-full w-full flex flex-col items-center justify-center text-white/80 gap-3 px-6 text-center">
+          <p className="text-sm font-medium">{loadError.message}</p>
+          <p className="text-xs text-white/50">
+            Menunggu sinkronisasi dari Console Presenter, atau muat ulang setelah masuk ke NAIXTE.
+          </p>
         </div>
       ) : (
         <div className="h-full w-full flex flex-col items-center justify-center text-white/70 gap-3">

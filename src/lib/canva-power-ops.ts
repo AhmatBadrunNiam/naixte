@@ -1594,10 +1594,15 @@ export function computeFullResCropGeometry(
     renderSrcH = Math.max(1, Math.round(desiredW / ratio))
   }
 
-  const fx = Math.max(0, Math.min(0.99, norm.fx))
-  const fy = Math.max(0, Math.min(0.99, norm.fy))
-  const fw = Math.max(0.01, Math.min(1 - fx, norm.fw))
-  const fh = Math.max(0.01, Math.min(1 - fy, norm.fh))
+  const rawFx = Number.isFinite(norm.fx) ? norm.fx : 0
+  const rawFy = Number.isFinite(norm.fy) ? norm.fy : 0
+  const rawFw = Number.isFinite(norm.fw) ? norm.fw : 1
+  const rawFh = Number.isFinite(norm.fh) ? norm.fh : 1
+
+  const fx = Math.max(0, Math.min(0.99, rawFx))
+  const fy = Math.max(0, Math.min(0.99, rawFy))
+  const fw = Math.max(0.01, Math.min(1 - fx, rawFw))
+  const fh = Math.max(0.01, Math.min(1 - fy, rawFh))
 
   const cropX = Math.max(0, Math.round(fx * renderSrcW))
   const cropY = Math.max(0, Math.round(fy * renderSrcH))

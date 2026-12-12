@@ -16,6 +16,15 @@ export interface ExtractedPdfResult {
   pages: PageData[]
 }
 
+function isRecoverablePythonLaunchError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { code?: unknown; killed?: unknown; signal?: unknown; stderr?: unknown; message?: unknown }
+  if (e.killed || e.signal) return false
+  if (e.code === 'ENOENT' || e.code === 9009) return true
+  const text = `${String(e.stderr ?? '')}\n${String(e.message ?? '')}`
+  return /ModuleNotFoundError|No module named ['"]fitz['"]|Python was not found|not recognized as an internal or external command/i.test(text)
+}
+
 export async function runPdfExtractorFromFile(tmpPath: string): Promise<ExtractedPdfResult> {
   const scriptPath = join(process.cwd(), 'scripts', 'naixte_pdf_extract.py')
   const pyBins = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python']
@@ -30,8 +39,12 @@ export async function runPdfExtractorFromFile(tmpPath: string): Promise<Extracte
       })
       const parsed = JSON.parse(stdout) as ExtractedPdfResult
       if (parsed && Array.isArray(parsed.pages)) return parsed
+      throw new Error('Invalid JSON output from PyMuPDF extractor')
     } catch (err) {
       lastErr = err
+      if (!isRecoverablePythonLaunchError(err)) {
+        throw err
+      }
     }
   }
   throw lastErr ?? new Error('Python PyMuPDF extractor failed')

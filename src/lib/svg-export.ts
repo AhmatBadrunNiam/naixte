@@ -37,6 +37,7 @@ import { layoutRichLines, normalizeSpans } from '@/lib/rich-text'
 import { capGeometry, resolveConnectorGeometry, strokeDashArray } from '@/lib/connectors'
 import type { PluginElement } from '@/lib/types'
 import { getRenderEntry, renderKey } from '@/lib/plugins/renderer-cache'
+import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
 import { isMaskShape, maskPolygon, polygonPoints as shapePolygonPoints, starPointsEx, ptsToSvg, scalePts, stretchPts } from '@/lib/shapes'
 import { fitFontSize } from '@/lib/text-fit'
 import { layoutListLines } from '@/lib/list-text'
@@ -66,7 +67,7 @@ function svgShapeLabel(s: ShapeElement, rotCx?: number, rotCy?: number): string 
   const tspans = lines
     .map((line, i) => `<tspan x="${cx.toFixed(1)}" y="${(startY + i * lh).toFixed(1)}">${esc(line)}</tspan>`)
     .join('')
-  return `  <text font-family="${esc(s.fontFamily ?? 'Poppins')}, sans-serif" font-size="${fs}" font-weight="${s.bold ? '700' : '400'}" fill="${s.textColor ?? '#1F2226'}" text-anchor="middle" dominant-baseline="central"${opacityAttr(s)}${rot}>${tspans}</text>`
+  return `  <text font-family="${esc(s.fontFamily ?? 'Poppins')}, sans-serif" font-size="${fs}" font-weight="${s.bold ? '700' : '400'}" fill="${esc(s.textColor ?? '#1F2226')}" text-anchor="middle" dominant-baseline="central"${opacityAttr(s)}${rot}>${tspans}</text>`
 }
 
 export function safeHref(src: string): string | null {
@@ -87,8 +88,20 @@ function collectMediaSrcs(pages: { elements: unknown[] }[]): Set<string> {
   const srcs = new Set<string>()
   const walk = (value: unknown): void => {
     if (value && typeof value === 'object') {
-      const v = value as { src?: unknown; children?: unknown[]; elements?: unknown[] }
+      const v = value as {
+        src?: unknown
+        background?: { type?: unknown; src?: unknown } | null
+        imageFill?: { src?: unknown } | null
+        children?: unknown[]
+        elements?: unknown[]
+      }
       if (typeof v.src === 'string' && v.src.startsWith('/api/media/')) srcs.add(v.src)
+      if (v.background?.type === 'image' && typeof v.background.src === 'string' && v.background.src.startsWith('/api/media/')) {
+        srcs.add(v.background.src)
+      }
+      if (v.imageFill && typeof v.imageFill.src === 'string' && v.imageFill.src.startsWith('/api/media/')) {
+        srcs.add(v.imageFill.src)
+      }
       for (const key of ['children', 'elements'] as const) {
         if (Array.isArray(v[key])) v[key]!.forEach(walk)
       }
@@ -127,8 +140,20 @@ export async function inlineMediaImages<T extends { elements: unknown[] }>(pages
   if (!dataUrl.size) return pages
   const rewrite = (value: unknown): void => {
     if (value && typeof value === 'object') {
-      const v = value as { src?: string; children?: unknown[]; elements?: unknown[] }
+      const v = value as {
+        src?: string
+        background?: { type?: unknown; src?: string } | null
+        imageFill?: { src?: string } | null
+        children?: unknown[]
+        elements?: unknown[]
+      }
       if (typeof v.src === 'string' && dataUrl.has(v.src)) v.src = dataUrl.get(v.src)!
+      if (v.background?.type === 'image' && typeof v.background.src === 'string' && dataUrl.has(v.background.src)) {
+        v.background.src = dataUrl.get(v.background.src)!
+      }
+      if (v.imageFill && typeof v.imageFill.src === 'string' && dataUrl.has(v.imageFill.src)) {
+        v.imageFill.src = dataUrl.get(v.imageFill.src)!
+      }
       for (const key of ['children', 'elements'] as const) {
         if (Array.isArray(v[key])) v[key]!.forEach(rewrite)
       }
@@ -457,7 +482,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
           decor ? `text-decoration="${decor}"` : '',
           t.letterSpacing ? `letter-spacing="${t.letterSpacing}"` : '',
           rtl ? `direction="rtl"` : '',
-          `fill="${fill}"`,
+          `fill="${esc(fill)}"`,
           opacityAttr(t),
           shadowAttrs(t, ctx),
         ]
@@ -505,7 +530,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
           `font-style="${t.italic ? 'italic' : 'normal'}"`,
           decor ? `text-decoration="${decor}"` : '',
           t.letterSpacing ? `letter-spacing="${t.letterSpacing}"` : '',
-          `fill="${fill}"`,
+          `fill="${esc(fill)}"`,
           opacityAttr(t),
           shadowAttrs(t, ctx),
         ]
@@ -538,7 +563,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         t.letterSpacing ? `letter-spacing="${t.letterSpacing}"` : '',
         rtl ? `direction="rtl"` : '',
         `text-anchor="${anchor}"`,
-        `fill="${fill}"`,
+        `fill="${esc(fill)}"`,
         opacityAttr(t),
         shadowAttrs(t, ctx),
       ]
@@ -558,11 +583,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       if (s.imageFill?.src) {
         const rxAttr = s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''
         const clipInner = `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} />`
-        const baseFill = gradFill && gradFill !== 'transparent' ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="${gradFill}" />` : ''
-        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr} />` : ''
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="${esc(gradFill)}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${rxAttr} fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} />` : ''
         return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, s.x, s.y)
       }
-      const shapeSvg = `  <rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''}${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
+      const shapeSvg = `  <rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}"${s.cornerRadius ? ` rx="${s.cornerRadius}"` : ''}${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s)}` : shapeSvg
     }
 
@@ -575,11 +600,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
       if (s.imageFill?.src) {
         const clipInner = `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" />`
-        const baseFill = gradFill && gradFill !== 'transparent' ? `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" fill="${gradFill}" />` : ''
-        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr} />` : ''
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" fill="${esc(gradFill)}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} />` : ''
         return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, cx, cy, cx, cy)
       }
-      const shapeSvg = `  <ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
+      const shapeSvg = `  <ellipse cx="${cx}" cy="${cy}" rx="${s.width / 2}" ry="${s.height / 2}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s, cx, cy)}` : shapeSvg
     }
 
@@ -591,11 +616,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       const dashAttr = dash ? ` stroke-dasharray="${dash.join(' ')}"` : ''
       if (s.imageFill?.src) {
         const clipInner = `<polygon points="${pts}" />`
-        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${pts}" fill="${gradFill}" />` : ''
-        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${pts}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${pts}" fill="${esc(gradFill)}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${pts}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
         return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, s.x, s.y)
       }
-      const shapeSvg = `  <polygon points="${pts}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
+      const shapeSvg = `  <polygon points="${pts}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${s.x} ${s.y})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s)}` : shapeSvg
     }
 
@@ -611,11 +636,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       if (s.imageFill?.src) {
         const ptsStr = ptsToSvg(pts)
         const clipInner = `<polygon points="${ptsStr}" />`
-        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${ptsStr}" fill="${gradFill}" />` : ''
-        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${ptsStr}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${ptsStr}" fill="${esc(gradFill)}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${ptsStr}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
         return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, cx, cy, cx, cy)
       }
-      const shapeSvg = `  <polygon points="${ptsToSvg(pts)}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
+      const shapeSvg = `  <polygon points="${ptsToSvg(pts)}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s, cx, cy)}` : shapeSvg
     }
 
@@ -631,11 +656,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       if (s.imageFill?.src) {
         const ptsStr = ptsToSvg(pts)
         const clipInner = `<polygon points="${ptsStr}" />`
-        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${ptsStr}" fill="${gradFill}" />` : ''
-        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${ptsStr}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<polygon points="${ptsStr}" fill="${esc(gradFill)}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<polygon points="${ptsStr}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr} />` : ''
         return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, cx, cy, cx, cy)
       }
-      const shapeSvg = `  <polygon points="${ptsToSvg(pts)}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
+      const shapeSvg = `  <polygon points="${ptsToSvg(pts)}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linejoin="round"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase ? ` transform="rotate(${s.rotation} ${cx} ${cy})"` : ''} />`
       return s.text ? `${shapeSvg}\n${svgShapeLabel(s, cx, cy)}` : shapeSvg
     }
 
@@ -652,11 +677,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       if (s.imageFill?.src) {
         const dAtPos = transformPathDataToPixels(sanitizePathData(s.pathData), s.x, s.y, sx, sy)
         const clipInner = `<path d="${dAtPos}" />`
-        const baseFill = gradFill && gradFill !== 'transparent' ? `<path d="${dAtPos}" fill="${gradFill}" />` : ''
-        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<path d="${dAtPos}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr} />` : ''
+        const baseFill = gradFill && gradFill !== 'transparent' ? `<path d="${dAtPos}" fill="${esc(gradFill)}" />` : ''
+        const strokeTop = s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? `<path d="${dAtPos}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr} />` : ''
         return svgPowerClipShape(s, clipInner, baseFill, strokeTop, ctx, s.x, s.y)
       }
-      return `  <path d="${d}" transform="translate(${s.x} ${s.y})${s.rotation ? ` rotate(${s.rotation} 0 0)` : ''}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}` : ''} fill="${gradFill}"${opacityAttr(s)}${shadowAttrs(s, ctx)} />`
+      return `  <path d="${d}" transform="translate(${s.x} ${s.y})${s.rotation ? ` rotate(${s.rotation} 0 0)` : ''}"${s.stroke && s.stroke !== 'transparent' && s.strokeWidth ? ` stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}` : ''} fill="${esc(gradFill)}"${opacityAttr(s)}${shadowAttrs(s, ctx)} />`
     }
 
     case 'line': {
@@ -669,7 +694,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         const cx = l.x + geom.controlPoint.x
         const cy = l.y + geom.controlPoint.y
         parts.push(
-          `  <path d="M ${geom.x1} ${geom.y1} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${geom.x2} ${geom.y2}" fill="none" stroke="${l.stroke}" stroke-width="${l.strokeWidth}" stroke-linecap="round"${dashAttr}${opacityAttr(l)} />`
+          `  <path d="M ${geom.x1} ${geom.y1} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${geom.x2} ${geom.y2}" fill="none" stroke="${esc(l.stroke)}" stroke-width="${l.strokeWidth}" stroke-linecap="round"${dashAttr}${opacityAttr(l)} />`
         )
       } else if (geom.points.length > 4) {
         const pts: string[] = []
@@ -677,13 +702,13 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
           pts.push(`${(l.x + geom.points[i]).toFixed(1)},${(l.y + geom.points[i + 1]).toFixed(1)}`)
         }
         parts.push(
-          `  <polyline points="${pts.join(' ')}" fill="none" stroke="${l.stroke}" stroke-width="${l.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}${opacityAttr(l)}${rot} />`
+          `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(l.stroke)}" stroke-width="${l.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}${opacityAttr(l)}${rot} />`
         )
       } else {
         const ex = l.x + (geom.points[2] ?? 12)
         const ey = l.y + (geom.points[3] ?? 0)
         parts.push(
-          `  <line x1="${l.x}" y1="${l.y}" x2="${ex}" y2="${ey}" stroke="${l.stroke}" stroke-width="${l.strokeWidth}" stroke-linecap="round"${dashAttr}${opacityAttr(l)}${rot} />`
+          `  <line x1="${l.x}" y1="${l.y}" x2="${ex}" y2="${ey}" stroke="${esc(l.stroke)}" stroke-width="${l.strokeWidth}" stroke-linecap="round"${dashAttr}${opacityAttr(l)}${rot} />`
         )
       }
       const endX = geom.points[geom.points.length - 2] ?? 0
@@ -697,19 +722,19 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         if (c.kind === 'polygon') {
           const pts: string[] = []
           for (let i = 0; i + 1 < c.points.length; i += 2) pts.push(`${c.points[i].toFixed(1)},${c.points[i + 1].toFixed(1)}`)
-          parts.push(`  <polygon points="${pts.join(' ')}" fill="${l.stroke}"${opacityAttr(l)}${rot} />`)
+          parts.push(`  <polygon points="${pts.join(' ')}" fill="${esc(l.stroke)}"${opacityAttr(l)}${rot} />`)
         } else if (c.kind === 'polyline') {
           const pts: string[] = []
           for (let i = 0; i + 1 < c.points.length; i += 2) pts.push(`${c.points[i].toFixed(1)},${c.points[i + 1].toFixed(1)}`)
-          parts.push(`  <polyline points="${pts.join(' ')}" fill="none" stroke="${l.stroke}" stroke-width="${l.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${opacityAttr(l)}${rot} />`)
+          parts.push(`  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(l.stroke)}" stroke-width="${l.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${opacityAttr(l)}${rot} />`)
         } else {
-          parts.push(`  <circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${c.r.toFixed(1)}" fill="${l.stroke}"${opacityAttr(l)}${rot} />`)
+          parts.push(`  <circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${c.r.toFixed(1)}" fill="${esc(l.stroke)}"${opacityAttr(l)}${rot} />`)
         }
       }
       if (l.label) {
         const fs = l.labelSize ?? 16
         parts.push(
-          `  <text x="${(l.x + geom.mid.x).toFixed(1)}" y="${(l.y + geom.mid.y).toFixed(1)}" font-family="Poppins, sans-serif" font-size="${fs}" font-weight="700" fill="${l.labelColor ?? l.stroke}" text-anchor="middle" dominant-baseline="central">${esc(l.label)}</text>`
+          `  <text x="${(l.x + geom.mid.x).toFixed(1)}" y="${(l.y + geom.mid.y).toFixed(1)}" font-family="Poppins, sans-serif" font-size="${fs}" font-weight="700" fill="${esc(l.labelColor ?? l.stroke)}" text-anchor="middle" dominant-baseline="central">${esc(l.label)}</text>`
         )
       }
       return parts.join('\n')
@@ -722,7 +747,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       for (let i = 0; i + 1 < s.points.length; i += 2) {
         pts.push(`${(s.x + s.points[i]).toFixed(1)},${(s.y + s.points[i + 1]).toFixed(1)}`)
       }
-      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${opacityAttr(s)} />`
+      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${opacityAttr(s)} />`
     }
 
     case 'image': {
@@ -773,14 +798,17 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       // v0.22 sticker packs: authored vector stickers nest inline —
       // the exported file stays vector (same approach as plugin SVGs)
       if (sk.svg) {
-        const open = /^<svg[^>]*>/.exec(sk.svg)
-        const end = sk.svg.lastIndexOf('</svg>')
-        if (open && end > open[0].length) {
-          const inner = sk.svg.slice(open[0].length, end)
-          const attrs = open[0]
-            .slice(4, -1)
-            .replace(/\s(?:x|y|width|height)\s*=\s*(?:"[^"]*"|'[^']*')/g, '')
-          return `  <svg${attrs} x="${sk.x}" y="${sk.y}" width="${sk.width}" height="${sk.height}"${opacityAttr(sk)}${transformBase ? ` transform="rotate(${sk.rotation} ${cx} ${cy})"` : ''}>${inner}</svg>`
+        const checked = sanitizePluginSvg(sk.svg.trim())
+        if (checked.ok) {
+          const open = /^<svg[^>]*>/.exec(checked.svg)
+          const end = checked.svg.lastIndexOf('</svg>')
+          if (open && end > open[0].length) {
+            const inner = checked.svg.slice(open[0].length, end)
+            const attrs = open[0]
+              .slice(4, -1)
+              .replace(/\s(?:x|y|width|height)\s*=\s*(?:"[^"]*"|'[^']*')/g, '')
+            return `  <svg${attrs} x="${sk.x}" y="${sk.y}" width="${sk.width}" height="${sk.height}"${opacityAttr(sk)}${transformBase ? ` transform="rotate(${sk.rotation} ${cx} ${cy})"` : ''}>${inner}</svg>`
+          }
         }
       }
       return `  <text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="central" font-size="${sk.fontSize}" font-family="'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif"${opacityAttr(sk)}${transformBase ? ` transform="rotate(${sk.rotation} ${cx} ${cy})"` : ''}>${esc(sk.char)}</text>`
@@ -835,11 +863,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         const y = tb.y + r * geo.rowH
         const w = geo.colW[c]
         const h = geo.rowH
-        parts.push(`  <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}"${cellFill !== 'transparent' ? ` fill="${cellFill}"` : ' fill="none"'} stroke="${tb.borderColor}" stroke-width="${tb.borderWidth}" />`)
+        parts.push(`  <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}"${cellFill !== 'transparent' ? ` fill="${esc(cellFill)}"` : ' fill="none"'} stroke="${esc(tb.borderColor)}" stroke-width="${tb.borderWidth}" />`)
         if (cell.text) {
           const textColor = isHeader ? (tb.headerTextColor ?? '#FFFFFF') : tb.textColor
           const baseline = y + h / 2 + tb.fontSize * 0.35
-          parts.push(`  <text x="${(x + 10).toFixed(1)}" y="${baseline.toFixed(1)}" font-family="${esc(tb.fontFamily)}" font-size="${tb.fontSize}" font-weight="${cell.bold || isHeader ? 700 : 400}" fill="${textColor}">${esc(cell.text)}</text>`)
+          parts.push(`  <text x="${(x + 10).toFixed(1)}" y="${baseline.toFixed(1)}" font-family="${esc(tb.fontFamily)}" font-size="${tb.fontSize}" font-weight="${cell.bold || isHeader ? 700 : 400}" fill="${esc(textColor)}">${esc(cell.text)}</text>`)
         }
       }
       const transform = tb.rotation ? ` transform="rotate(${tb.rotation} ${tb.x} ${tb.y})"` : ''
@@ -865,7 +893,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         content = `  <image href="${esc(href)}" x="${dx.toFixed(1)}" y="${dy.toFixed(1)}" width="${dw.toFixed(1)}" height="${dh.toFixed(1)}" clip-path="url(#${clipId})" preserveAspectRatio="none" />`
       } else {
         // empty frame placeholder — tinted shape + dashed outline
-        content = `  <path transform="translate(${fr.x} ${fr.y})" d="${d}" fill="${fr.fill}" fill-opacity="0.16" stroke="rgba(255,255,255,0.85)" stroke-width="2" stroke-dasharray="8 6" />`
+        content = `  <path transform="translate(${fr.x} ${fr.y})" d="${d}" fill="${esc(fr.fill)}" fill-opacity="0.16" stroke="rgba(255,255,255,0.85)" stroke-width="2" stroke-dasharray="8 6" />`
       }
       const open = `<g${rotate}${opacityAttr(fr)}${shadowAttrs(fr, ctx)}>`
       return `${open}\n${content}\n  </g>`
@@ -880,16 +908,16 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       for (const p of chartPrimitives(ch)) {
         switch (p.kind) {
           case 'rect':
-            parts.push(`  <rect x="${f(p.x)}" y="${f(p.y)}" width="${f(p.w)}" height="${f(p.h)}"${p.r ? ` rx="${f(p.r)}"` : ''} fill="${p.fill}"${p.stroke ? ` stroke="${p.stroke}" stroke-width="${f(p.strokeWidth ?? 1)}"` : ''} />`)
+            parts.push(`  <rect x="${f(p.x)}" y="${f(p.y)}" width="${f(p.w)}" height="${f(p.h)}"${p.r ? ` rx="${f(p.r)}"` : ''} fill="${esc(p.fill)}"${p.stroke ? ` stroke="${esc(p.stroke)}" stroke-width="${f(p.strokeWidth ?? 1)}"` : ''} />`)
             break
           case 'line':
-            parts.push(`  <line x1="${f(p.x1)}" y1="${f(p.y1)}" x2="${f(p.x2)}" y2="${f(p.y2)}" stroke="${p.stroke}" stroke-width="${f(p.width)}"${p.dash ? ` stroke-dasharray="${p.dash.join(' ')}"` : ''} />`)
+            parts.push(`  <line x1="${f(p.x1)}" y1="${f(p.y1)}" x2="${f(p.x2)}" y2="${f(p.y2)}" stroke="${esc(p.stroke)}" stroke-width="${f(p.width)}"${p.dash ? ` stroke-dasharray="${p.dash.join(' ')}"` : ''} />`)
             break
           case 'polyline':
-            parts.push(`  <polyline points="${p.points.map(f).join(' ')}" fill="none" stroke="${p.stroke}" stroke-width="${f(p.width)}" stroke-linecap="round" stroke-linejoin="round" />`)
+            parts.push(`  <polyline points="${p.points.map(f).join(' ')}" fill="none" stroke="${esc(p.stroke)}" stroke-width="${f(p.width)}" stroke-linecap="round" stroke-linejoin="round" />`)
             break
           case 'circle':
-            parts.push(`  <circle cx="${f(p.cx)}" cy="${f(p.cy)}" r="${f(p.r)}" fill="${p.fill}"${p.stroke ? ` stroke="${p.stroke}" stroke-width="${f(p.strokeWidth ?? 1)}"` : ''} />`)
+            parts.push(`  <circle cx="${f(p.cx)}" cy="${f(p.cy)}" r="${f(p.r)}" fill="${esc(p.fill)}"${p.stroke ? ` stroke="${esc(p.stroke)}" stroke-width="${f(p.strokeWidth ?? 1)}"` : ''} />`)
             break
           case 'arc': {
             // annular sector path (clockwise in the y-down system)
@@ -902,11 +930,11 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
             const x3 = p.cx + p.rIn * Math.cos(p.a0)
             const y3 = p.cy + p.rIn * Math.sin(p.a0)
             const large = p.a1 - p.a0 > Math.PI ? 1 : 0
-            parts.push(`  <path d="M ${f(x0)} ${f(y0)} A ${f(p.rOut)} ${f(p.rOut)} 0 ${large} 1 ${f(x1)} ${f(y1)} L ${f(x2)} ${f(y2)} A ${f(p.rIn)} ${f(p.rIn)} 0 ${large} 0 ${f(x3)} ${f(y3)} Z" fill="${p.fill}" />`)
+            parts.push(`  <path d="M ${f(x0)} ${f(y0)} A ${f(p.rOut)} ${f(p.rOut)} 0 ${large} 1 ${f(x1)} ${f(y1)} L ${f(x2)} ${f(y2)} A ${f(p.rIn)} ${f(p.rIn)} 0 ${large} 0 ${f(x3)} ${f(y3)} Z" fill="${esc(p.fill)}" />`)
             break
           }
           case 'text':
-            parts.push(`  <text x="${f(p.x)}" y="${f(p.y)}" font-family="${esc(p.family)}" font-size="${f(p.size)}"${p.bold ? ' font-weight="700"' : ''} fill="${p.fill}" text-anchor="${p.anchor}">${esc(p.text)}</text>`)
+            parts.push(`  <text x="${f(p.x)}" y="${f(p.y)}" font-family="${esc(p.family)}" font-size="${f(p.size)}"${p.bold ? ' font-weight="700"' : ''} fill="${esc(p.fill)}" text-anchor="${p.anchor}">${esc(p.text)}</text>`)
             break
         }
       }
@@ -933,7 +961,7 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         ctx.defs.push(`  <clipPath id="${clipId}"><path d="${bandPath}" /></clipPath>`)
         parts.push(`  <image href="${esc(thumb)}" x="${x}" y="${y}" width="${w}" height="${bandH}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})" />`)
       } else {
-        parts.push(`  <path d="${bandPath}" fill="${em.tint}" fill-opacity="0.28" />`)
+        parts.push(`  <path d="${bandPath}" fill="${esc(em.tint)}" fill-opacity="0.28" />`)
       }
       // icon glyph
       if (em.kind === 'youtube') {
