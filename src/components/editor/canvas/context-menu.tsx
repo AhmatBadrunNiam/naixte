@@ -62,9 +62,9 @@ export function CanvasContextMenu({ state, onClose }: { state: ContextMenuState;
     const el = ref.current
     if (!el) return
     const rect = el.getBoundingClientRect()
-    const pad = 8
-    const left = Math.max(pad, Math.min(state.x, window.innerWidth - rect.width - pad))
-    const top = Math.max(pad, Math.min(state.y, window.innerHeight - rect.height - pad))
+    const pad = 12
+    const left = Math.max(pad, Math.floor(Math.min(state.x, window.innerWidth - rect.width - pad)))
+    const top = Math.max(pad, Math.floor(Math.min(state.y, window.innerHeight - rect.height - pad)))
     setPos((prev) => (prev.left === left && prev.top === top ? prev : { left, top }))
   }, [state.x, state.y, state.kind])
 
@@ -213,7 +213,7 @@ export function CanvasContextMenu({ state, onClose }: { state: ContextMenuState;
   return (
     <div
       ref={ref}
-      className="cv-menu max-h-[calc(100vh-16px)] overflow-y-auto cv-scroll-dark"
+      className="cv-menu max-h-[calc(100vh-24px)] overflow-y-auto cv-scroll-dark"
       style={{ left: pos.left, top: pos.top }}
       role="menu"
       aria-label="Context menu"

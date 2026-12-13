@@ -74,6 +74,12 @@ export function QuickInsertPalette() {
   const [activeIdx, setActiveIdx] = useState(0)
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
 
+  const closePalette = () => {
+    setQuery('')
+    setActiveIdx(0)
+    setOpen(false)
+  }
+
   const commands = useMemo<PaletteCommand[]>(() => {
     const hasSel = selectedIds.length > 0
     const multiSel = selectedIds.length >= 2
@@ -280,16 +286,14 @@ export function QuickInsertPalette() {
     } else {
       entry.run()
     }
-    setQuery('')
-    setActiveIdx(0)
-    setOpen(false)
+    closePalette()
   }
 
   return (
     <div
       data-testid="quick-insert-palette"
       className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] bg-black/45 backdrop-blur-[2px]"
-      onMouseDown={() => setOpen(false)}
+      onMouseDown={closePalette}
       role="dialog"
       aria-label="Quick insert and command palette"
     >
@@ -304,7 +308,9 @@ export function QuickInsertPalette() {
             autoFocus
             value={query}
             onChange={(e) => {
-              setQuery(e.target.value)
+              // Ignore a stray leading "/" if the opening shortcut leaked into the newly mounted input
+              const val = query === '' && e.target.value === '/' ? '' : e.target.value
+              setQuery(val)
               setActiveIdx(0)
             }}
             onKeyDown={(e) => {
@@ -320,7 +326,7 @@ export function QuickInsertPalette() {
               } else if (e.key === 'Escape') {
                 e.preventDefault()
                 e.nativeEvent.stopImmediatePropagation()
-                setOpen(false)
+                closePalette()
               }
               e.stopPropagation()
             }}
@@ -334,7 +340,7 @@ export function QuickInsertPalette() {
           />
           <button
             type="button"
-            onClick={() => setOpen(false)}
+            onClick={closePalette}
             className="h-6 w-6 rounded-md hover:bg-white/10 flex items-center justify-center text-white/50 hover:text-white"
             aria-label="Close quick insert"
           >

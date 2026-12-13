@@ -20,7 +20,9 @@ export function GridViewOverlay() {
   const deletePage = useEditorStore((s) => s.deletePage)
   const setPageTitle = useEditorStore((s) => s.setPageTitle)
   const setPageLocked = useEditorStore((s) => s.setPageLocked)
-  const readOnly = useEditorStore((s) => s.readOnly)
+  const storeReadOnly = useEditorStore((s) => s.readOnly)
+  const editingMode = useEditorStore((s) => s.editingMode)
+  const readOnly = storeReadOnly || editingMode === 'viewing'
   const width = useEditorStore((s) => s.width)
   const height = useEditorStore((s) => s.height)
 

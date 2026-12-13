@@ -71,6 +71,7 @@ export function LayersPanel() {
   const currentPage = useEditorStore((s) => s.currentPage)
   const selectedIds = useEditorStore((s) => s.selectedIds)
   const readOnly = useEditorStore((s) => s.readOnly)
+  const editingMode = useEditorStore((s) => s.editingMode)
   const setSelection = useEditorStore((s) => s.setSelection)
   const selectToggle = useEditorStore((s) => s.selectToggle)
   const moveLayers = useEditorStore((s) => s.moveLayers)
@@ -91,7 +92,7 @@ export function LayersPanel() {
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
 
   const page = currentPageData({ pages, currentPage })
-  const canEdit = !readOnly && !page.locked
+  const canEdit = !readOnly && editingMode !== 'viewing' && !page.locked
   const activeSelectionId = selectedIds[0] ?? null
 
   const commitRename = () => {
