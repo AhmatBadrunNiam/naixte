@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Loader2, Lock, LogIn, Sparkles, UserPlus } from 'lucide-react'
 import { useAppStore } from '@/store/app-store'
 import { readDesignIdFromLocation } from '@/lib/design-url'
-import type { AuthUser } from '@/lib/auth/client'
+import { fetchMeCached, invalidateAuthCache, type AuthUser } from '@/lib/auth/client'
 
 const LOGIN_ONLY_ENABLED = process.env.NEXT_PUBLIC_NAIXTE_LOGIN_ONLY !== '0'
 const BRAND_NAME = process.env.NEXT_PUBLIC_NAIXTE_BRAND_NAME || 'NAIXTE'
@@ -16,14 +16,8 @@ function enterDashboard() {
 }
 
 async function fetchSessionUser(): Promise<AuthUser | null> {
-  try {
-    const res = await fetch('/api/auth/me', { cache: 'no-store' })
-    if (!res.ok) return null
-    const data = (await res.json()) as { user?: AuthUser | null }
-    return data?.user ?? null
-  } catch {
-    return null
-  }
+  const user = await fetchMeCached()
+  return user ?? null
 }
 
 /**
@@ -111,6 +105,7 @@ export function NaixteAuthGate({ children }: { children: ReactNode }) {
           } catch {
             // ignore storage errors
           }
+          invalidateAuthCache(null)
           setUser(null)
           useAppStore.getState().goLanding()
         }

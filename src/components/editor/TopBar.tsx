@@ -346,7 +346,7 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
       <VersionHistoryDialog open={versionsOpen} onOpenChange={setVersionsOpen} />
       <SaveAsTemplateDialog open={saveTplOpen} onOpenChange={setSaveTplOpen} />
       <TranslateDialog open={translateOpen} onOpenChange={setTranslateOpen} />
-      <MagicLayersDialog open={magicLayersOpen} onOpenChange={setMagicLayersOpen} />
+      {magicLayersOpen && <MagicLayersDialog open={magicLayersOpen} onOpenChange={setMagicLayersOpen} />}
       <input
         ref={pdfInputRef}
         type="file"

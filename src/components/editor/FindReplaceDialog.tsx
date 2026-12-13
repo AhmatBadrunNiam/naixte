@@ -16,6 +16,7 @@ export function FindReplaceDialog() {
   const setCurrentPage = useEditorStore((s) => s.setCurrentPage)
   const setSelection = useEditorStore((s) => s.setSelection)
   const replaceTextMatches = useEditorStore((s) => s.replaceTextMatches)
+  const readOnly = useEditorStore((s) => s.readOnly)
 
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
@@ -51,7 +52,11 @@ export function FindReplaceDialog() {
   }
 
   const handleReplaceOne = () => {
-    if (!activeHit || !query) return
+    if (readOnly || !activeHit || !query) return
+    if (pages[activeHit.pageIndex]?.locked) {
+      toast({ title: `Slide ${activeHit.pageIndex + 1} is locked` })
+      return
+    }
     const count = replaceTextMatches(query, replacement, {
       caseSensitive,
       wholeWord,
@@ -60,19 +65,25 @@ export function FindReplaceDialog() {
       ...(activeHit.cellIndex !== undefined ? { targetCellIndex: activeHit.cellIndex } : {}),
     })
     if (count > 0) {
-      toast({ title: `Diganti ${count} kecocokan di Slide ${activeHit.pageIndex + 1}` })
+      toast({ title: `Replaced ${count} match${count > 1 ? 'es' : ''} on Slide ${activeHit.pageIndex + 1}` })
+      // Advance past self-containing replacements (e.g. "foo" -> "foobar")
+      if (hits.length > 1) setHitIdx((i) => i + 1)
     }
   }
 
   const handleReplaceAll = () => {
-    if (!query || hits.length === 0) return
+    if (readOnly || !query || hits.length === 0) return
+    const unlockedIndices = pages
+      .map((p, idx) => (!p.locked && (scope === 'all' || idx === currentPage) ? idx : -1))
+      .filter((idx) => idx >= 0)
+    if (!unlockedIndices.length) return
     const count = replaceTextMatches(query, replacement, {
       caseSensitive,
       wholeWord,
-      ...(scope === 'page' ? { pageIndices: [currentPage] } : {}),
+      pageIndices: unlockedIndices,
     })
     if (count > 0) {
-      toast({ title: `Diganti ${count} kecocokan${scope === 'all' ? ' di semua slide' : ' di slide ini'}` })
+      toast({ title: `Replaced ${count} match${count > 1 ? 'es' : ''}${scope === 'all' ? ' across deck' : ' on this slide'}` })
     }
   }
 
@@ -171,8 +182,12 @@ export function FindReplaceDialog() {
           value={replacement}
           onChange={(e) => setReplacement(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Enter') {
               e.preventDefault()
+              handleReplaceOne()
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              e.nativeEvent.stopImmediatePropagation()
               setOpen(false)
             }
             e.stopPropagation()
@@ -218,7 +233,7 @@ export function FindReplaceDialog() {
         <button
           type="button"
           onClick={handleReplaceOne}
-          disabled={!activeHit}
+          disabled={readOnly || !activeHit}
           className="flex-1 h-8 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/12 text-xs font-semibold text-white disabled:opacity-35 flex items-center justify-center gap-1.5 transition-colors"
         >
           <Replace size={12} /> Replace
@@ -226,7 +241,7 @@ export function FindReplaceDialog() {
         <button
           type="button"
           onClick={handleReplaceAll}
-          disabled={hits.length === 0}
+          disabled={readOnly || hits.length === 0}
           className="flex-1 h-8 rounded-lg bg-[#7630D7] hover:bg-[#8B5CF6] text-xs font-semibold text-white disabled:opacity-35 transition-colors"
         >
           Replace all ({totalOccurrences})

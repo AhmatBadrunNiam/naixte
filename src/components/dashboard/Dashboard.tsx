@@ -296,21 +296,24 @@ export function Dashboard() {
     }
   }
 
-  const filteredTemplates = useMemo<TemplateRecord[]>(
-    () =>
-      TEMPLATES.map((t) => ({
-        id: t.slug,
-        slug: t.slug,
-        name: t.name,
-        category: t.category,
-        width: t.width,
-        height: t.height,
-        accent: t.accent,
-        pages: t.pages,
-        ...(t.fields ? { fields: t.fields } : {}),
-      })).filter((t) => category === 'all' || t.category === category),
-    [category]
-  )
+  const filteredTemplates = useMemo<TemplateRecord[]>(() => {
+    const q = query.trim().toLowerCase()
+    return TEMPLATES.map((t) => ({
+      id: t.slug,
+      slug: t.slug,
+      name: t.name,
+      category: t.category,
+      width: t.width,
+      height: t.height,
+      accent: t.accent,
+      pages: t.pages,
+      ...(t.fields ? { fields: t.fields } : {}),
+    })).filter(
+      (t) =>
+        (category === 'all' || t.category === category) &&
+        (!q || t.name.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)),
+    )
+  }, [category, query])
 
   const filteredDesigns = useMemo(
     () =>
@@ -627,16 +630,6 @@ export function Dashboard() {
                   className="h-10 w-10 rounded-full bg-gradient-to-br from-[#02C0CC] to-[#7630D7] text-white text-[13px] font-extrabold flex items-center justify-center shrink-0 hover:brightness-110 transition-all"
                   aria-label="Account menu"
                   title={user ? `Signed in as ${user.username}` : 'Sign in — free forever'}
-                  // v0.26 perf: warm the profile dialog's two API calls the
-                  // moment the user shows intent (menu open) — the dialog
-                  // itself then renders from the prefetched data instead of
-                  // starting its requests on click (~2 network round-trips
-                  // saved on the reported "5–6 s to open profile")
-                  onPointerEnter={() => {
-                    if (!user) return
-                    void fetch('/api/profile/ai-providers', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => {})
-                    void fetch('/api/keys', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => {})
-                  }}
                 >
                   {user ? user.username.slice(0, 2).toUpperCase() : 'CV'}
                 </button>
@@ -1644,7 +1637,7 @@ export function Dashboard() {
                 </div>
               )
             })}
-            {sizeQuery.trim() && !PRESET_GROUPS.some((g) => g.presets.some((p) => p.name.toLowerCase().includes(sizeQuery.trim().toLowerCase()))) && (
+            {sizeQuery.trim() && !PRESET_GROUPS.some((g) => g.presets.some((p) => p.name.toLowerCase().includes(sizeQuery.trim().toLowerCase()) || p.hint.toLowerCase().includes(sizeQuery.trim().toLowerCase()))) && (
               <p className="text-center text-sm text-white/40 py-6">
                 No size matches “{sizeQuery}” —{' '}
                 <button className="text-[#A78BFA] underline" onClick={() => { setSizesOpen(false); setCustomOpen(true) }}>

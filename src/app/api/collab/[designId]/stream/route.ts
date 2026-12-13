@@ -94,23 +94,6 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ de
       // also preserves the historical send-a-frame-immediately-on-connect)
       let lastPresenceKey: string | null = null
 
-      const send = (frame: unknown) => {
-        if (closed) return
-        try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`))
-        } catch {
-          closed = true
-        }
-      }
-      const comment = (text: string) => {
-        if (closed) return
-        try {
-          controller.enqueue(encoder.encode(`: ${text}\n\n`))
-        } catch {
-          closed = true
-        }
-      }
-
       const close = () => {
         if (closed) return
         closed = true
@@ -121,6 +104,23 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ de
           controller.close()
         } catch {
           /* already closed */
+        }
+      }
+
+      const send = (frame: unknown) => {
+        if (closed) return
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`))
+        } catch {
+          close()
+        }
+      }
+      const comment = (text: string) => {
+        if (closed) return
+        try {
+          controller.enqueue(encoder.encode(`: ${text}\n\n`))
+        } catch {
+          close()
         }
       }
 

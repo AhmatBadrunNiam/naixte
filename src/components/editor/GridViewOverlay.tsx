@@ -20,6 +20,7 @@ export function GridViewOverlay() {
   const deletePage = useEditorStore((s) => s.deletePage)
   const setPageTitle = useEditorStore((s) => s.setPageTitle)
   const setPageLocked = useEditorStore((s) => s.setPageLocked)
+  const readOnly = useEditorStore((s) => s.readOnly)
   const width = useEditorStore((s) => s.width)
   const height = useEditorStore((s) => s.height)
 
@@ -49,13 +50,15 @@ export function GridViewOverlay() {
           <span className="text-[11px] text-white/45 hidden sm:inline">Drag slide untuk mengubah urutan • Klik 2× judul untuk rename</span>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={addPage}
-            className="h-8 px-3 rounded-lg bg-[#7630D7] hover:bg-[#8B5CF6] text-xs font-semibold flex items-center gap-1.5 transition-colors"
-          >
-            <Plus size={14} /> Tambah Halaman
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={addPage}
+              className="h-8 px-3 rounded-lg bg-[#7630D7] hover:bg-[#8B5CF6] text-xs font-semibold flex items-center gap-1.5 transition-colors"
+            >
+              <Plus size={14} /> Add Page
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setOpen(false)}
@@ -76,8 +79,9 @@ export function GridViewOverlay() {
             return (
               <div
                 key={p.id}
-                draggable
+                draggable={!readOnly && editingTitleIdx !== idx}
                 onDragStart={(e) => {
+                  if (readOnly || editingTitleIdx === idx) return
                   setDragIdx(idx)
                   e.dataTransfer.effectAllowed = 'move'
                   e.dataTransfer.setData('text/plain', String(idx))
@@ -123,7 +127,10 @@ export function GridViewOverlay() {
                       onBlur={() => commitTitle(idx)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') commitTitle(idx)
-                        if (e.key === 'Escape') setEditingTitleIdx(null)
+                        if (e.key === 'Escape') {
+                          e.nativeEvent.stopImmediatePropagation()
+                          setEditingTitleIdx(null)
+                        }
                         e.stopPropagation()
                       }}
                       className="flex-1 min-w-0 bg-white/10 border border-[#02C0CC] rounded px-1.5 py-0.5 text-[11px] outline-none"
@@ -133,20 +140,22 @@ export function GridViewOverlay() {
                   ) : (
                     <span
                       onDoubleClick={() => {
+                        if (readOnly) return
                         setEditingTitleIdx(idx)
                         setTitleDraft(p.title ?? '')
                       }}
                       className="flex-1 min-w-0 truncate text-[11.5px] font-medium text-white/80 cursor-text"
-                      title="Double-click to rename slide"
+                      title={readOnly ? (p.title || `Slide ${idx + 1}`) : 'Double-click to rename slide'}
                     >
                       {p.title || `Slide ${idx + 1}`}
                     </span>
                   )}
                   <button
                     type="button"
-                    onClick={() => setPageLocked(idx, !p.locked)}
+                    disabled={readOnly}
+                    onClick={() => !readOnly && setPageLocked(idx, !p.locked)}
                     className={cn(
-                      'h-6 w-6 rounded-md flex items-center justify-center transition-colors shrink-0',
+                      'h-6 w-6 rounded-md flex items-center justify-center transition-colors shrink-0 disabled:opacity-35',
                       p.locked ? 'text-[#FFD166] bg-[#FFD166]/15' : 'text-white/40 hover:text-white hover:bg-white/10'
                     )}
                     title={p.locked ? 'Unlock page' : 'Lock page'}
@@ -179,41 +188,45 @@ export function GridViewOverlay() {
 
                 {/* Quick footer actions */}
                 <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-white/[0.06] text-[10.5px] text-white/45">
-                  <span>{p.elements.length} objek</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => duplicatePage(idx)}
-                      className="h-6 px-1.5 rounded hover:bg-white/10 hover:text-white flex items-center gap-1"
-                      title="Duplicate slide"
-                    >
-                      <Copy size={11} />
-                    </button>
-                    {pages.length > 1 && (
+                  <span>{p.elements.length} objects</span>
+                  {!readOnly && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => deletePage(idx)}
-                        className="h-6 px-1.5 rounded hover:bg-red-500/20 hover:text-red-300 flex items-center gap-1"
-                        title="Delete slide"
+                        onClick={() => duplicatePage(idx)}
+                        className="h-6 px-1.5 rounded hover:bg-white/10 hover:text-white flex items-center gap-1"
+                        title="Duplicate slide"
                       >
-                        <Trash2 size={11} />
+                        <Copy size={11} />
                       </button>
-                    )}
-                  </div>
+                      {pages.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => deletePage(idx)}
+                          className="h-6 px-1.5 rounded hover:bg-red-500/20 hover:text-red-300 flex items-center gap-1"
+                          title="Delete slide"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )
           })}
 
           {/* Add new page card */}
-          <button
-            type="button"
-            onClick={addPage}
-            className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-white/15 hover:border-[#02C0CC] bg-white/[0.02] hover:bg-[#02C0CC]/[0.06] min-h-[160px] text-white/50 hover:text-[#02C0CC] transition-colors cursor-pointer"
-          >
-            <Plus size={24} />
-            <span className="text-xs font-semibold">Tambah Slide</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={addPage}
+              className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-white/15 hover:border-[#02C0CC] bg-white/[0.02] hover:bg-[#02C0CC]/[0.06] min-h-[160px] text-white/50 hover:text-[#02C0CC] transition-colors cursor-pointer"
+            >
+              <Plus size={24} />
+              <span className="text-xs font-semibold">Add Slide</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

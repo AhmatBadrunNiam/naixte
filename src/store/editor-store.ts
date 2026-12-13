@@ -27,6 +27,7 @@ import type { CollabOp, DesignEventRow } from '@/lib/collab/protocol'
 import type { Collaborator, CollabStatus } from '@/lib/collab/protocol'
 import { distributeEvenly } from '@/lib/distribute'
 import { syncBoundConnectors } from '@/lib/connectors'
+import { pageSize } from '@/lib/editor-utils'
 import {
   type PresenterInkStroke,
   loadPausedPresentationStorage,
@@ -282,13 +283,17 @@ interface EditorState {
   pasteElements: (elements: AnyElement[]) => void
   hasInternalClipboard: () => boolean
   moveLayer: (id: string, dir: 'up' | 'down' | 'front' | 'back') => void
+  moveLayers: (ids: string[], dir: 'up' | 'down' | 'front' | 'back') => void
   reorderLayer: (dragId: string, targetIndex: number) => void
   setLock: (ids: string[], locked: boolean) => void
   setVisible: (ids: string[], visible: boolean) => void
   groupSelection: () => void
   ungroupSelection: () => void
-  alignElements: (ids: string[], mode: 'left' | 'cx' | 'right' | 'top' | 'cy' | 'bottom') => void
+  alignElements: (ids: string[], mode: 'left' | 'cx' | 'right' | 'top' | 'cy' | 'bottom', scope?: 'auto' | 'selection' | 'page') => void
   distributeElements: (ids: string[], axis: 'x' | 'y') => void
+  matchSizeSelection: (mode: 'width' | 'height' | 'both') => void
+  copySelectionToAllPages: () => number
+  selectSimilarElements: (criterion: 'color' | 'font' | 'type') => number
   flipSelection: (axis: 'h' | 'v') => void
 
   // page ops
@@ -561,6 +566,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       cropTargetId: null,
       replacingElementId: null,
       readOnly: d.readOnly === true,
+      editingMode: d.readOnly === true ? 'viewing' : 'editing',
       baseUpdatedAt: d.updatedAt ?? null,
       offlineRestored: false,
       splitView: keepSplit,
@@ -1089,12 +1095,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   deleteSelection: () => {
-    const { selectedIds } = get()
-    if (!selectedIds.length) return
+    const { selectedIds, pages, currentPage, readOnly } = get()
+    if (!selectedIds.length || readOnly) return
+    const curPage = pages[currentPage]
+    if (!curPage || curPage.locked) return
+    const deletableIds = curPage.elements
+      .filter((e) => selectedIds.includes(e.id) && !e.locked)
+      .map((e) => e.id)
+    if (!deletableIds.length) return
     get().pushHistory()
-    const { pages, currentPage } = get()
     const next = editPage(pages, currentPage)
-    const deleted = new Set(selectedIds)
+    const deleted = new Set(deletableIds)
     next[currentPage].elements = next[currentPage].elements
       .filter((e) => !deleted.has(e.id))
       .map((e) => {
@@ -1113,10 +1124,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // newer write; a later re-add clears it).
     const h = nowHlc()
     const tombs: Record<string, string> = {}
-    for (const id of selectedIds) tombs[id] = h
+    for (const id of deletableIds) tombs[id] = h
     next[currentPage] = { ...next[currentPage], tombstones: { ...(next[currentPage].tombstones ?? {}), ...tombs } }
-    set({ pages: next, selectedIds: [], dirty: true, version: get().version + 1 })
-    emit({ kind: 'element:delete', pageId: next[currentPage].id, ids: [...selectedIds] })
+    const remainingSelected = selectedIds.filter((id) => !deleted.has(id))
+    set({ pages: next, selectedIds: remainingSelected, dirty: true, version: get().version + 1 })
+    emit({ kind: 'element:delete', pageId: next[currentPage].id, ids: [...deletableIds] })
   },
 
   duplicateSelection: () => {
@@ -1199,33 +1211,66 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   hasInternalClipboard: () => clipboard.length > 0,
 
   moveLayer: (id, dir) => {
+    get().moveLayers([id], dir)
+  },
+
+  moveLayers: (ids, dir) => {
+    const { pages, currentPage, version, readOnly } = get()
+    if (!ids.length || readOnly) return
+    const curPage = pages[currentPage]
+    if (!curPage || curPage.locked) return
+    const idSet = new Set(ids)
+    const oldOrder = curPage.elements.map((e) => e.id)
+    const arr = [...curPage.elements]
+    if (dir === 'front') {
+      const rest = arr.filter((e) => !idSet.has(e.id))
+      const moving = arr.filter((e) => idSet.has(e.id))
+      arr.splice(0, arr.length, ...rest, ...moving)
+    } else if (dir === 'back') {
+      const moving = arr.filter((e) => idSet.has(e.id))
+      const rest = arr.filter((e) => !idSet.has(e.id))
+      arr.splice(0, arr.length, ...moving, ...rest)
+    } else if (dir === 'up') {
+      for (let i = arr.length - 2; i >= 0; i--) {
+        if (idSet.has(arr[i].id) && !idSet.has(arr[i + 1].id)) {
+          const tmp = arr[i]
+          arr[i] = arr[i + 1]
+          arr[i + 1] = tmp
+        }
+      }
+    } else if (dir === 'down') {
+      for (let i = 1; i < arr.length; i++) {
+        if (idSet.has(arr[i].id) && !idSet.has(arr[i - 1].id)) {
+          const tmp = arr[i]
+          arr[i] = arr[i - 1]
+          arr[i - 1] = tmp
+        }
+      }
+    }
+    const newOrder = arr.map((e) => e.id)
+    if (newOrder.every((id, idx) => id === oldOrder[idx])) return
     get().pushHistory()
-    const { pages, currentPage } = get()
     const next = editPage(pages, currentPage)
-    const els = next[currentPage].elements
-    const i = els.findIndex((e) => e.id === id)
-    if (i === -1) return
-    let j = i
-    if (dir === 'up') j = Math.min(els.length - 1, i + 1)
-    if (dir === 'down') j = Math.max(0, i - 1)
-    if (dir === 'front') j = els.length - 1
-    if (dir === 'back') j = 0
-    els.splice(j, 0, ...els.splice(i, 1))
-    set({ pages: next })
-    emit({ kind: 'elements:reorder', pageId: next[currentPage].id, orderedIds: els.map((e) => e.id) })
+    next[currentPage].elements = arr
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'elements:reorder', pageId: next[currentPage].id, orderedIds: newOrder })
   },
 
   reorderLayer: (dragId, targetIndex) => {
-    const { pages, currentPage } = get()
-    const els = pages[currentPage].elements
+    const { pages, currentPage, version, readOnly } = get()
+    if (readOnly) return
+    const curPage = pages[currentPage]
+    if (!curPage || curPage.locked) return
+    const els = curPage.elements
     const i = els.findIndex((e) => e.id === dragId)
     if (i === -1) return
-    if (i === targetIndex) return
+    const clampedTarget = Math.max(0, Math.min(els.length - 1, targetIndex))
+    if (i === clampedTarget) return
     get().pushHistory()
     const next = editPage(pages, currentPage)
     const arr = next[currentPage].elements
-    arr.splice(targetIndex, 0, ...arr.splice(i, 1))
-    set({ pages: next })
+    arr.splice(clampedTarget, 0, ...arr.splice(i, 1))
+    set({ pages: next, dirty: true, version: version + 1 })
     emit({ kind: 'elements:reorder', pageId: next[currentPage].id, orderedIds: arr.map((e) => e.id) })
   },
 
@@ -1283,68 +1328,158 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'page:replace', pageId: next[currentPage].id, page: stampPage(next[currentPage], nowHlc()) })
   },
 
-  alignElements: (ids, mode) => {
-    if (!ids.length) return
+  alignElements: (ids, mode, scope = 'auto') => {
+    const { pages, currentPage, width, height, version, readOnly } = get()
+    if (!ids.length || readOnly) return
+    const curPage = pages[currentPage]
+    if (!curPage || curPage.locked) return
+    const idSet = new Set(ids)
+    const unlocked = curPage.elements.filter((el) => idSet.has(el.id) && !el.locked)
+    if (!unlocked.length) return
+    const useSelectionBounds = scope === 'selection' || (scope === 'auto' && unlocked.length >= 2)
+    const { width: pw, height: ph } = pageSize(curPage, width, height)
+    const minX = useSelectionBounds ? Math.min(...unlocked.map((e) => e.x)) : 0
+    const maxX = useSelectionBounds ? Math.max(...unlocked.map((e) => e.x + e.width)) : pw
+    const minY = useSelectionBounds ? Math.min(...unlocked.map((e) => e.y)) : 0
+    const maxY = useSelectionBounds ? Math.max(...unlocked.map((e) => e.y + e.height)) : ph
+    const midX = (minX + maxX) / 2
+    const midY = (minY + maxY) / 2
+
     get().pushHistory()
-    const { pages, currentPage, width, height, version } = get()
     const h = nowHlc()
-    const next = pages.map((p, i) =>
-      i !== currentPage
-        ? p
-        : {
-            ...p,
-            elements: p.elements.map((el) => {
-              if (!ids.includes(el.id)) return el
-              // v0.10: only the ALIGNED elements get a fresh stamp — untouched
-              // elements keep theirs so concurrent remote edits still win
-              const touched = (() => {
-                switch (mode) {
-                  case 'left': return { x: 0 }
-                  case 'cx': return { x: Math.round((width - el.width) / 2) }
-                  case 'right': return { x: width - el.width }
-                  case 'top': return { y: 0 }
-                  case 'cy': return { y: Math.round((height - el.height) / 2) }
-                  case 'bottom': return { y: height - el.height }
-                }
-              })()
-              return { ...el, ...touched, _m: h } as AnyElement
-            }),
+    const movedIds = new Set(unlocked.map((e) => e.id))
+    const next = pages.map((p, i) => {
+      if (i !== currentPage) return p
+      const moved = p.elements.map((el) => {
+        if (!movedIds.has(el.id)) return el
+        const touched = (() => {
+          switch (mode) {
+            case 'left': return { x: Math.round(minX) }
+            case 'cx': return { x: Math.round(midX - el.width / 2) }
+            case 'right': return { x: Math.round(maxX - el.width) }
+            case 'top': return { y: Math.round(minY) }
+            case 'cy': return { y: Math.round(midY - el.height / 2) }
+            case 'bottom': return { y: Math.round(maxY - el.height) }
           }
-    )
+        })()
+        return { ...el, ...touched, _m: h } as AnyElement
+      })
+      return { ...p, elements: syncBoundConnectors(moved, movedIds) }
+    })
     set({ pages: next, dirty: true, version: version + 1 })
     emit({ kind: 'page:replace', pageId: next[currentPage].id, page: next[currentPage] })
   },
 
   // v0.14 (D3): even distribution — Canva/Figma "spacing". Equal gaps
   // between element edges, extremes stay fixed; ONE history entry and
-  // one collab page:replace (the assistant path used to do N separate
-  // updateElements calls = N undo steps — this is the house pattern).
+  // one collab page:replace.
   distributeElements: (ids, axis) => {
-    if (ids.length < 3) return
+    const { pages, currentPage, version, readOnly } = get()
+    if (ids.length < 3 || readOnly) return
+    const curPage = pages[currentPage]
+    if (!curPage || curPage.locked) return
+    const targets = curPage.elements.filter((el) => ids.includes(el.id) && !el.locked)
+    if (targets.length < 3) return
     get().pushHistory()
-    const { pages, currentPage, version } = get()
     const h = nowHlc()
-    const next = pages.map((p, i) =>
-      i !== currentPage
-        ? p
-        : {
-            ...p,
-            elements: (() => {
-              const targets = p.elements.filter((el) => ids.includes(el.id))
-              if (targets.length < 3) return p.elements
-              const positions = distributeEvenly(targets, axis)
-              const byId = new Map(targets.map((el, idx) => [el.id, positions[idx]]))
-              return p.elements.map((el) => {
-                const pos = byId.get(el.id)
-                // v0.10: only the DISTRIBUTED elements get a fresh stamp —
-                // untouched elements keep theirs so concurrent remote edits win
-                return pos ? ({ ...el, ...pos, _m: h } as AnyElement) : el
-              })
-            })(),
-          }
-    )
+    const movedIds = new Set(targets.map((e) => e.id))
+    const next = pages.map((p, i) => {
+      if (i !== currentPage) return p
+      const positions = distributeEvenly(targets, axis)
+      const byId = new Map(targets.map((el, idx) => [el.id, positions[idx]]))
+      const moved = p.elements.map((el) => {
+        const pos = byId.get(el.id)
+        return pos ? ({ ...el, ...pos, _m: h } as AnyElement) : el
+      })
+      return { ...p, elements: syncBoundConnectors(moved, movedIds) }
+    })
     set({ pages: next, dirty: true, version: version + 1 })
     emit({ kind: 'page:replace', pageId: next[currentPage].id, page: next[currentPage] })
+  },
+
+  /** Match width and/or height of selected unlocked elements to the first selected anchor element. */
+  matchSizeSelection: (mode) => {
+    const { selectedIds, pages, currentPage, version, readOnly } = get()
+    if (selectedIds.length < 2 || readOnly) return
+    const curPage = pages[currentPage]
+    if (!curPage || curPage.locked) return
+    const anchor = curPage.elements.find((e) => e.id === selectedIds[0])
+    if (!anchor) return
+    const targetIds = new Set(
+      curPage.elements
+        .filter((e) => selectedIds.includes(e.id) && e.id !== anchor.id && !e.locked)
+        .map((e) => e.id),
+    )
+    if (!targetIds.size) return
+    get().pushHistory()
+    const h = nowHlc()
+    const next = pages.map((p, i) => {
+      if (i !== currentPage) return p
+      const resized = p.elements.map((el) => {
+        if (!targetIds.has(el.id)) return el
+        return {
+          ...el,
+          ...(mode === 'width' || mode === 'both' ? { width: Math.max(8, Math.round(anchor.width)) } : {}),
+          ...(mode === 'height' || mode === 'both' ? { height: Math.max(8, Math.round(anchor.height)) } : {}),
+          _m: h,
+        } as AnyElement
+      })
+      return { ...p, elements: syncBoundConnectors(resized, targetIds) }
+    })
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'page:replace', pageId: next[currentPage].id, page: next[currentPage] })
+  },
+
+  /** Stamp selected visible elements onto every other unlocked page in the deck (1 atomic undo step). */
+  copySelectionToAllPages: () => {
+    const { selectedIds, pages, currentPage, width, height, version, readOnly } = get()
+    if (!selectedIds.length || pages.length < 2 || readOnly) return 0
+    const srcPage = pages[currentPage]
+    if (!srcPage) return 0
+    const originals = srcPage.elements.filter((e) => selectedIds.includes(e.id) && e.visible !== false)
+    if (!originals.length) return 0
+    let copiedPages = 0
+    const h = nowHlc()
+    const next = pages.map((p, idx) => {
+      if (idx === currentPage || p.locked) return p
+      copiedPages += 1
+      const clones = originals.map((el) => ({ ...cloneElementFresh(el, 0), _m: h }) as AnyElement)
+      return { ...p, elements: [...p.elements, ...clones] }
+    })
+    if (copiedPages === 0) return 0
+    get().pushHistory()
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: next, width, height })
+    return copiedPages
+  },
+
+  /** Select all unlocked visible elements on current page matching anchor's color, font, or element type. */
+  selectSimilarElements: (criterion) => {
+    const { selectedIds, pages, currentPage } = get()
+    if (!selectedIds.length) return 0
+    const curPage = pages[currentPage]
+    if (!curPage) return 0
+    const anchor = curPage.elements.find((e) => e.id === selectedIds[0])
+    if (!anchor) return 0
+    const colorOf = (el: AnyElement): string | null => {
+      if ('fill' in el && typeof el.fill === 'string' && el.fill && el.fill !== 'transparent') return el.fill.trim().toLowerCase()
+      if ('stroke' in el && typeof el.stroke === 'string' && el.stroke && el.stroke !== 'transparent') return el.stroke.trim().toLowerCase()
+      return null
+    }
+    const anchorColor = colorOf(anchor)
+    const anchorFont = anchor.type === 'text' ? anchor.fontFamily.trim().toLowerCase() : null
+    const matched = curPage.elements
+      .filter((el) => {
+        if (!el.visible || el.locked) return false
+        if (criterion === 'type') return el.type === anchor.type
+        if (criterion === 'font') return el.type === 'text' && anchorFont !== null && el.fontFamily.trim().toLowerCase() === anchorFont
+        if (criterion === 'color') return anchorColor !== null && colorOf(el) === anchorColor
+        return false
+      })
+      .map((e) => e.id)
+    if (!matched.length) return 0
+    set({ selectedIds: matched, pageSelected: false })
+    return matched.length
   },
 
   flipSelection: (axis) => {

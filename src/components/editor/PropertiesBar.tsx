@@ -1422,49 +1422,111 @@ function PositionPopover({ ids, count, element }: { ids: string[]; count: number
   const el = element ?? selectedElements(store)[0]
 
   const [ratio, setRatio] = useState(false)
-  const W = el?.width ?? 0
-  const H = el?.height ?? 0
+  const [alignScope, setAlignScope] = useState<'auto' | 'selection' | 'page'>('auto')
+  const effectiveAlignScope = count >= 2 ? (alignScope === 'auto' ? 'selection' : alignScope) : 'page'
+  const W = el ? Math.round(el.width) : 0
+  const H = el ? Math.round(el.height) : 0
 
   const setSize = (w: number, h: number) => {
+    if (store.readOnly) return
     store.updateElements(ids, { width: Math.max(4, Math.round(w)), height: Math.max(4, Math.round(h)) })
   }
 
   return (
     <ToolbarPopover
-      width={252}
+      width={264}
       trigger={(open) => (
         <button className="cv-tbtn gap-1 !px-2.5" data-active={open} aria-label="Position" title="Position, layer ordering & size">
           <Move size={14} /> <span className="text-[12px] hidden lg:inline">Position</span>
         </button>
       )}
     >
-      {/* arrange 2×2 */}
+      {/* arrange 2×2 — atomic multi-select z-order */}
       <div className="grid grid-cols-2 gap-1 mb-2.5">
-        <IconTile icon={<ArrowUpToLine size={15} />} label="Forward" onClick={() => ids.forEach((id) => store.moveLayer(id, 'up'))} />
-        <IconTile icon={<ArrowDownToLine size={15} />} label="Backward" onClick={() => ids.forEach((id) => store.moveLayer(id, 'down'))} />
-        <IconTile icon={<BringToFront size={15} />} label="To front" onClick={() => ids.forEach((id) => store.moveLayer(id, 'front'))} />
-        <IconTile icon={<SendToBack size={15} />} label="To back" onClick={() => ids.forEach((id) => store.moveLayer(id, 'back'))} />
+        <IconTile icon={<ArrowUpToLine size={15} />} label="Forward" disabled={store.readOnly} onClick={() => store.moveLayers(ids, 'up')} />
+        <IconTile icon={<ArrowDownToLine size={15} />} label="Backward" disabled={store.readOnly} onClick={() => store.moveLayers(ids, 'down')} />
+        <IconTile icon={<BringToFront size={15} />} label="To front" disabled={store.readOnly} onClick={() => store.moveLayers(ids, 'front')} />
+        <IconTile icon={<SendToBack size={15} />} label="To back" disabled={store.readOnly} onClick={() => store.moveLayers(ids, 'back')} />
       </div>
 
       <div className="border-t border-white/[0.08] pt-2 mb-2.5">
-        <div className="text-[10px] font-semibold text-white/45 uppercase tracking-wide mb-1.5">Align to page</div>
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-[10px] font-semibold text-white/45 uppercase tracking-wide">
+            {effectiveAlignScope === 'selection' ? 'Align selection' : 'Align to page'}
+          </span>
+          {count >= 2 && (
+            <div className="flex rounded-md border border-white/10 bg-white/[0.04] p-0.5 text-[9.5px]">
+              <button
+                type="button"
+                onClick={() => setAlignScope('selection')}
+                className={cn(
+                  'px-1.5 py-0.5 rounded font-semibold transition-colors',
+                  effectiveAlignScope === 'selection' ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white',
+                )}
+              >
+                Selection
+              </button>
+              <button
+                type="button"
+                onClick={() => setAlignScope('page')}
+                className={cn(
+                  'px-1.5 py-0.5 rounded font-semibold transition-colors',
+                  effectiveAlignScope === 'page' ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white',
+                )}
+              >
+                Page
+              </button>
+            </div>
+          )}
+        </div>
         <div className="grid grid-cols-3 gap-1">
-          <IconTile icon={<AlignVerticalJustifyStart size={15} />} label="Top" onClick={() => store.alignElements(ids, 'top')} />
-          <IconTile icon={<AlignVerticalJustifyCenter size={15} />} label="Middle" onClick={() => store.alignElements(ids, 'cy')} />
-          <IconTile icon={<AlignVerticalJustifyEnd size={15} />} label="Bottom" onClick={() => store.alignElements(ids, 'bottom')} />
-          <IconTile icon={<AlignHorizontalJustifyStart size={15} />} label="Left" onClick={() => store.alignElements(ids, 'left')} />
-          <IconTile icon={<AlignHorizontalJustifyCenter size={15} />} label="Centre" onClick={() => store.alignElements(ids, 'cx')} />
-          <IconTile icon={<AlignHorizontalJustifyEnd size={15} />} label="Right" onClick={() => store.alignElements(ids, 'right')} />
+          <IconTile icon={<AlignVerticalJustifyStart size={15} />} label="Top" disabled={store.readOnly} onClick={() => store.alignElements(ids, 'top', effectiveAlignScope)} />
+          <IconTile icon={<AlignVerticalJustifyCenter size={15} />} label="Middle" disabled={store.readOnly} onClick={() => store.alignElements(ids, 'cy', effectiveAlignScope)} />
+          <IconTile icon={<AlignVerticalJustifyEnd size={15} />} label="Bottom" disabled={store.readOnly} onClick={() => store.alignElements(ids, 'bottom', effectiveAlignScope)} />
+          <IconTile icon={<AlignHorizontalJustifyStart size={15} />} label="Left" disabled={store.readOnly} onClick={() => store.alignElements(ids, 'left', effectiveAlignScope)} />
+          <IconTile icon={<AlignHorizontalJustifyCenter size={15} />} label="Centre" disabled={store.readOnly} onClick={() => store.alignElements(ids, 'cx', effectiveAlignScope)} />
+          <IconTile icon={<AlignHorizontalJustifyEnd size={15} />} label="Right" disabled={store.readOnly} onClick={() => store.alignElements(ids, 'right', effectiveAlignScope)} />
         </div>
       </div>
 
       {count >= 2 && (
-        <div className="border-t border-white/[0.08] pt-2 mb-2.5">
-          <div className="text-[10px] font-semibold text-white/45 uppercase tracking-wide mb-1.5">Space evenly</div>
-          <div className="grid grid-cols-3 gap-1">
-            <IconTile icon={<Sparkles size={15} className="text-[#02C0CC]" />} label="Tidy up" onClick={() => store.tidyUpSelection('auto')} />
-            {count >= 3 && <IconTile icon={<AlignHorizontalDistributeCenter size={15} />} label="Spacing H" onClick={() => store.distributeElements(ids, 'x')} />}
-            {count >= 3 && <IconTile icon={<AlignVerticalDistributeCenter size={15} />} label="Spacing V" onClick={() => store.distributeElements(ids, 'y')} />}
+        <div className="border-t border-white/[0.08] pt-2 mb-2.5 space-y-2">
+          <div>
+            <div className="text-[10px] font-semibold text-white/45 uppercase tracking-wide mb-1.5">Space evenly</div>
+            <div className="grid grid-cols-3 gap-1">
+              <IconTile icon={<Sparkles size={15} className="text-[#02C0CC]" />} label="Tidy up" disabled={store.readOnly} onClick={() => store.tidyUpSelection('auto')} />
+              {count >= 3 && <IconTile icon={<AlignHorizontalDistributeCenter size={15} />} label="Spacing H" disabled={store.readOnly} onClick={() => store.distributeElements(ids, 'x')} />}
+              {count >= 3 && <IconTile icon={<AlignVerticalDistributeCenter size={15} />} label="Spacing V" disabled={store.readOnly} onClick={() => store.distributeElements(ids, 'y')} />}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-semibold text-white/45 uppercase tracking-wide mb-1.5">Match size</div>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                disabled={store.readOnly}
+                onClick={() => store.matchSizeSelection('width')}
+                className="rounded-lg border border-white/10 bg-white/[0.04] py-1.5 text-[10.5px] font-medium text-white/80 hover:border-[#02C0CC] hover:text-white disabled:opacity-40 transition-colors"
+              >
+                Same W
+              </button>
+              <button
+                type="button"
+                disabled={store.readOnly}
+                onClick={() => store.matchSizeSelection('height')}
+                className="rounded-lg border border-white/10 bg-white/[0.04] py-1.5 text-[10.5px] font-medium text-white/80 hover:border-[#02C0CC] hover:text-white disabled:opacity-40 transition-colors"
+              >
+                Same H
+              </button>
+              <button
+                type="button"
+                disabled={store.readOnly}
+                onClick={() => store.matchSizeSelection('both')}
+                className="rounded-lg border border-white/10 bg-white/[0.04] py-1.5 text-[10.5px] font-medium text-white/80 hover:border-[#02C0CC] hover:text-white disabled:opacity-40 transition-colors"
+              >
+                Same size
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1473,21 +1535,36 @@ function PositionPopover({ ids, count, element }: { ids: string[]; count: number
         <div className="border-t border-white/[0.08] pt-2">
           <div className="text-[10px] font-semibold text-white/45 uppercase tracking-wide mb-1.5">Advanced</div>
           <div className="grid grid-cols-3 gap-1.5 mb-1.5">
-            <NumField label="W" value={W} onCommit={(v) => setSize(ratio ? v * (H / W) : v, ratio ? v * (H / W) : H)} />
-            <NumField label="H" value={H} onCommit={(v) => setSize(ratio ? v * (W / H) : W, ratio ? v * (W / H) : v)} />
+            <NumField
+              label="W"
+              value={W}
+              disabled={store.readOnly}
+              onCommit={(v) => setSize(v, ratio && W > 0 ? Math.round((v * H) / W) : H)}
+            />
+            <NumField
+              label="H"
+              value={H}
+              disabled={store.readOnly}
+              onCommit={(v) => setSize(ratio && H > 0 ? Math.round((v * W) / H) : W, v)}
+            />
             <button
-              className="flex flex-col items-center justify-center gap-0.5 rounded-lg border border-white/10 text-white/75 hover:bg-white/[0.09] text-[10px] font-medium py-1"
+              type="button"
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 rounded-lg border text-[10px] font-medium py-1 transition-colors',
+                ratio ? 'border-[#7630D7] bg-[#7630D7]/15 text-white' : 'border-white/10 text-white/65 hover:bg-white/[0.09]',
+              )}
               onClick={() => setRatio(!ratio)}
+              aria-pressed={ratio}
               title="Lock aspect ratio"
             >
-              <Lock size={12} className={ratio ? 'text-[#7630D7]' : 'opacity-50'} />
+              <Lock size={12} className={ratio ? 'text-[#A855F7]' : 'opacity-50'} />
               Ratio
             </button>
           </div>
           <div className="grid grid-cols-3 gap-1.5">
-            <NumField label="X" value={Math.round(el.x)} onCommit={(v) => store.updateElements(ids, { x: Math.round(v) })} />
-            <NumField label="Y" value={Math.round(el.y)} onCommit={(v) => store.updateElements(ids, { y: Math.round(v) })} />
-            <NumField label="Rotate" value={Math.round(el.rotation)} suffix="°" onCommit={(v) => store.updateElements(ids, { rotation: ((v % 360) + 360) % 360 })} />
+            <NumField label="X" value={Math.round(el.x)} disabled={store.readOnly} onCommit={(v) => !store.readOnly && store.updateElements(ids, { x: Math.round(v) })} />
+            <NumField label="Y" value={Math.round(el.y)} disabled={store.readOnly} onCommit={(v) => !store.readOnly && store.updateElements(ids, { y: Math.round(v) })} />
+            <NumField label="Rotate" value={Math.round(el.rotation)} suffix="°" disabled={store.readOnly} onCommit={(v) => !store.readOnly && store.updateElements(ids, { rotation: ((v % 360) + 360) % 360 })} />
           </div>
         </div>
       )}
@@ -1709,21 +1786,36 @@ function SliderRowMini({ label, value, min, max, onChange, onCommit }: { label: 
   )
 }
 
-function NumField({ label, value, onCommit, suffix }: { label: string; value: number; onCommit: (v: number) => void; suffix?: string }) {
-  const [v, setV] = useState(String(value))
-  const [editing, setEditing] = useState(false)
-  if (!editing && String(value) !== v) setV(String(value))
+function NumField({ label, value, onCommit, suffix, disabled }: { label: string; value: number; onCommit: (v: number) => void; suffix?: string; disabled?: boolean }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const display = draft ?? String(Math.round(value * 10) / 10)
   return (
     <label className="flex flex-col items-center gap-0.5">
       <span className="text-[9px] text-white/40 font-medium">{label}</span>
       <span className="relative w-full">
         <input
-          value={v}
-          onFocus={() => setEditing(true)}
-          onChange={(e) => setV(e.target.value)}
-          onBlur={() => { setEditing(false); const n = Number(v); if (!Number.isNaN(n)) onCommit(n) }}
-          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-          className="h-7 w-full rounded-lg bg-white/[0.07] border border-white/10 px-1 text-[11px] text-white text-center outline-none focus:border-[#7630D7] [color-scheme:dark]"
+          value={display}
+          disabled={disabled}
+          onFocus={() => setDraft(String(Math.round(value * 10) / 10))}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            const raw = (draft ?? '').trim()
+            setDraft(null)
+            if (!raw) return
+            const n = Number(raw)
+            if (Number.isFinite(n)) onCommit(n)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.stopPropagation()
+              ;(e.target as HTMLInputElement).blur()
+            } else if (e.key === 'Escape') {
+              e.stopPropagation()
+              setDraft(null)
+              ;(e.target as HTMLInputElement).blur()
+            }
+          }}
+          className="h-7 w-full rounded-lg bg-white/[0.07] border border-white/10 px-1 text-[11px] text-white text-center outline-none focus:border-[#7630D7] disabled:opacity-45 [color-scheme:dark]"
           aria-label={label}
         />
         {suffix && <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-white/35 pointer-events-none">{suffix}</span>}

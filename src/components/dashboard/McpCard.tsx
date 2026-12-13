@@ -5,6 +5,7 @@ import { Bot, Copy, Check, Plug, KeyRound, Info, User, Server, Loader2 } from 'l
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { fetchMeCached } from '@/lib/auth/client'
 
 /**
  * v0.25 — "AI agents (MCP)" dashboard card, BYO-MCP edition.
@@ -37,10 +38,9 @@ export function McpCard() {
       .catch(() => {
         if (!cancelled) setStatus('disabled')
       })
-    fetch('/api/auth/me', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d: { user?: unknown }) => {
-        if (!cancelled) setSignedIn(Boolean(d.user))
+    void fetchMeCached()
+      .then((user) => {
+        if (!cancelled) setSignedIn(Boolean(user))
       })
       .catch(() => {
         if (!cancelled) setSignedIn(false)

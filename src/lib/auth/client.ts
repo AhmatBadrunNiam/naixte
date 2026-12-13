@@ -36,15 +36,35 @@ async function postJson(url: string, body: unknown): Promise<{ ok: boolean; stat
   return { ok: res.ok, status: res.status, data }
 }
 
-/** Read /api/auth/me. `undefined` = transport failure (keep current state). */
-async function fetchMe(): Promise<AuthUser | null | undefined> {
-  try {
-    const res = await fetch('/api/auth/me', { cache: 'no-store' })
-    const data = (await res.json()) as { user: AuthUser | null }
-    return data?.user ?? null
-  } catch {
-    return undefined
+const AUTH_CACHE_TTL_MS = 10_000
+let authCache: { user: AuthUser | null; ts: number } | null = null
+let authInflight: Promise<AuthUser | null | undefined> | null = null
+
+export function invalidateAuthCache(nextUser?: AuthUser | null): void {
+  authInflight = null
+  authCache = nextUser === undefined ? null : { user: nextUser, ts: Date.now() }
+}
+
+/** Shared deduped /api/auth/me reader. `undefined` = transport failure (keep current state). */
+export async function fetchMeCached(force = false): Promise<AuthUser | null | undefined> {
+  if (!force && authCache && Date.now() - authCache.ts < AUTH_CACHE_TTL_MS) {
+    return authCache.user
   }
+  if (!force && authInflight) return authInflight
+  const req = fetch('/api/auth/me', { cache: 'no-store' })
+    .then(async (res) => {
+      if (!res.ok) return undefined
+      const data = (await res.json()) as { user: AuthUser | null }
+      const user = data?.user ?? null
+      authCache = { user, ts: Date.now() }
+      return user
+    })
+    .catch(() => undefined)
+  authInflight = req
+  void req.finally(() => {
+    if (authInflight === req) authInflight = null
+  })
+  return req
 }
 
 /**
@@ -60,7 +80,7 @@ export function useAuth(): AuthState & {
   const [state, setState] = useState<AuthState>({ user: null, loading: true })
 
   const refresh = useCallback(async () => {
-    const user = await fetchMe()
+    const user = await fetchMeCached(true)
     setState((s) => ({ user: user === undefined ? s.user : user, loading: false }))
   }, [])
 
@@ -70,7 +90,7 @@ export function useAuth(): AuthState & {
   // unmount.
   useEffect(() => {
     let cancelled = false
-    void fetchMe().then((user) => {
+    void fetchMeCached().then((user) => {
       if (!cancelled) setState((s) => ({ user: user === undefined ? s.user : user, loading: false }))
     })
     return () => {
@@ -82,7 +102,9 @@ export function useAuth(): AuthState & {
   const login = useCallback(async (username: string, password: string): Promise<string | null> => {
     const { ok, data } = await postJson('/api/auth/login', { username, password })
     if (!ok) return typeof data.error === 'string' ? data.error : 'Sign-in failed.'
-    setState({ user: data.user as AuthUser, loading: false })
+    const u = data.user as AuthUser
+    invalidateAuthCache(u)
+    setState({ user: u, loading: false })
     return null
   }, [])
 
@@ -90,11 +112,14 @@ export function useAuth(): AuthState & {
   const register = useCallback(async (username: string, password: string): Promise<string | null> => {
     const { ok, data } = await postJson('/api/auth/register', { username, password })
     if (!ok) return typeof data.error === 'string' ? data.error : 'Could not create the account.'
-    setState({ user: data.user as AuthUser, loading: false })
+    const u = data.user as AuthUser
+    invalidateAuthCache(u)
+    setState({ user: u, loading: false })
     return null
   }, [])
 
   const logout = useCallback(async () => {
+    invalidateAuthCache(null)
     await postJson('/api/auth/logout', {}).catch(() => {})
     setState({ user: null, loading: false })
   }, [])

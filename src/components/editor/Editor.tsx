@@ -35,6 +35,7 @@ import { BackgroundPanel } from './panels/BackgroundPanel'
 import { EditPagePanel } from './panels/EditPagePanel'
 import { LayersPanel } from './panels/LayersPanel'
 import { captureThumbnail, canvasBridge } from './canvas/canvas-bridge'
+import { addLine, addShape, addText } from './add-element'
 import { CropDialog } from './CropDialog'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useCollab } from '@/hooks/use-collab'
@@ -75,18 +76,22 @@ const PANEL_TITLES: Record<Exclude<PanelId, null>, string> = {
 }
 
 const SHORTCUTS: [string, string][] = [
+  ['T / R / C / L', 'Add text / rectangle / circle / line'],
+  ['/ or Ctrl + /', 'Quick insert & command palette'],
   ['Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo'],
   ['Ctrl + S', 'Save design'],
   ['Ctrl + Alt + S', 'Save a version snapshot'],
   ['Ctrl + D', 'Duplicate selection'],
   ['Ctrl + C / X / V', 'Copy / cut / paste elements'],
+  ['Ctrl + Alt + C / V', 'Copy style / apply copied style'],
   ['Ctrl + G / Ctrl + Shift + G', 'Group / ungroup selection'],
   ['Ctrl + A', 'Select all elements'],
-  ['Ctrl + L', 'Lock / unlock selection'],
+  ['Alt + Shift + L', 'Lock / unlock selection'],
   ['Ctrl + ] / [', 'Bring forward / send backward'],
   ['Shift + Ctrl + ] / [', 'Bring to front / send to back'],
-  ['Delete / Backspace', 'Delete selection'],
+  ['Delete / Backspace', 'Delete unlocked selection'],
   ['Arrows (+ Shift ×10)', 'Nudge selection'],
+  ['Ctrl + 0 / Ctrl + 1', 'Fit to screen / 100% zoom'],
   ['+ / −', 'Zoom in / out'],
   ['Space + drag', 'Pan the canvas'],
   ['Drag on empty canvas', 'Marquee (box) select'],
@@ -435,6 +440,7 @@ export default function Editor() {
       }
 
       if (e.key === 'Escape') {
+        if (isTyping()) return
         if (state.quickInsertOpen) {
           state.setQuickInsertOpen(false)
           return
@@ -476,6 +482,12 @@ export default function Editor() {
         state.setFindReplaceOpen(true)
         return
       }
+      // Ctrl+/ opens unified Quick-Insert & Command Palette
+      if (mod && !e.altKey && (e.key === '/' || e.code === 'Slash')) {
+        e.preventDefault()
+        state.setQuickInsertOpen(!state.quickInsertOpen)
+        return
+      }
       // Paket R: Ctrl+K opens Workspace File Manager & Multi-Screen Picker
       if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -484,10 +496,75 @@ export default function Editor() {
       }
       if (isTyping()) return
 
-      // Feature 5: `/` opens Canva-style Quick-Insert command palette
-      if (!mod && !e.altKey && e.key === '/' && !state.readOnly) {
+      const curPage = state.pages[state.currentPage]
+      const canMutate = !state.readOnly && state.editingMode === 'editing' && !curPage?.locked
+
+      // Feature 5: `/` opens Canva-style Quick-Insert & Command Palette
+      if (!mod && !e.altKey && e.key === '/') {
         e.preventDefault()
         state.setQuickInsertOpen(true)
+        return
+      }
+
+      // Canva 1-key quick creation shortcuts (T text, R rect, C circle, L line)
+      if (!mod && !e.shiftKey && !e.altKey && canMutate) {
+        const k = e.key.toLowerCase()
+        if (k === 't') {
+          e.preventDefault()
+          addText('body')
+          return
+        }
+        if (k === 'r') {
+          e.preventDefault()
+          addShape('rect')
+          return
+        }
+        if (k === 'c') {
+          e.preventDefault()
+          addShape('ellipse')
+          return
+        }
+        if (k === 'l') {
+          e.preventDefault()
+          addLine('solid')
+          return
+        }
+      }
+
+      // Zoom shortcuts: Ctrl+0 (fit to screen), Ctrl+1 (100%)
+      if (mod && !e.shiftKey && !e.altKey && e.key === '0') {
+        e.preventDefault()
+        state.fitToScreen()
+        return
+      }
+      if (mod && !e.shiftKey && !e.altKey && e.key === '1') {
+        e.preventDefault()
+        state.resetZoom()
+        return
+      }
+
+      // Format painter shortcuts: Ctrl+Alt+C copy style, Ctrl+Alt+V apply style
+      if (mod && e.altKey && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
+        e.preventDefault()
+        if (state.selectedIds.length) {
+          state.copyStyleFromSelection()
+          toast({ title: 'Style copied — click any element or press Ctrl+Alt+V' })
+        }
+        return
+      }
+      if (mod && e.altKey && (e.code === 'KeyV' || e.key.toLowerCase() === 'v') && canMutate) {
+        e.preventDefault()
+        if (state.copiedStyle && state.selectedIds.length) {
+          state.applyCopiedStyleTo(state.selectedIds[0])
+        }
+        return
+      }
+
+      // Alt+Shift+L toggles Lock without hijacking browser address bar (Ctrl+L)
+      if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyL' || e.key.toLowerCase() === 'l') && canMutate && state.selectedIds.length) {
+        e.preventDefault()
+        const hasLocked = curPage.elements.some((el) => state.selectedIds.includes(el.id) && el.locked)
+        state.setLock(state.selectedIds, !hasLocked)
         return
       }
 
@@ -511,31 +588,37 @@ export default function Editor() {
       // v0.3.1: Ctrl+Alt+S saves a version snapshot
       if (mod && e.altKey && (e.code === 'KeyS' || e.key.toLowerCase() === 's')) {
         e.preventDefault()
-        state.saveVersion()
-        toast({ title: 'Version saved' })
+        if (!state.readOnly) {
+          state.saveVersion()
+          toast({ title: 'Version saved' })
+        }
         return
       }
 
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault()
-        if (e.shiftKey) state.redo()
-        else state.undo()
+        if (!state.readOnly) {
+          if (e.shiftKey) state.redo()
+          else state.undo()
+        }
         return
       }
       if (mod && e.key.toLowerCase() === 'y') {
         e.preventDefault()
-        state.redo()
+        if (!state.readOnly) state.redo()
         return
       }
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        void save(true)
-        toast({ title: 'Design saved' })
+        if (!state.readOnly) {
+          void save(true)
+          toast({ title: 'Design saved' })
+        }
         return
       }
       if (mod && e.key.toLowerCase() === 'd') {
         e.preventDefault()
-        state.duplicateSelection()
+        if (canMutate) state.duplicateSelection()
         return
       }
       if (mod && e.key.toLowerCase() === 'c') {
@@ -544,57 +627,59 @@ export default function Editor() {
       }
       if (mod && e.key.toLowerCase() === 'x') {
         state.copySelection()
-        state.deleteSelection()
+        if (canMutate) state.deleteSelection()
         return
       }
-      if (mod && e.key.toLowerCase() === 'v') {
-        state.pasteClipboard()
-        return
-      }
+      // NOTE: Ctrl+V is handled solely by the native `paste` listener below so elements never double-paste!
       if (mod && e.key.toLowerCase() === 'g') {
         e.preventDefault()
-        if (e.shiftKey) state.ungroupSelection()
-        else state.groupSelection()
+        if (canMutate) {
+          if (e.shiftKey) state.ungroupSelection()
+          else state.groupSelection()
+        }
         return
       }
       if (mod && e.key.toLowerCase() === 'a') {
         e.preventDefault()
-        const els = state.pages[state.currentPage].elements.filter((el) => !el.locked)
+        const els = (curPage?.elements ?? []).filter((el) => !el.locked)
         state.setSelection(els.map((el) => el.id))
         return
       }
       if (mod && e.key.toLowerCase() === 'l') {
         e.preventDefault()
-        const hasLocked = state.pages[state.currentPage].elements.some((el) => state.selectedIds.includes(el.id) && el.locked)
-        state.setLock(state.selectedIds, !hasLocked)
+        if (canMutate && state.selectedIds.length) {
+          const hasLocked = curPage.elements.some((el) => state.selectedIds.includes(el.id) && el.locked)
+          state.setLock(state.selectedIds, !hasLocked)
+        }
         return
       }
-      if (mod && (e.key === ']' || e.key === '[')) {
+      if (mod && (e.code === 'BracketRight' || e.code === 'BracketLeft' || e.key === ']' || e.key === '[' || e.key === '}' || e.key === '{')) {
         e.preventDefault()
-        for (const id of state.selectedIds) state.moveLayer(id, e.key === ']' ? (e.shiftKey ? 'front' : 'up') : (e.shiftKey ? 'back' : 'down'))
+        if (canMutate && state.selectedIds.length) {
+          const forward = e.code === 'BracketRight' || e.key === ']' || e.key === '}'
+          state.moveLayers(state.selectedIds, forward ? (e.shiftKey ? 'front' : 'up') : (e.shiftKey ? 'back' : 'down'))
+        }
         return
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (state.selectedIds.length) {
+        if (canMutate && state.selectedIds.length) {
           e.preventDefault()
           state.deleteSelection()
         }
         return
       }
-      // nudge
-      if (e.key.startsWith('Arrow') && state.selectedIds.length) {
+      // undoable nudge (respects locked elements, locked page, and readOnly)
+      if (e.key.startsWith('Arrow') && canMutate && state.selectedIds.length) {
         e.preventDefault()
         const step = e.shiftKey ? 10 : 1
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
-        const patch = {}
-        for (const id of state.selectedIds) {
-          const el = state.pages[state.currentPage].elements.find((el) => el.id === id)
-          if (el) {
-            state.updateElementsLive([id], { x: el.x + dx, y: el.y + dy })
-          }
+        const movable = curPage.elements.filter((el) => state.selectedIds.includes(el.id) && !el.locked)
+        if (!movable.length) return
+        if (!e.repeat) state.pushHistory()
+        for (const el of movable) {
+          state.updateElementsLive([el.id], { x: Math.round(el.x + dx), y: Math.round(el.y + dy) })
         }
-        void patch
         return
       }
       if (e.key === '+' || e.key === '=') state.zoomIn()
@@ -850,10 +935,12 @@ export default function Editor() {
       )}
 
       <div className="flex flex-1 min-h-0">
-        {/* desktop rail */}
-        <div className="hidden md:flex">
-          <LeftRail vertical />
-        </div>
+        {/* desktop rail — mount conditionally so hooks/MCP sync never double-fire */}
+        {!isMobile && (
+          <div className="flex">
+            <LeftRail vertical />
+          </div>
+        )}
 
         {/* v0.5: comments panel — replaces the tool panel while open */}
         {commentsOpen ? (
@@ -1048,9 +1135,11 @@ export default function Editor() {
       )}
 
       {/* mobile rail */}
-      <div className="md:hidden border-t border-white/[0.07]">
-        <LeftRail vertical={false} />
-      </div>
+      {isMobile && (
+        <div className="border-t border-white/[0.07]">
+          <LeftRail vertical={false} />
+        </div>
+      )}
 
       {/* save indicator (mobile) */}
       {isMobile && saving && (
@@ -1074,17 +1163,17 @@ export default function Editor() {
       )}
 
       <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
-        <DialogContent className="rounded-[28px] bg-[#16181D] border-white/10 text-white sm:max-w-sm">
+        <DialogContent className="rounded-[28px] bg-[#16181D] border-white/10 text-white sm:max-w-sm max-h-[80vh] flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-lg font-bold">
               <Keyboard size={18} className="text-[#02C0CC]" /> Keyboard shortcuts
             </DialogTitle>
           </DialogHeader>
-          <div className="divide-y divide-white/[0.07]">
+          <div className="divide-y divide-white/[0.07] overflow-y-auto cv-scroll-dark pr-1">
             {SHORTCUTS.map(([keys, label]) => (
-              <div key={keys} className="flex items-center justify-between py-2">
+              <div key={keys} className="flex items-center justify-between py-2 gap-2">
                 <span className="text-[13px] text-white/70">{label}</span>
-                <kbd className="text-[11px] font-semibold bg-white/[0.08] border border-white/10 rounded-md px-2 py-1">{keys}</kbd>
+                <kbd className="text-[11px] font-semibold bg-white/[0.08] border border-white/10 rounded-md px-2 py-1 shrink-0">{keys}</kbd>
               </div>
             ))}
           </div>

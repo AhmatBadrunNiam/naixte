@@ -301,4 +301,79 @@ describe('Canva parity upgrades', () => {
     expect(svg).toContain('stroke="#02C0CC"')
     expect(svg).not.toContain('textLength=""')
   })
+
+  it('enforces lock/readOnly guards, smart selection-aware alignment, match size, atomic moveLayers, copy-to-all-pages, and select-similar', () => {
+    const store = useEditorStore.getState()
+    const a = createShapeElement('rect', { x: 100, y: 100, width: 200, height: 100, fill: '#7630D7' })
+    const b = createShapeElement('rect', { x: 420, y: 260, width: 80, height: 60, fill: '#7630D7' })
+    const c = createShapeElement('rect', { x: 50, y: 50, width: 90, height: 90, fill: '#02C0CC', locked: true })
+    const d = createTextElement({ text: 'Brand Title', fontFamily: 'Poppins', fill: '#7630D7' })
+    store.addElementsBulk([a, b, c, d])
+
+    // 1. deleteSelection skips locked elements
+    useEditorStore.getState().setSelection([c.id])
+    useEditorStore.getState().deleteSelection()
+    expect(useEditorStore.getState().pages[0].elements.some((e) => e.id === c.id)).toBe(true)
+
+    // 2. Smart Align (auto): 2+ elements align to selection bounding box, not page edges
+    useEditorStore.getState().alignElements([a.id, b.id], 'left', 'auto')
+    const afterAlign = useEditorStore.getState().pages[0].elements
+    expect(afterAlign.find((e) => e.id === a.id)?.x).toBe(100)
+    expect(afterAlign.find((e) => e.id === b.id)?.x).toBe(100)
+
+    // Explicit page scope aligns to page 0 (and respects per-page custom size)
+    useEditorStore.getState().resizePage(useEditorStore.getState().pages[0].id, 600, 400)
+    useEditorStore.getState().alignElements([b.id], 'right', 'page')
+    expect(useEditorStore.getState().pages[0].elements.find((e) => e.id === b.id)?.x).toBe(520)
+
+    // 3. Match Size resizes unlocked targets to anchor dimensions in 1 undo step
+    useEditorStore.getState().setSelection([a.id, b.id, c.id])
+    useEditorStore.getState().matchSizeSelection('both')
+    const afterMatch = useEditorStore.getState().pages[0].elements
+    expect(afterMatch.find((e) => e.id === b.id)?.width).toBe(200)
+    expect(afterMatch.find((e) => e.id === b.id)?.height).toBe(100)
+    // Locked element c stays untouched
+    expect(afterMatch.find((e) => e.id === c.id)?.width).toBe(90)
+
+    // 4. Atomic moveLayers preserves relative z-order across multi-selection in 1 undo step
+    const beforeMovePast = useEditorStore.getState().past.length
+    useEditorStore.getState().moveLayers([a.id, b.id], 'front')
+    const zIds = useEditorStore.getState().pages[0].elements.map((e) => e.id)
+    expect(zIds.slice(-2)).toEqual([a.id, b.id])
+    expect(useEditorStore.getState().past.length).toBe(beforeMovePast + 1)
+
+    // 5. Select Similar selects all unlocked visible elements matching fill color
+    useEditorStore.getState().setSelection([a.id])
+    const matchedColor = useEditorStore.getState().selectSimilarElements('color')
+    expect(matchedColor).toBe(3) // a, b, d all have #7630D7; c is #02C0CC & locked
+    expect(useEditorStore.getState().selectedIds.sort()).toEqual([a.id, b.id, d.id].sort())
+
+    // 6. Copy to All Pages stamps selected elements onto every other unlocked page in 1 undo step
+    useEditorStore.getState().addPage()
+    useEditorStore.getState().addPage()
+    useEditorStore.getState().setCurrentPage(0)
+    useEditorStore.getState().setSelection([a.id])
+    const copiedCount = useEditorStore.getState().copySelectionToAllPages()
+    expect(copiedCount).toBe(2)
+    expect(useEditorStore.getState().pages[1].elements).toHaveLength(1)
+    expect(useEditorStore.getState().pages[2].elements).toHaveLength(1)
+    expect(useEditorStore.getState().pages[1].elements[0].id).not.toBe(a.id)
+
+    // 7. Loading a readOnly design enforces editingMode: 'viewing'
+    const now = new Date().toISOString()
+    useEditorStore.getState().loadDesign({
+      id: 'ro-test',
+      name: 'Read Only',
+      width: 1000,
+      height: 800,
+      thumbnail: '',
+      source: 'user',
+      readOnly: true,
+      createdAt: now,
+      updatedAt: now,
+      pages: [{ id: 'p-ro', background: { type: 'solid', color: '#FFFFFF' }, elements: [a] }],
+    })
+    expect(useEditorStore.getState().readOnly).toBe(true)
+    expect(useEditorStore.getState().editingMode).toBe('viewing')
+  })
 })

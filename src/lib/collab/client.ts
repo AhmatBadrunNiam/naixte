@@ -47,6 +47,8 @@ export class CollabSession {
   private lastCursorSent = 0
   private pendingCursor: { page: number; x: number; y: number; selection?: string[] } | null = null
   private persistTimer: ReturnType<typeof setTimeout> | null = null
+  private cursorTimer: ReturnType<typeof setTimeout> | null = null
+  private flushing = false
   private booted = false
 
   // callbacks
@@ -130,12 +132,22 @@ export class CollabSession {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.persistTimer) clearTimeout(this.persistTimer)
+    if (this.cursorTimer) clearTimeout(this.cursorTimer)
+    this.persistTimer = null
+    this.cursorTimer = null
     if (typeof window !== 'undefined') {
       window.removeEventListener('offline', this.onOffline)
       window.removeEventListener('online', this.onOnline)
     }
-    // v0.10: flush what we can one last time, then durably persist the rest
-    void this.flush().finally(() => this.scheduleQueuePersist(0))
+    // v0.10: flush what we can one last time, then durably persist the rest directly (no post-dispose timers)
+    void this.flush().finally(() => {
+      if (this.queue.length) {
+        void persistQueue(
+          this.designId,
+          this.queue as unknown as Array<{ eventId: string; hlc?: string; op: Record<string, unknown> }>,
+        )
+      }
+    })
     this.es?.close()
     this.es = null
   }
@@ -155,6 +167,7 @@ export class CollabSession {
     this.es = es
 
     es.onopen = () => {
+      if (this.disposed || this.es !== es) return
       this.backoff = 500
       this.setStatus('live')
     }
@@ -260,9 +273,10 @@ export class CollabSession {
 
   /** debounced durable persist of the pending queue (offline survival) */
   private scheduleQueuePersist(delay = 500) {
-    if (this.persistTimer) return
+    if (this.disposed || this.persistTimer) return
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null
+      if (this.disposed) return
       void persistQueue(
         this.designId,
         this.queue as unknown as Array<{ eventId: string; hlc?: string; op: Record<string, unknown> }>,
@@ -271,36 +285,47 @@ export class CollabSession {
   }
 
   private async flush() {
-    if (!this.queue.length) return
-    const batch = this.queue.splice(0, 20)
+    if (this.flushing || !this.queue.length) return
+    this.flushing = true
     try {
-      const res = await fetch(`/api/collab/${encodeURIComponent(this.designId)}/events`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pid: this.pid, name: this.name, color: this.color, events: batch }),
-      })
-      if (res.ok) {
-        this.onQueueDepth?.(this.queue.length)
-        this.scheduleQueuePersist(100)
-      } else if (res.status === 403 || res.status === 404 || res.status === 503) {
-        // v0.11.8: 403 = this tab has no write authority on this design
-        // (owned by another account) — drop the queue like 404/503 instead
-        // of retrying forever; the local editor keeps working. Design gone
-        // (404) / db down (503) — same treatment.
-        this.queue = []
-        this.onQueueDepth?.(0)
-        this.scheduleQueuePersist(0)
-      } else {
-        // transient server error — keep the batch for the next tick
-        this.queue = [...batch, ...this.queue].slice(0, MAX_QUEUE)
+      while (this.queue.length) {
+        const batch = this.queue.splice(0, 20)
+        try {
+          const res = await fetch(`/api/collab/${encodeURIComponent(this.designId)}/events`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pid: this.pid, name: this.name, color: this.color, events: batch }),
+          })
+          if (res.ok) {
+            if (!this.disposed) {
+              this.onQueueDepth?.(this.queue.length)
+              this.scheduleQueuePersist(100)
+            }
+          } else if (res.status === 403 || res.status === 404 || res.status === 503) {
+            // v0.11.8: 403 = no write authority — drop queue instead of retrying forever.
+            this.queue = []
+            if (!this.disposed) {
+              this.onQueueDepth?.(0)
+              this.scheduleQueuePersist(0)
+            }
+            break
+          } else {
+            // transient server error — keep batch at front and pause until next tick
+            this.queue = [...batch, ...this.queue].slice(0, MAX_QUEUE)
+            break
+          }
+        } catch {
+          // OFFLINE — retain batch at front and persist for retry on reconnect
+          this.queue = [...batch, ...this.queue].slice(0, MAX_QUEUE)
+          if (!this.disposed) {
+            this.onQueueDepth?.(this.queue.length)
+            this.scheduleQueuePersist(0)
+          }
+          break
+        }
       }
-    } catch {
-      // v0.10: OFFLINE — retain the batch at the front of the queue; the
-      // next tick retries. Editing continues and nothing is dropped while
-      // the network is down (bounded by MAX_QUEUE; queue + doc also persist).
-      this.queue = [...batch, ...this.queue].slice(0, MAX_QUEUE)
-      this.onQueueDepth?.(this.queue.length)
-      this.scheduleQueuePersist(0)
+    } finally {
+      this.flushing = false
     }
   }
 
@@ -322,13 +347,25 @@ export class CollabSession {
     }
   }
 
-  /** Throttled cursor broadcast (page coords + current selection).
-   *  v0.9.2: 300 ms floor — ~3 updates/s is plenty for remote cursors and
-   *  cuts the presence-write storm (each write is a remote-DB upsert). */
+  /** Throttled cursor broadcast (page coords + current selection) with trailing flush. */
   sendCursor(cursor: { page: number; x: number; y: number; selection?: string[] }) {
+    if (this.disposed) return
     this.pendingCursor = cursor
     const now = Date.now()
-    if (now - this.lastCursorSent < 300) return
+    const remaining = 300 - (now - this.lastCursorSent)
+    if (remaining > 0) {
+      if (!this.cursorTimer) {
+        this.cursorTimer = setTimeout(() => {
+          this.cursorTimer = null
+          if (!this.disposed && this.pendingCursor) this.sendCursor(this.pendingCursor)
+        }, remaining)
+      }
+      return
+    }
+    if (this.cursorTimer) {
+      clearTimeout(this.cursorTimer)
+      this.cursorTimer = null
+    }
     this.lastCursorSent = now
     void fetch(`/api/collab/${encodeURIComponent(this.designId)}/presence`, {
       method: 'POST',

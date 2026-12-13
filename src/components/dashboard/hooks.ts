@@ -100,21 +100,26 @@ export function useDesigns(folderId?: string | null) {
   const [hasMore, setHasMore] = useState(false)
   const loadingMoreRef = useRef(false)
   const nextCursorRef = useRef<{ cursor: string; id: string } | null>(null)
+  const reqSeqRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    const seq = ++reqSeqRef.current
     try {
       const page = await fetchDesignsPage(null, folderId)
+      if (seq !== reqSeqRef.current) return
       setDesigns(page.designs)
+      setDbIssue(null)
       setHasMore(page.nextCursor !== null)
       nextCursorRef.current = page.nextCursor
     } catch (err) {
+      if (seq !== reqSeqRef.current) return
       const e = err as ApiError
       setDbIssue(e.code ?? e.message)
       setDesigns([])
       setHasMore(false)
       nextCursorRef.current = null
     } finally {
-      setLoadedFor(folderId ?? null)
+      if (seq === reqSeqRef.current) setLoadedFor(folderId ?? null)
     }
   }, [folderId])
 
