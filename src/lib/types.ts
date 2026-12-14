@@ -818,6 +818,10 @@ export interface PageData {
   title?: string
   /** when true, elements on this page are locked against accidental drags/edits */
   locked?: boolean
+  /** when true, slide is skipped during presentation and preview playback */
+  hidden?: boolean
+  /** optional per-slide playback duration in seconds (for preview/video export) */
+  duration?: number
 }
 
 /** user-placed ruler guide (position in page px; scoped to a page) */

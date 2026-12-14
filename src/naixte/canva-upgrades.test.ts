@@ -27,6 +27,14 @@ import { CURATED_STYLE_PACKS, CURATED_FONT_SETS, rotateStylePack } from '@/lib/c
 import { frameClipPathD } from '@/lib/v06-geometry'
 import { IMAGE_FILTER_PRESETS, DUOTONE_PRESETS, applyDuotoneToImageData, applyExtendedAdjustmentsToImageData, imageHasFilters } from '@/lib/image-filters'
 import { buildQrPayload } from '@/components/editor/apps/QRApp'
+import { mergePages, stampPagesWithDiff } from '@/lib/collab/merge'
+import {
+  computeMeasurementRedlines,
+  computeStraightenCoverScale,
+  extractDocumentFonts,
+  replaceTextInPages,
+} from '@/lib/canva-power-ops'
+import { ZipWriter } from '@/lib/pptx/zip-writer'
 
 describe('Canva parity upgrades', () => {
   beforeEach(() => {
@@ -586,5 +594,128 @@ describe('Canva parity upgrades', () => {
     expect(buildQrPayload('wifi', { wifiSsid: 'Cafe;Guest', wifiPass: 'secret123', wifiAuth: 'WPA' })).toBe('WIFI:T:WPA;S:Cafe\\;Guest;P:secret123;;')
     expect(buildQrPayload('vcard', { vcardName: 'Ahmat', vcardPhone: '08123', vcardEmail: 'a@b.id' })).toContain('BEGIN:VCARD')
     expect(buildQrPayload('email', { emailTo: 'halo@naixte.id', emailSubject: 'Order' })).toBe('mailto:halo@naixte.id?subject=Order')
+  })
+
+  it('prevents undo zombie resurrection on divergent collab merge, supports global font replace, straighten cover scale, Alt redlines, slide hide, readOnly guards, and ZIP packing', async () => {
+    // 1. P0 Collab/Undo Tombstone Convergence (no zombie layer resurrection)
+    const el = createShapeElement('rect', { x: 100, y: 120, width: 240, height: 140, fill: '#7630D7' })
+    useEditorStore.getState().addElement(el)
+    const serverPagesWithEl = structuredClone(useEditorStore.getState().pages)
+    expect(serverPagesWithEl[0].elements.some((e) => e.id === el.id)).toBe(true)
+
+    // User presses Undo — reconciled pages carry tombstone for `el.id` with newer HLC
+    useEditorStore.getState().undo()
+    const clientAfterUndo = useEditorStore.getState().pages
+    expect(clientAfterUndo[0].elements).toHaveLength(0)
+    expect(clientAfterUndo[0].tombstones?.[el.id]).toBeTruthy()
+
+    // Divergent PUT merge on server: server still has `el`, client sends undone pages
+    const mergedAfterUndo = mergePages(serverPagesWithEl, clientAfterUndo)
+    expect(mergedAfterUndo[0].elements).toHaveLength(0)
+    expect(mergedAfterUndo[0].tombstones?.[el.id]).toBeTruthy()
+
+    // User presses Redo — stale tombstone cleared and element re-stamped newer than tombstone
+    useEditorStore.getState().redo()
+    const clientAfterRedo = useEditorStore.getState().pages
+    expect(clientAfterRedo[0].elements.some((e) => e.id === el.id)).toBe(true)
+    const mergedAfterRedo = mergePages(mergedAfterUndo, clientAfterRedo)
+    expect(mergedAfterRedo[0].elements.some((e) => e.id === el.id)).toBe(true)
+
+    // stampPagesWithDiff + mergePages preserve page metadata (title, notes, hidden, locked)
+    useEditorStore.getState().setPageTitle(0, 'Executive Summary')
+    useEditorStore.getState().setPageHidden(0, true)
+    const metaA = structuredClone(useEditorStore.getState().pages)
+    const metaB = stampPagesWithDiff(metaA, metaA, '9999999999999-0000-test')
+    const mergedMeta = mergePages(metaA, metaB)
+    expect(mergedMeta[0].title).toBe('Executive Summary')
+    expect(mergedMeta[0].hidden).toBe(true)
+    useEditorStore.getState().setPageHidden(0, false)
+
+    // markSaved(false) clears offlineRestored; applyRemoteOp keeps dirty=false and preserves surviving selection
+    useEditorStore.setState({ offlineRestored: true, dirty: false, selectedIds: [el.id] })
+    useEditorStore.getState().markSaved(false)
+    expect(useEditorStore.getState().offlineRestored).toBe(false)
+    useEditorStore.getState().applyRemoteOp({
+      seq: 1,
+      id: 'evt-remote-test',
+      designId: 'test-canva-upgrades',
+      actorId: 'peer-1',
+      kind: 'pages:replace',
+      payload: { pages: useEditorStore.getState().pages },
+      createdAt: new Date().toISOString(),
+    })
+    expect(useEditorStore.getState().dirty).toBe(false)
+    expect(useEditorStore.getState().selectedIds).toEqual([el.id])
+
+    // 2. Global Font Replacement & Locked Element Protection
+    const tOpen = createTextElement({ text: 'Revenue Q1', fontFamily: 'Poppins' })
+    const tLocked = createTextElement({ text: 'Revenue Q1 Locked', fontFamily: 'Poppins', locked: true })
+    const tbl = createTableElement({ fontFamily: 'Poppins' })
+    useEditorStore.getState().addElementsBulk([tOpen, tLocked, tbl])
+    const fonts = extractDocumentFonts(useEditorStore.getState().pages)
+    expect(fonts.find((f) => f.family === 'Poppins')?.count).toBeGreaterThanOrEqual(3)
+
+    const pastBeforeFont = useEditorStore.getState().past.length
+    const fontChanges = useEditorStore.getState().replaceFontEverywhere('Poppins', 'Montserrat', 'all')
+    expect(fontChanges).toBe(2) // tOpen + tbl changed; tLocked skipped
+    expect(useEditorStore.getState().past.length).toBe(pastBeforeFont + 1)
+    const elsAfterFont = useEditorStore.getState().pages[0].elements
+    expect((elsAfterFont.find((e) => e.id === tOpen.id) as TextElement).fontFamily).toBe('Montserrat')
+    expect((elsAfterFont.find((e) => e.id === tLocked.id) as TextElement).fontFamily).toBe('Poppins')
+    expect((elsAfterFont.find((e) => e.id === tbl.id) as TableElement).fontFamily).toBe('Montserrat')
+
+    // replaceTextInPages skips locked elements
+    const txtRes = replaceTextInPages(useEditorStore.getState().pages, 'Revenue', 'Profit')
+    expect(txtRes.replacements).toBe(1)
+    expect((txtRes.pages[0].elements.find((e) => e.id === tLocked.id) as TextElement).text).toBe('Revenue Q1 Locked')
+
+    // 3. Straighten Cover Scale & Alt-Hover Measurement Redlines
+    expect(computeStraightenCoverScale(1000, 500, 0)).toBe(1)
+    expect(computeStraightenCoverScale(1000, 500, 15)).toBeGreaterThan(1.1)
+
+    const edgeRedlines = computeMeasurementRedlines(
+      { x: 100, y: 80, width: 200, height: 100 },
+      null,
+      { width: 1000, height: 800 }
+    )
+    expect(edgeRedlines.lines.map((l) => l.distance)).toEqual([100, 700, 80, 620])
+
+    const siblingRedlines = computeMeasurementRedlines(
+      { x: 100, y: 100, width: 100, height: 100 },
+      { x: 260, y: 240, width: 100, height: 100 },
+      { width: 1000, height: 800 }
+    )
+    expect(siblingRedlines.lines.map((l) => l.distance)).toEqual([60, 40])
+    expect(siblingRedlines.extensions.length).toBe(2)
+
+    const nestedRedlines = computeMeasurementRedlines(
+      { x: 120, y: 130, width: 60, height: 40 },
+      { x: 100, y: 100, width: 200, height: 200 },
+      { width: 1000, height: 800 }
+    )
+    expect(nestedRedlines.lines.map((l) => l.distance)).toEqual([20, 120, 30, 130])
+
+    // 4. readOnly Guards
+    useEditorStore.setState({ readOnly: true })
+    const countBefore = useEditorStore.getState().pages[0].elements.length
+    const pagesBefore = useEditorStore.getState().pages.length
+    useEditorStore.getState().addElement(createShapeElement('ellipse'))
+    useEditorStore.getState().addPage()
+    useEditorStore.getState().setPageHidden(0, true)
+    expect(useEditorStore.getState().pages[0].elements.length).toBe(countBefore)
+    expect(useEditorStore.getState().pages.length).toBe(pagesBefore)
+    expect(useEditorStore.getState().pages[0].hidden).toBeUndefined()
+    useEditorStore.setState({ readOnly: false })
+
+    // 5. Multi-page ZIP packaging via ZipWriter
+    const zip = new ZipWriter()
+    await zip.addText('deck-page-1.svg', '<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+    await zip.addBytes('deck-page-2.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), { store: true })
+    const archive = await zip.finalize()
+    expect(zip.size).toBe(2)
+    expect(archive[0]).toBe(0x50) // 'P'
+    expect(archive[1]).toBe(0x4b) // 'K'
+    expect(archive[2]).toBe(0x03)
+    expect(archive[3]).toBe(0x04)
   })
 })

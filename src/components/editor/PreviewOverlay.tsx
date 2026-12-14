@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, X, Gauge } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
@@ -20,10 +20,21 @@ export function PreviewOverlay() {
 
 function PreviewOverlayInner() {
   const setOpen = useEditorStore((s) => s.setPreviewOpen)
-  const pages = useEditorStore((s) => s.pages)
+  const rawPages = useEditorStore((s) => s.pages)
   const width = useEditorStore((s) => s.width)
   const height = useEditorStore((s) => s.height)
-  const { index, steps, step, next, prev, goTo, replay, atStart, atEnd, stage } = usePlayback(pages, useEditorStore.getState().currentPage)
+  const { pages, startIdx } = useMemo(() => {
+    const cur = useEditorStore.getState().currentPage
+    const entries = rawPages.map((p, origIdx) => ({ p, origIdx })).filter(({ p }) => !p.hidden)
+    if (!entries.length) return { pages: rawPages, startIdx: Math.min(cur, Math.max(0, rawPages.length - 1)) }
+    const found = entries.findIndex((e) => e.origIdx === cur)
+    const fallback = entries.findIndex((e) => e.origIdx > cur)
+    return {
+      pages: entries.map((e) => e.p),
+      startIdx: found >= 0 ? found : fallback >= 0 ? fallback : 0,
+    }
+  }, [rawPages])
+  const { index, steps, step, next, prev, goTo, replay, atStart, atEnd, stage } = usePlayback(pages, startIdx)
   const [autoPlay, setAutoPlay] = useState(false)
   const [reduceMotion, setReduceMotion] = useState(false)
   const page = pages[index]

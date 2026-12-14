@@ -2,9 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Search, ChevronDown, SlidersHorizontal, Star, Upload, Trash2 } from 'lucide-react'
+import { Search, ChevronDown, SlidersHorizontal, Star, Upload, Trash2, Sparkles, X } from 'lucide-react'
 import { FONTS } from '@/lib/editor-utils'
 import { ensureFontLoaded, loadCustomFonts, type CustomFont } from '@/lib/fonts/loader'
+import { useEditorStore } from '@/store/editor-store'
+import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 
 interface FontDropdownProps {
@@ -22,7 +24,10 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [cat, setCat] = useState<string>('All')
   const [custom, setCustom] = useState<CustomFont[]>([])
+  const [swapOffer, setSwapOffer] = useState<{ from: string; to: string } | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const replaceFontEverywhere = useEditorStore((s) => s.replaceFontEverywhere)
+  const readOnly = useEditorStore((s) => s.readOnly)
 
   const cats = useMemo(() => (custom.length ? ['All', 'custom', 'sans', 'serif', 'display', 'handwriting', 'mono'] : ['All', 'sans', 'serif', 'display', 'handwriting', 'mono']), [custom.length])
 
@@ -63,6 +68,7 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
       }
       void refreshCustom()
       ensureFontLoaded(value)
+      setSwapOffer(null)
     }
     setOpen(!open)
   }
@@ -106,6 +112,33 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
   const removeCustom = async (id: string) => {
     const res = await fetch(`/api/fonts/custom?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
     if (res.ok) setCustom((c) => c.filter((f) => f.id !== id))
+  }
+
+  const pickFont = (family: string) => {
+    const prev = swapOffer?.from ?? value
+    ensureFontLoaded(family)
+    onChange(family)
+    if (prev && prev.toLowerCase() !== family.toLowerCase()) {
+      setSwapOffer({ from: prev, to: family })
+    } else {
+      setOpen(false)
+    }
+  }
+
+  const runSwapAll = (scope: 'all' | 'page') => {
+    if (!swapOffer || readOnly) return
+    ensureFontLoaded(swapOffer.to)
+    const count = replaceFontEverywhere(swapOffer.from, swapOffer.to, scope)
+    if (count > 0) {
+      toast({
+        title: `Changed ${count} font${count > 1 ? 's' : ''}`,
+        description: `${swapOffer.from} → ${swapOffer.to}${scope === 'all' ? ' across all slides' : ' on this slide'}`,
+      })
+    } else {
+      toast({ title: 'All matching items already use this font' })
+    }
+    setSwapOffer(null)
+    setOpen(false)
   }
 
   return (
@@ -196,7 +229,7 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
                     onMouseEnter={() => ensureFontLoaded(f.family)}
                   >
                     <button
-                      onClick={() => { onChange(f.family); ensureFontLoaded(f.family); setOpen(false) }}
+                      onClick={() => pickFont(f.family)}
                       className="flex items-center gap-2.5 flex-1 min-w-0 h-full"
                     >
                       <Star size={12} className={cn('shrink-0', value === f.family ? 'text-[#FFD166]' : 'text-white/20')} />
@@ -220,6 +253,47 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
                 <div className="px-3 py-6 text-center text-[12px] text-white/40">No fonts match “{query}”</div>
               )}
             </div>
+
+            {/* Canva-style Change All Font footer */}
+            {swapOffer && !readOnly && (
+              <div className="border-t border-white/10 bg-[#7630D7]/20 px-2.5 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-white">
+                  <span className="flex items-center gap-1 truncate">
+                    <Sparkles size={11} className="text-[#02C0CC] shrink-0" />
+                    <span className="truncate">
+                      Change all {swapOffer.from} → {swapOffer.to}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwapOffer(null)
+                      setOpen(false)
+                    }}
+                    className="text-white/55 hover:text-white shrink-0"
+                    aria-label="Dismiss font change all"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => runSwapAll('page')}
+                    className="flex-1 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white transition-colors"
+                  >
+                    This slide
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runSwapAll('all')}
+                    className="flex-1 h-7 rounded-lg bg-[#7630D7] hover:bg-[#8B5CF6] text-[11px] font-semibold text-white transition-colors"
+                  >
+                    All slides
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* upload */}
             <button

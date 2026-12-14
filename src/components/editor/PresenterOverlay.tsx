@@ -75,7 +75,7 @@ export function PresenterOverlay() {
 
 function PresenterOverlayInner() {
   const designId = useEditorStore((s) => s.designId) ?? ''
-  const pages = useEditorStore((s) => s.pages)
+  const rawPages = useEditorStore((s) => s.pages)
   const version = useEditorStore((s) => s.version)
   const width = useEditorStore((s) => s.width)
   const height = useEditorStore((s) => s.height)
@@ -88,7 +88,19 @@ function PresenterOverlayInner() {
   const pausePresentationToEdit = useEditorStore((s) => s.pausePresentationToEdit)
   const endPresentationSession = useEditorStore((s) => s.endPresentationSession)
 
-  const initialIdx = paused ? paused.index : currentPage
+  const visibleEntries = useMemo(() => {
+    const shown = rawPages.map((p, origIdx) => ({ p, origIdx })).filter(({ p }) => !p.hidden)
+    return shown.length > 0 ? shown : rawPages.map((p, origIdx) => ({ p, origIdx }))
+  }, [rawPages])
+  const pages = useMemo(() => visibleEntries.map((e) => e.p), [visibleEntries])
+
+  const desiredOrigIdx = paused ? paused.index : currentPage
+  const initialIdx = useMemo(() => {
+    const exact = visibleEntries.findIndex((e) => e.origIdx === desiredOrigIdx)
+    if (exact >= 0) return exact
+    const nextVis = visibleEntries.findIndex((e) => e.origIdx > desiredOrigIdx)
+    return nextVis >= 0 ? nextVis : 0
+  }, [visibleEntries, desiredOrigIdx])
   const initialStep = paused ? paused.step : 0
 
   const {
@@ -147,44 +159,46 @@ function PresenterOverlayInner() {
   const enterEditOnSlide = useCallback(
     (editSlideIdx: number) => {
       const st = useEditorStore.getState()
-      const targetIdx = Math.max(0, Math.min(editSlideIdx, Math.max(0, pages.length - 1)))
-      if (targetIdx !== safeIndex) {
-        st.setCurrentPage(safeIndex)
-        st.openSameDesignSplit(targetIdx)
+      const origLiveIdx = visibleEntries[safeIndex]?.origIdx ?? safeIndex
+      const origTargetIdx = visibleEntries[editSlideIdx]?.origIdx ?? Math.max(0, Math.min(editSlideIdx, Math.max(0, rawPages.length - 1)))
+      if (origTargetIdx !== origLiveIdx) {
+        st.setCurrentPage(origLiveIdx)
+        st.openSameDesignSplit(origTargetIdx)
         st.switchActivePane(2)
       } else {
         if (!st.splitView) st.openSameDesignSplit()
       }
       pausePresentationToEdit({
-        index: safeIndex,
-        editPageIndex: targetIdx,
+        index: origLiveIdx,
+        editPageIndex: origTargetIdx,
         step,
         startedAt,
         liveSync: false, // keep Monitor 2 rock-solid uninterrupted while Operator edits
         audienceOpen: audienceConnected,
       })
       toast({
-        title: `Edit Slide ${targetIdx + 1} di Multi-Screen (Presentasi Live di Slide ${safeIndex + 1})`,
+        title: `Edit Slide ${origTargetIdx + 1} di Multi-Screen (Presentasi Live di Slide ${origLiveIdx + 1})`,
         description: 'Presentasi tetap aman berjalan; klik PgUp/PgDn atau Monitor 2 tetap berpindah normal.',
       })
     },
-    [pages.length, pausePresentationToEdit, safeIndex, step, startedAt, audienceConnected]
+    [visibleEntries, rawPages.length, pausePresentationToEdit, safeIndex, step, startedAt, audienceConnected]
   )
 
   // Esc pauses cleanly into Full Editor on current slide instead of destroying session
   const pauseToEditor = useCallback(() => {
+    const origLiveIdx = visibleEntries[safeIndex]?.origIdx ?? safeIndex
     pausePresentationToEdit({
-      index: safeIndex,
+      index: origLiveIdx,
       step,
       startedAt,
       liveSync,
       audienceOpen: audienceConnected,
     })
     toast({
-      title: `Presentasi aktif di Slide ${safeIndex + 1} (Mode Editor)`,
+      title: `Presentasi aktif di Slide ${origLiveIdx + 1} (Mode Editor)`,
       description: 'Menu Live Presenter tetap tampil di atas agar remote PPT & Monitor 2 tetap jalan aman.',
     })
-  }, [pausePresentationToEdit, safeIndex, step, startedAt, liveSync, audienceConnected])
+  }, [visibleEntries, pausePresentationToEdit, safeIndex, step, startedAt, liveSync, audienceConnected])
 
   const endCompletely = useCallback(() => {
     if (channelRef.current && designId) {

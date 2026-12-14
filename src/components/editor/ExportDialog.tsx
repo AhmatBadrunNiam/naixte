@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Download, Loader2, FileImage, FileType2, FileCode2, Film, ImagePlay, Presentation } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Download, Loader2, FileImage, FileType2, FileCode2, Film, ImagePlay, Presentation, Archive } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { captureStage, canvasBridge } from './canvas/canvas-bridge'
 import { exportDesignToSVGs, downloadSVG } from '@/lib/svg-export'
@@ -48,6 +48,15 @@ function triggerDownload(url: string, filename: string) {
   a.remove()
 }
 
+function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(',')
+  const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
 /**
  * Parse a 1-based page selection spec like "1, 3-5" into sorted unique 0-based page indices.
  * Returns null if the spec is empty or contains invalid / out-of-range tokens.
@@ -79,7 +88,8 @@ export function parsePageRange(spec: string, totalPages: number): number[] | nul
 const SCALES = [
   { id: 1, label: '1×', hint: 'Standard' },
   { id: 2, label: '2×', hint: 'High-res' },
-  { id: 3, label: '3×', hint: 'Max quality' },
+  { id: 3, label: '3×', hint: 'Print' },
+  { id: 4, label: '4×', hint: 'Ultra 4K' },
 ]
 
 const FORMATS = [
@@ -124,11 +134,19 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [pageMode, setPageMode] = useState<'current' | 'all' | 'custom'>('current')
   const [customRange, setCustomRange] = useState('')
   const [transparentBg, setTransparentBg] = useState(false)
+  const [bundleZip, setBundleZip] = useState(true)
   const [quality, setQuality] = useState(92)
   const [cropMarksAndBleed, setCropMarksAndBleed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
   const [progressLabel, setProgressLabel] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   // v0.15 (R5): GIF options — size cap, frame rate, dithering, and
   // the page range ("a social-loop GIF from any page range")
   const [gifSize, setGifSize] = useState<number>(720)
@@ -138,18 +156,20 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [gifFrom, setGifFrom] = useState(1)
   const [gifToOverride, setGifToOverride] = useState<number | null>(null)
   const gifTo = gifToOverride === null ? pages.length : Math.max(1, Math.min(gifToOverride, pages.length))
-  const videoFormat = detectVideoFormat()
-  const videoDuration = estimateVideoDuration(pages)
+  const videoFormat = useMemo(() => (open ? detectVideoFormat() : null), [open])
+  const videoDuration = useMemo(() => (open ? estimateVideoDuration(pages) : 0), [open, pages])
+  const hasAutoplayVideo = useMemo(() => (open ? pagesHaveAutoplayVideo(pages) : false), [open, pages])
   // v0.15 R2: which engine will exportVideo use for THIS design?
   // (audio designs keep MediaRecorder; silent designs get WebCodecs)
   const [engine, setEngine] = useState<VideoExportEngineDecision | null>(null)
   useEffect(() => {
+    if (!open) return
     let live = true
     void (async () => {
       const { width, height } = computeExportSize(
         designWidth || 1080,
         designHeight || 1080,
-        scale === 3 ? 1920 : scale === 2 ? 1440 : 960,
+        scale >= 4 ? 2560 : scale === 3 ? 1920 : scale === 2 ? 1440 : 960,
       )
       const wc = await detectWebCodecsVideoSupport(width, height)
       const mr = detectVideoFormat()
@@ -167,15 +187,12 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     return () => {
       live = false
     }
-  }, [pages, scale, designWidth, designHeight])
+  }, [open, pages, scale, designWidth, designHeight])
 
-  // Wave 5: does THIS browser's canvas actually encode WebP? Safari
-  // accepts 'image/webp' in toDataURL and silently returns PNG bytes —
-  // so the card is offered only where the probe passes (the §8
-  // discipline: degrade honestly, never offer a lie with a file
-  // extension). Probed once per dialog; null = not known yet.
+  // Wave 5: does THIS browser's canvas actually encode WebP?
   const [webpSupported, setWebpSupported] = useState<boolean | null>(null)
   useEffect(() => {
+    if (!open || webpSupported !== null) return
     let live = true
     void (async () => {
       const scratch = document.createElement('canvas')
@@ -187,7 +204,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     return () => {
       live = false
     }
-  }, [])
+  }, [open, webpSupported])
 
   const base = sanitizeFilename(name)
   const parsedCustomIndices = pageMode === 'custom' ? parsePageRange(customRange, pages.length) : null
@@ -198,33 +215,37 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         ? pages.map((_, i) => i)
         : (parsedCustomIndices ?? [])
   const customRangeInvalid = pages.length > 1 && format !== 'mp4' && format !== 'gif' && pageMode === 'custom' && parsedCustomIndices === null
-  const pageCount = selectedPageIndices.length || 1
+  const pageCount = selectedPageIndices.length
+  const canZipBundle =
+    selectedPageIndices.length > 1 &&
+    (format === 'png' || format === 'jpg' || format === 'webp' || format === 'svg')
   const estWidth = (canvasBridge.pageWidth || designWidth || 1080) * scale
   const estHeight = (canvasBridge.pageHeight || designHeight || 1080) * scale
 
-  // GIF pre-flight: which pages, how long, how many frames — computed
-  // BEFORE the export so the dialog can refuse the impossible ones
-  // up front (the caps are on the record in docs/GIF-EXPORT.md)
-  const gifRange: GifPageRange =
-    gifRangeMode === 'all'
-      ? { mode: 'all' }
-      : gifRangeMode === 'current'
-        ? { mode: 'current', currentPage: safeCurrentPage }
-        : { mode: 'range', from: gifFrom, to: Math.min(gifTo, pages.length) }
-  let gifPages: typeof pages | null = null
-  let gifError: string | null = null
-  let gifDuration = 0
-  let gifFrames = 0
-  try {
-    gifPages = selectGifPages(pages, gifRange)
-    const { total } = buildTimeline(gifPages)
-    const plan = planGifFrames(total, gifFps)
-    gifDuration = plan.durationSec
-    gifFrames = plan.frames
-  } catch (e) {
-    gifError = e instanceof Error ? e.message : String(e)
-  }
-  const gifSize2d = computeExportSize(designWidth || 1080, designHeight || 1080, gifSize)
+  // GIF pre-flight: skipped completely while dialog is closed
+  const { gifPages, gifError, gifDuration, gifFrames } = useMemo(() => {
+    if (!open || format !== 'gif') {
+      return { gifPages: null as typeof pages | null, gifError: null as string | null, gifDuration: 0, gifFrames: 0 }
+    }
+    const gifRange: GifPageRange =
+      gifRangeMode === 'all'
+        ? { mode: 'all' }
+        : gifRangeMode === 'current'
+          ? { mode: 'current', currentPage: safeCurrentPage }
+          : { mode: 'range', from: Math.min(gifFrom, pages.length), to: Math.min(gifTo, pages.length) }
+    try {
+      const selected = selectGifPages(pages, gifRange)
+      const { total } = buildTimeline(selected)
+      const plan = planGifFrames(total, gifFps)
+      return { gifPages: selected, gifError: null, gifDuration: plan.durationSec, gifFrames: plan.frames }
+    } catch (e) {
+      return { gifPages: null, gifError: e instanceof Error ? e.message : String(e), gifDuration: 0, gifFrames: 0 }
+    }
+  }, [open, format, pages, gifRangeMode, safeCurrentPage, gifFrom, gifTo, gifFps])
+  const gifSize2d = useMemo(
+    () => (open ? computeExportSize(designWidth || 1080, designHeight || 1080, gifSize) : { width: 0, height: 0 }),
+    [open, designWidth, designHeight, gifSize]
+  )
 
   const run = async () => {
     setBusy(true)
@@ -238,8 +259,9 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           designWidth: designWidth || 1080,
           designHeight: designHeight || 1080,
           pages,
-          maxWidth: scale === 3 ? 1920 : scale === 2 ? 1440 : 960,
+          maxWidth: scale >= 4 ? 2560 : scale === 3 ? 1920 : scale === 2 ? 1440 : 960,
           onProgress: (ratio, label) => {
+            if (!mountedRef.current) return
             setProgress(Math.round(ratio * 100))
             setProgressLabel(label)
           },
@@ -319,15 +341,36 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         const { inlineMediaImages } = await import('@/lib/svg-export')
         const inlined = await inlineMediaImages(pagesToExport)
         const svgs = exportDesignToSVGs(inlined, designWidth || 1080, designHeight || 1080, { transparentBg })
-        for (let k = 0; k < svgs.length; k++) {
-          const suffix = svgs.length > 1 ? `-page-${selectedPageIndices[k] + 1}` : ''
-          downloadSVG(svgs[k], `${base}${suffix}.svg`)
-          if (svgs.length > 1) await new Promise((r) => setTimeout(r, 380))
+        if (svgs.length > 1 && bundleZip) {
+          const { ZipWriter } = await import('@/lib/pptx/zip-writer')
+          const zip = new ZipWriter()
+          for (let k = 0; k < svgs.length; k++) {
+            if (mountedRef.current) {
+              setProgress(Math.round(((k + 1) / svgs.length) * 100))
+              setProgressLabel(`Packing SVG ${k + 1} of ${svgs.length}…`)
+            }
+            await zip.addText(`${base}-page-${selectedPageIndices[k] + 1}.svg`, svgs[k])
+          }
+          const zipBytes = await zip.finalize()
+          const blob = new Blob([zipBytes as BlobPart], { type: 'application/zip' })
+          const zipUrl = URL.createObjectURL(blob)
+          triggerDownload(zipUrl, `${base}-svg.zip`)
+          setTimeout(() => URL.revokeObjectURL(zipUrl), 60_000)
+          toast({
+            title: `ZIP downloaded (${svgs.length} SVGs)`,
+            description: 'All slides packed into a single archive.',
+          })
+        } else {
+          for (let k = 0; k < svgs.length; k++) {
+            const suffix = svgs.length > 1 ? `-page-${selectedPageIndices[k] + 1}` : ''
+            downloadSVG(svgs[k], `${base}${suffix}.svg`)
+            if (svgs.length > 1) await new Promise((r) => setTimeout(r, 380))
+          }
+          toast({
+            title: `SVG downloaded (${svgs.length} file${svgs.length > 1 ? 's' : ''})`,
+            description: 'Text keeps font-family references; viewers fall back to installed fonts.',
+          })
         }
-        toast({
-          title: `SVG downloaded (${svgs.length} file${svgs.length > 1 ? 's' : ''})`,
-          description: 'Text keeps font-family references — viewers fall back to installed fonts.',
-        })
         onOpenChange(false)
         return
       }
@@ -367,10 +410,17 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       const mimeType =
         format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp'
       const indices = selectedPageIndices
+      if (!indices.length) throw new Error('Select at least one page to export.')
       const savedPage = safeCurrentPage
+      const packZip = indices.length > 1 && bundleZip
+      const zip = packZip ? new (await import('@/lib/pptx/zip-writer')).ZipWriter() : null
       try {
         for (let k = 0; k < indices.length; k++) {
           const idx = indices[k]
+          if (mountedRef.current) {
+            setProgress(Math.round((k / indices.length) * 100))
+            setProgressLabel(`Rendering page ${k + 1} of ${indices.length}…`)
+          }
           if (idx !== useEditorStore.getState().currentPage) {
             setCurrentPage(idx)
             // wait for the stage to re-render the page
@@ -386,20 +436,47 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           // bytes despite the webp request, refuse rather than save a
           // mislabelled file (the Safari fallback path)
           if (format === 'webp') assertWebpDataUrl(url)
-          const suffix = indices.length > 1 ? `-page-${idx + 1}` : ''
-          triggerDownload(url, `${base}${suffix}.${format}`)
-          if (indices.length > 1) await new Promise((r) => setTimeout(r, 380))
+          if (zip) {
+            await zip.addBytes(`${base}-page-${idx + 1}.${format}`, dataUrlToUint8Array(url), { store: true })
+          } else {
+            const suffix = indices.length > 1 ? `-page-${idx + 1}` : ''
+            triggerDownload(url, `${base}${suffix}.${format}`)
+            if (indices.length > 1) await new Promise((r) => setTimeout(r, 380))
+          }
+          if (mountedRef.current) {
+            setProgress(Math.round(((k + 1) / indices.length) * 100))
+          }
+        }
+        if (zip) {
+          if (mountedRef.current) setProgressLabel('Packaging ZIP archive…')
+          const zipBytes = await zip.finalize()
+          const blob = new Blob([zipBytes as BlobPart], { type: 'application/zip' })
+          const zipUrl = URL.createObjectURL(blob)
+          triggerDownload(zipUrl, `${base}-${format}.zip`)
+          setTimeout(() => URL.revokeObjectURL(zipUrl), 60_000)
         }
       } finally {
         if (savedPage !== useEditorStore.getState().currentPage) setCurrentPage(savedPage)
       }
-      toast({ title: `Downloaded ${pageCount} ${pageCount > 1 ? 'files' : 'file'}` })
+      toast({
+        title: zip
+          ? `Downloaded ZIP (${indices.length} ${format.toUpperCase()} files)`
+          : `Downloaded ${indices.length} ${indices.length > 1 ? 'files' : 'file'}`,
+      })
       onOpenChange(false)
     } catch (err) {
       console.error('Export failed', err)
-      toast({ title: 'Export failed', variant: 'destructive' })
+      toast({
+        title: 'Export failed',
+        description: err instanceof Error ? err.message : 'An unexpected error occurred during export.',
+        variant: 'destructive',
+      })
     } finally {
-      setBusy(false)
+      if (mountedRef.current) {
+        setBusy(false)
+        setProgress(null)
+        setProgressLabel('')
+      }
     }
   }
 
@@ -452,7 +529,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                     ? 'Vector text with embedded fonts — selectable & searchable, print-ready. The detail level sets the resolution of photos, stickers and other raster content.'
                     : 'Editable PowerPoint — text, shapes and images stay native objects, speaker notes ride along. The detail level sets the resolution of chart/table/plugin snapshots.'}
                 </p>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-4 gap-2">
                   {SCALES.map((s) => (
                     <button
                       key={s.id}
@@ -475,8 +552,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                   Renders <strong>{gifDuration.toFixed(1)}s</strong> from {gifPages ? gifPages.length : 0} page{gifPages && gifPages.length > 1 ? 's' : ''} — {gifFrames} frames,{' '}
                   <strong>looping forever</strong>.
                 </p>
-                {pagesHaveAutoplayVideo(pages) ? (
-                  <p>Autoplay videos export with their moving content frame-accurately — non-autoplay videos keep their poster.</p>
+                {hasAutoplayVideo ? (
+                  <p>Autoplay videos export with their moving content frame-accurately; non-autoplay videos keep their poster.</p>
                 ) : null}
                 <p>GIFs are <strong>silent</strong> — the format has no audio track. Capped at 25 MB and 1 800 frames; the export stops with advice if it would exceed either.</p>
                 <div>
@@ -544,7 +621,7 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                         min={1}
                         max={pages.length}
                         value={gifFrom}
-                        onChange={(e) => setGifFrom(Math.max(1, Math.round(Number(e.target.value) || 1)))}
+                        onChange={(e) => setGifFrom(Math.min(pages.length, Math.max(1, Math.round(Number(e.target.value) || 1))))}
                         className="w-16 rounded-lg border border-black/15 px-2 py-1 text-sm"
                         aria-label="First page"
                       />
@@ -588,13 +665,13 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                     <span className="text-red-500">This browser cannot export video — try Chrome or Edge.</span>
                   )}
                 </p>
-                {pagesHaveAutoplayVideo(pages) ? (
-                  <p>Autoplay videos export with their moving content frame-accurately — non-autoplay videos keep their poster.</p>
+                {hasAutoplayVideo ? (
+                  <p>Autoplay videos export with their moving content frame-accurately; non-autoplay videos keep their poster.</p>
                 ) : null}
               </div>
             ) : (
               <>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-4 gap-2">
               {SCALES.map((s) => (
                 <button
                   key={s.id}
@@ -710,6 +787,25 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                   )}
                 </div>
               )}
+              {canZipBundle && (
+                <label className="flex items-center justify-between rounded-lg border border-black/10 bg-black/[0.02] px-3 py-2 cursor-pointer">
+                  <span className="text-xs font-medium flex items-center gap-1.5">
+                    <Archive size={13} className="text-[#7D2AE8] shrink-0" />
+                    <span>
+                      Bundle as .zip
+                      <span className="block text-[10.5px] text-muted-foreground font-normal">
+                        One archive instead of {selectedPageIndices.length} separate downloads
+                      </span>
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={bundleZip}
+                    onChange={(e) => setBundleZip(e.target.checked)}
+                    className="accent-[#00C4CC] h-4 w-4"
+                  />
+                </label>
+              )}
             </div>
           )}
         </div>
@@ -732,7 +828,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               busy ||
               (format === 'gif' && gifError !== null) ||
               (format === 'mp4' && engine !== null && engine.engine === null) ||
-              customRangeInvalid
+              customRangeInvalid ||
+              (format !== 'gif' && format !== 'mp4' && selectedPageIndices.length === 0)
             }
           >
             {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
@@ -742,7 +839,9 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                 ? 'Download GIF'
                 : format === 'mp4'
                   ? 'Download Video'
-                  : `Download ${pageCount} ${format.toUpperCase()}`}
+                  : canZipBundle && bundleZip
+                    ? `Download ZIP (${pageCount} ${format.toUpperCase()})`
+                    : `Download ${pageCount} ${format.toUpperCase()}`}
           </Button>
         </DialogFooter>
       </DialogContent>

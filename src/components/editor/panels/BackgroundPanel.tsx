@@ -5,6 +5,7 @@ import { RotateCcw, Search, Upload, X } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { GRADIENT_PRESETS, SOLID_SWATCHES } from '@/lib/editor-utils'
 import { ColorPicker } from './color-picker'
+import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 
 interface TexturePreset {
@@ -110,37 +111,90 @@ const QUICK_COLORS = ['#FFFFFF', '#FAF7F2', '#0F172A', '#B91C1C', '#EAB308', '#1
 
 export function BackgroundPanel() {
   const page = useEditorStore((s) => s.pages[s.currentPage])
+  const readOnly = useEditorStore((s) => s.readOnly)
+  const editingMode = useEditorStore((s) => s.editingMode)
   const setBackground = useEditorStore((s) => s.setPageBackground)
   const setPanel = useEditorStore((s) => s.setPanel)
   const [query, setQuery] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
   const bg = page?.background
 
+  const ensureEditable = (): boolean => {
+    if (readOnly || editingMode === 'viewing' || page?.locked) {
+      toast({
+        title: page?.locked ? 'Page is locked' : 'View-only mode',
+        variant: 'destructive',
+      })
+      return false
+    }
+    return true
+  }
+
   const applySolid = (color: string) => {
+    if (!ensureEditable()) return
     if (bg?.type === 'solid' && bg.color === color) return
     setBackground({ type: 'solid', color })
   }
 
   const applyGradient = (from: string, to: string, angle: number) => {
+    if (!ensureEditable()) return
     if (bg?.type === 'gradient' && bg.from === from && bg.to === to && bg.angle === angle) return
     setBackground({ type: 'gradient', from, to, angle })
   }
 
   const applyTexture = (t: TexturePreset) => {
+    if (!ensureEditable()) return
     setBackground({ type: 'image', src: toSvgDataUrl(t.svg), fallbackColor: t.fallback })
   }
 
   const onUploadFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
+    e.target.value = ''
+    if (!file || !ensureEditable()) return
+    if (!file.type.startsWith('image/')) {
+      toast({ title: 'Unsupported file type', description: 'Select a PNG, JPG, WebP, or SVG image.', variant: 'destructive' })
+      return
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      toast({ title: 'Image too large', description: 'Background images must be under 12 MB.', variant: 'destructive' })
+      return
+    }
     const reader = new FileReader()
+    reader.onerror = () => {
+      toast({ title: 'Could not read image file', variant: 'destructive' })
+    }
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setBackground({ type: 'image', src: reader.result, fallbackColor: '#FFFFFF' })
+      const raw = reader.result
+      if (typeof raw !== 'string') return
+      if (file.type === 'image/svg+xml' || raw.length <= 420_000) {
+        setBackground({ type: 'image', src: raw, fallbackColor: '#FFFFFF' })
+        return
       }
+      // Downscale oversized raster backdrops so autosave payloads remain fast and reliable
+      const img = new Image()
+      img.onerror = () => {
+        toast({ title: 'Could not decode image file', variant: 'destructive' })
+      }
+      img.onload = () => {
+        const maxSide = 1920
+        const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
+        const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale))
+        const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          setBackground({ type: 'image', src: raw, fallbackColor: '#FFFFFF' })
+          return
+        }
+        ctx.drawImage(img, 0, 0, w, h)
+        const optimized = canvas.toDataURL('image/jpeg', 0.86)
+        setBackground({ type: 'image', src: optimized, fallbackColor: '#FFFFFF' })
+      }
+      img.src = raw
     }
     reader.readAsDataURL(file)
-    e.target.value = ''
   }
 
   const filteredTextures = useMemo(() => {

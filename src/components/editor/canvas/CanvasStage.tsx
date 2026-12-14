@@ -23,7 +23,7 @@ import {
   type AnchorPoint,
 } from '@/lib/connectors'
 import { combinedBounds, isFullContainMarquee, selectMarqueeIds } from '@/lib/marquee'
-import { computePowerClipImageRect, computePowerClipTransformPatch, computeSpacingBadges, isPowerClipShape, type SpacingBadge } from '@/lib/canva-power-ops'
+import { computeMeasurementRedlines, computePowerClipImageRect, computePowerClipTransformPatch, computeSpacingBadges, isPowerClipShape, type SpacingBadge } from '@/lib/canva-power-ops'
 import { CanvasContextMenu, type ContextMenuState } from './context-menu'
 import { CollabOverlay } from './CollabOverlay'
 import { CommentPins } from './CommentPins'
@@ -271,6 +271,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
    * "Cannot update a component while rendering a different component".) */
   const marqueeShapeRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const spaceRef = useRef(false)
+  const [altHeld, setAltHeld] = useState(false)
 
   const page = currentPageData({ pages, currentPage })
   const pageLocked = page.locked === true
@@ -336,27 +337,38 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     if (isFocusedPane) setViewport({ width: containerSize.w, height: containerSize.h })
   }, [containerSize, setViewport, isFocusedPane])
 
-  // ── space key tracking (space+drag = pan) ──────────────────
+  // ── space (pan) & alt (Figma/Canva distance redlines) tracking ──
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const inField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
       if (e.code === 'Space') {
-        const target = e.target as HTMLElement
-        if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
+        if (inField) return
         spaceRef.current = true
         containerRef.current?.style.setProperty('cursor', 'grab')
+      } else if (e.key === 'Alt' && !inField) {
+        setAltHeld(true)
       }
     }
     const up = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         spaceRef.current = false
         if (!panGestureRef.current?.active) containerRef.current?.style.setProperty('cursor', 'default')
+      } else if (e.key === 'Alt') {
+        setAltHeld(false)
       }
+    }
+    const onBlur = () => {
+      spaceRef.current = false
+      setAltHeld(false)
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
+    window.addEventListener('blur', onBlur)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', onBlur)
     }
   }, [])
 
@@ -1431,6 +1443,54 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     return page.elements.find((e) => e.id === hid && e.visible !== false) ?? null
   }, [interactive, hoveredMeta, selectedIds, page.elements])
 
+  const altRedlines = useMemo(() => {
+    if (
+      !altHeld ||
+      !isFocusedPane ||
+      !interactive ||
+      !selectionBounds ||
+      editingTextId ||
+      editingShapeId ||
+      editingCell ||
+      marquee ||
+      spacingBadges.length > 0
+    ) {
+      return null
+    }
+    const targetBox = hoveredEl
+      ? {
+          x: hoveredEl.x,
+          y: hoveredEl.y,
+          width: hoveredEl.type === 'text' && measuredSizes[hoveredEl.id] ? measuredSizes[hoveredEl.id].w : hoveredEl.width,
+          height: hoveredEl.type === 'text' && measuredSizes[hoveredEl.id] ? measuredSizes[hoveredEl.id].h : hoveredEl.height,
+        }
+      : null
+    const sourceBox = {
+      x: selectionBounds.minX,
+      y: selectionBounds.minY,
+      width: selectionBounds.maxX - selectionBounds.minX,
+      height: selectionBounds.maxY - selectionBounds.minY,
+    }
+    return {
+      targetBox,
+      ...computeMeasurementRedlines(sourceBox, targetBox, { width: pw, height: ph }),
+    }
+  }, [
+    altHeld,
+    isFocusedPane,
+    interactive,
+    selectionBounds,
+    editingTextId,
+    editingShapeId,
+    editingCell,
+    marquee,
+    spacingBadges.length,
+    hoveredEl,
+    measuredSizes,
+    pw,
+    ph,
+  ])
+
   const powerClipShape = useMemo(() => {
     if (!isFocusedPane || !interactive || !powerClipShapeId) return null
     const found = page.elements.find((e) => e.id === powerClipShapeId)
@@ -2199,6 +2259,81 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
                   </Group>
                 )
               })}
+              {/* Figma/Canva Alt-Hover distance measurement redlines */}
+              {altRedlines && (
+                <Group listening={false}>
+                  {altRedlines.targetBox && (
+                    <Rect
+                      x={altRedlines.targetBox.x}
+                      y={altRedlines.targetBox.y}
+                      width={altRedlines.targetBox.width}
+                      height={altRedlines.targetBox.height}
+                      stroke="#FF3B8B"
+                      strokeWidth={1.25 / zoom}
+                      dash={[4 / zoom, 3 / zoom]}
+                      perfectDrawEnabled={false}
+                    />
+                  )}
+                  {altRedlines.extensions.map((ext, i) => (
+                    <Line
+                      key={`ext-${i}`}
+                      points={[ext.x1, ext.y1, ext.x2, ext.y2]}
+                      stroke="#FF3B8B"
+                      opacity={0.55}
+                      strokeWidth={1 / zoom}
+                      dash={[3 / zoom, 3 / zoom]}
+                      perfectDrawEnabled={false}
+                    />
+                  ))}
+                  {altRedlines.lines.map((ln, i) => {
+                    const label = `${ln.distance}px`
+                    const pillW = Math.max(30, label.length * 6.5 + 10) / zoom
+                    const pillH = 16 / zoom
+                    const tick = 4 / zoom
+                    return (
+                      <Group key={`alt-ln-${i}`}>
+                        <Line
+                          points={[ln.x1, ln.y1, ln.x2, ln.y2]}
+                          stroke="#FF3B8B"
+                          strokeWidth={1.25 / zoom}
+                          perfectDrawEnabled={false}
+                        />
+                        {ln.axis === 'x' ? (
+                          <>
+                            <Line points={[ln.x1, ln.y1 - tick, ln.x1, ln.y1 + tick]} stroke="#FF3B8B" strokeWidth={1.25 / zoom} perfectDrawEnabled={false} />
+                            <Line points={[ln.x2, ln.y2 - tick, ln.x2, ln.y2 + tick]} stroke="#FF3B8B" strokeWidth={1.25 / zoom} perfectDrawEnabled={false} />
+                          </>
+                        ) : (
+                          <>
+                            <Line points={[ln.x1 - tick, ln.y1, ln.x1 + tick, ln.y1]} stroke="#FF3B8B" strokeWidth={1.25 / zoom} perfectDrawEnabled={false} />
+                            <Line points={[ln.x2 - tick, ln.y2, ln.x2 + tick, ln.y2]} stroke="#FF3B8B" strokeWidth={1.25 / zoom} perfectDrawEnabled={false} />
+                          </>
+                        )}
+                        <Rect
+                          x={ln.labelX - pillW / 2}
+                          y={ln.labelY - pillH / 2}
+                          width={pillW}
+                          height={pillH}
+                          cornerRadius={4 / zoom}
+                          fill="#FF3B8B"
+                          perfectDrawEnabled={false}
+                        />
+                        <KonvaText
+                          x={ln.labelX - pillW / 2}
+                          y={ln.labelY - pillH / 2 + 2.5 / zoom}
+                          width={pillW}
+                          text={label}
+                          fontSize={10 / zoom}
+                          fontStyle="bold"
+                          fill="#FFFFFF"
+                          align="center"
+                          perfectDrawEnabled={false}
+                        />
+                      </Group>
+                    )
+                  })}
+                </Group>
+              )}
               {/* v0.3.1: manual ruler guides — draggable; double-click or drag off-page to delete */}
               {showRulers && manualGuides.map((g) =>
                 g.axis === 'x' ? (

@@ -110,7 +110,13 @@ export function ColorMenu({
 
   const eyedropper = async () => {
     const EyeDropper = (window as unknown as { EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> } }).EyeDropper
-    if (!EyeDropper) return
+    if (!EyeDropper) {
+      toast({
+        title: 'Eyedropper not supported in this browser',
+        description: 'Use Chrome or Edge, or enter a hex colour directly.',
+      })
+      return
+    }
     try {
       const res = await new EyeDropper().open()
       apply(res.sRGBHex)
@@ -193,7 +199,7 @@ export function ColorMenu({
                   type="color"
                   value={/^#[0-9a-f]{6}$/i.test(value) ? value : '#ffffff'}
                   onChange={(e) => onChange(e.target.value, false)}
-                  onBlur={(e) => onChange(e.target.value, true)}
+                  onBlur={(e) => apply(e.target.value)}
                   className="absolute inset-0 opacity-0 cursor-pointer"
                   aria-label="Open spectrum picker"
                 />

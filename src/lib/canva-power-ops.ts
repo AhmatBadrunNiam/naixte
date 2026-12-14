@@ -173,6 +173,7 @@ export function replaceTextInPages(
   }
 
   const patchEl = (el: AnyElement, pageIndex: number): AnyElement => {
+    if (el.locked) return el
     const targeted = !opts?.targetElementId || opts.targetElementId === el.id
     if (el.type === 'text' && targeted) {
       const { next, count } = replaceStr(el.text)
@@ -1269,7 +1270,7 @@ export function applyImageStyle(im: ImageElement, patch: ImageStylePatch): Image
 export function updatePageMeta(
   pages: PageData[],
   pageIndex: number,
-  meta: { title?: string | null; locked?: boolean }
+  meta: { title?: string | null; locked?: boolean; hidden?: boolean; duration?: number | null }
 ): PageData[] {
   if (pageIndex < 0 || pageIndex >= pages.length) return pages
   return pages.map((p, i) => {
@@ -1283,6 +1284,17 @@ export function updatePageMeta(
     if (meta.locked !== undefined) {
       if (meta.locked) next.locked = true
       else delete next.locked
+    }
+    if (meta.hidden !== undefined) {
+      if (meta.hidden) next.hidden = true
+      else delete next.hidden
+    }
+    if (meta.duration !== undefined) {
+      if (meta.duration !== null && Number.isFinite(meta.duration) && meta.duration > 0) {
+        next.duration = Math.max(0.5, Math.min(300, Math.round(meta.duration * 10) / 10))
+      } else {
+        delete next.duration
+      }
     }
     return next
   })
@@ -1616,5 +1628,320 @@ export function computeFullResCropGeometry(
   const nextHeight = Math.max(8, Math.round(el.height * fh))
 
   return { renderSrcW, renderSrcH, cropX, cropY, cropW, cropH, nextX, nextY, nextWidth, nextHeight }
+}
+
+// ── Document Fonts + Global Font Replacement ─────────────────
+
+export interface DocumentFontUsage {
+  family: string
+  count: number
+}
+
+function normalizeFontFamily(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const clean = raw.trim()
+  return clean.length > 0 ? clean : null
+}
+
+/** Extract all font families currently used across pages, ordered by frequency desc. */
+export function extractDocumentFonts(pages: PageData[]): DocumentFontUsage[] {
+  const counts = new Map<string, { family: string; count: number }>()
+  const bump = (raw: unknown) => {
+    const family = normalizeFontFamily(raw)
+    if (!family) return
+    const key = family.toLowerCase()
+    const existing = counts.get(key)
+    if (existing) existing.count += 1
+    else counts.set(key, { family, count: 1 })
+  }
+
+  const visit = (el: AnyElement) => {
+    if (el.type === 'text') {
+      bump(el.fontFamily)
+      return
+    }
+    if (
+      el.type === 'rect' ||
+      el.type === 'ellipse' ||
+      el.type === 'triangle' ||
+      el.type === 'star' ||
+      el.type === 'polygon' ||
+      el.type === 'path'
+    ) {
+      if (el.fontFamily) bump(el.fontFamily)
+      return
+    }
+    if (el.type === 'table') {
+      if (el.fontFamily) bump(el.fontFamily)
+      return
+    }
+    if (el.type === 'chart') {
+      if (el.fontFamily) bump(el.fontFamily)
+      return
+    }
+    if (el.type === 'group') {
+      for (const child of el.children) visit(child)
+    }
+  }
+
+  for (const page of pages) {
+    for (const el of page.elements) visit(el)
+  }
+
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.family.localeCompare(b.family))
+}
+
+/** Replace every unlocked occurrence of `fromFamily` with `toFamily` across target pages. */
+export function replaceFontInPages(
+  pages: PageData[],
+  fromFamily: string,
+  toFamily: string,
+  opts?: { pageIndices?: number[] }
+): { pages: PageData[]; changes: number } {
+  const fromClean = normalizeFontFamily(fromFamily)
+  const toClean = normalizeFontFamily(toFamily)
+  if (!fromClean || !toClean) return { pages, changes: 0 }
+  const fromKey = fromClean.toLowerCase()
+  if (fromKey === toClean.toLowerCase()) return { pages, changes: 0 }
+
+  const allowed = opts?.pageIndices ? new Set(opts.pageIndices) : null
+  let changes = 0
+
+  const matches = (raw: unknown): boolean => {
+    const f = normalizeFontFamily(raw)
+    return f !== null && f.toLowerCase() === fromKey
+  }
+
+  const patchEl = (el: AnyElement): AnyElement => {
+    if (el.locked) return el
+    if (el.type === 'text') {
+      if (matches(el.fontFamily)) {
+        changes += 1
+        return { ...el, fontFamily: toClean }
+      }
+      return el
+    }
+    if (
+      el.type === 'rect' ||
+      el.type === 'ellipse' ||
+      el.type === 'triangle' ||
+      el.type === 'star' ||
+      el.type === 'polygon' ||
+      el.type === 'path'
+    ) {
+      if (matches(el.fontFamily)) {
+        changes += 1
+        return { ...el, fontFamily: toClean }
+      }
+      return el
+    }
+    if (el.type === 'table') {
+      if (matches(el.fontFamily)) {
+        changes += 1
+        return { ...el, fontFamily: toClean }
+      }
+      return el
+    }
+    if (el.type === 'chart') {
+      if (matches(el.fontFamily)) {
+        changes += 1
+        return { ...el, fontFamily: toClean }
+      }
+      return el
+    }
+    if (el.type === 'group') {
+      let groupDirty = false
+      const children = el.children.map((c) => {
+        const updated = patchEl(c)
+        if (updated !== c) groupDirty = true
+        return updated
+      })
+      return groupDirty ? { ...el, children } : el
+    }
+    return el
+  }
+
+  const nextPages = pages.map((p, idx) => {
+    if (allowed && !allowed.has(idx)) return p
+    if (p.locked) return p
+    let pageDirty = false
+    const elements = p.elements.map((el) => {
+      const updated = patchEl(el)
+      if (updated !== el) pageDirty = true
+      return updated
+    })
+    return pageDirty ? { ...p, elements } : p
+  })
+
+  return { pages: nextPages, changes }
+}
+
+// ── Crop Straighten Auto-Fill Scale ──────────────────────────
+
+/**
+ * Compute minimum uniform scale factor >= 1 so an image of size `(w, h)`
+ * rotated by `deg` degrees completely covers its original bounding box
+ * without showing empty corner triangles.
+ */
+export function computeStraightenCoverScale(w: number, h: number, deg: number): number {
+  const safeW = Math.max(1, Math.abs(w))
+  const safeH = Math.max(1, Math.abs(h))
+  const rad = (Math.abs(deg) * Math.PI) / 180
+  if (rad < 1e-6) return 1
+  const c = Math.abs(Math.cos(rad))
+  const s = Math.abs(Math.sin(rad))
+  const scaleX = (safeW * c + safeH * s) / safeW
+  const scaleY = (safeW * s + safeH * c) / safeH
+  return Math.max(1, scaleX, scaleY)
+}
+
+// ── Figma / Canva Alt-Hover Distance Measurement Redlines ────
+
+export interface MeasureBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface MeasurementRedline {
+  axis: 'x' | 'y'
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  distance: number
+  labelX: number
+  labelY: number
+}
+
+export interface MeasurementGuideLine {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+export interface MeasurementRedlinesResult {
+  lines: MeasurementRedline[]
+  extensions: MeasurementGuideLine[]
+}
+
+/**
+ * Compute exact Figma/Canva Alt-hover distance measurement redlines between
+ * `source` (selected bounds) and either a hovered sibling `target` or the
+ * 4 page edges when `target` is null.
+ */
+export function computeMeasurementRedlines(
+  source: MeasureBox,
+  target: MeasureBox | null,
+  pageSize: { width: number; height: number }
+): MeasurementRedlinesResult {
+  const lines: MeasurementRedline[] = []
+  const extensions: MeasurementGuideLine[] = []
+
+  const sx1 = source.x
+  const sy1 = source.y
+  const sx2 = source.x + source.width
+  const sy2 = source.y + source.height
+  const scx = source.x + source.width / 2
+  const scy = source.y + source.height / 2
+
+  const pushLine = (axis: 'x' | 'y', x1: number, y1: number, x2: number, y2: number) => {
+    const dist = Math.round(axis === 'x' ? Math.abs(x2 - x1) : Math.abs(y2 - y1))
+    if (dist <= 0) return
+    lines.push({
+      axis,
+      x1,
+      y1,
+      x2,
+      y2,
+      distance: dist,
+      labelX: (x1 + x2) / 2,
+      labelY: (y1 + y2) / 2,
+    })
+  }
+
+  if (!target) {
+    // Measure to all 4 page edges
+    if (sx1 > 0) pushLine('x', 0, scy, sx1, scy)
+    if (pageSize.width - sx2 > 0) pushLine('x', sx2, scy, pageSize.width, scy)
+    if (sy1 > 0) pushLine('y', scx, 0, scx, sy1)
+    if (pageSize.height - sy2 > 0) pushLine('y', scx, sy2, scx, pageSize.height)
+    return { lines, extensions }
+  }
+
+  const tx1 = target.x
+  const ty1 = target.y
+  const tx2 = target.x + target.width
+  const ty2 = target.y + target.height
+  const tcx = target.x + target.width / 2
+  const tcy = target.y + target.height / 2
+
+  // Check if source is fully inside target (nested padding mode)
+  const sourceInsideTarget = sx1 >= tx1 && sx2 <= tx2 && sy1 >= ty1 && sy2 <= ty2
+  const targetInsideSource = tx1 >= sx1 && tx2 <= sx2 && ty1 >= sy1 && ty2 <= sy2
+  if (sourceInsideTarget) {
+    pushLine('x', tx1, scy, sx1, scy)
+    pushLine('x', sx2, scy, tx2, scy)
+    pushLine('y', scx, ty1, scx, sy1)
+    pushLine('y', scx, sy2, scx, ty2)
+    return { lines, extensions }
+  }
+  if (targetInsideSource) {
+    pushLine('x', sx1, tcy, tx1, tcy)
+    pushLine('x', tx2, tcy, sx2, tcy)
+    pushLine('y', tcx, sy1, tcx, ty1)
+    pushLine('y', tcx, ty2, tcx, sy2)
+    return { lines, extensions }
+  }
+
+  // Horizontal gap or overlap offset
+  const overlapY1 = Math.max(sy1, ty1)
+  const overlapY2 = Math.min(sy2, ty2)
+  const midY = overlapY2 > overlapY1 ? (overlapY1 + overlapY2) / 2 : scy
+
+  if (tx1 >= sx2) {
+    pushLine('x', sx2, midY, tx1, midY)
+    if (overlapY2 <= overlapY1) {
+      extensions.push({ x1: tx1, y1: Math.min(midY, ty1), x2: tx1, y2: Math.max(midY, ty2) })
+    }
+  } else if (sx1 >= tx2) {
+    pushLine('x', tx2, midY, sx1, midY)
+    if (overlapY2 <= overlapY1) {
+      extensions.push({ x1: tx2, y1: Math.min(midY, ty1), x2: tx2, y2: Math.max(midY, ty2) })
+    }
+  } else {
+    // Horizontally overlapping: measure nearest horizontal edge offset
+    const leftDelta = Math.abs(sx1 - tx1)
+    const rightDelta = Math.abs(sx2 - tx2)
+    if (leftDelta > 0) pushLine('x', Math.min(sx1, tx1), sy1, Math.max(sx1, tx1), sy1)
+    else if (rightDelta > 0) pushLine('x', Math.min(sx2, tx2), sy1, Math.max(sx2, tx2), sy1)
+  }
+
+  // Vertical gap or overlap offset
+  const overlapX1 = Math.max(sx1, tx1)
+  const overlapX2 = Math.min(sx2, tx2)
+  const midX = overlapX2 > overlapX1 ? (overlapX1 + overlapX2) / 2 : scx
+
+  if (ty1 >= sy2) {
+    pushLine('y', midX, sy2, midX, ty1)
+    if (overlapX2 <= overlapX1) {
+      extensions.push({ x1: Math.min(midX, tx1), y1: ty1, x2: Math.max(midX, tx2), y2: ty1 })
+    }
+  } else if (sy1 >= ty2) {
+    pushLine('y', midX, ty2, midX, sy1)
+    if (overlapX2 <= overlapX1) {
+      extensions.push({ x1: Math.min(midX, tx1), y1: ty2, x2: Math.max(midX, tx2), y2: ty2 })
+    }
+  } else {
+    // Vertically overlapping: measure nearest vertical edge offset
+    const topDelta = Math.abs(sy1 - ty1)
+    const botDelta = Math.abs(sy2 - ty2)
+    if (topDelta > 0) pushLine('y', sx1, Math.min(sy1, ty1), sx1, Math.max(sy1, ty1))
+    else if (botDelta > 0) pushLine('y', sx1, Math.min(sy2, ty2), sx1, Math.max(sy2, ty2))
+  }
+
+  return { lines, extensions }
 }
 

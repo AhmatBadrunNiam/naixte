@@ -25,6 +25,7 @@ import { addSfxToCanvas, addStockSound } from '../add-element'
 import { SFX_CATEGORIES, SFX_PACK, sfxUrl, type SfxCategory } from '@/lib/assets/sfx-pack'
 import { playSfx } from '@/lib/sfx'
 import { useStockSound } from '@/hooks/use-stock-sound'
+import { useEditorStore } from '@/store/editor-store'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
 
@@ -52,6 +53,8 @@ export function AudioPanel() {
   const [error, setError] = useState<SearchError | null>(null)
   const [busyTile, setBusyTile] = useState<string | null>(null)
   const [insertingSfx, setInsertingSfx] = useState<string | null>(null)
+  const [playingPreviewId, setPlayingPreviewId] = useState<string | null>(null)
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
 
   // ── voiceover state ──
   const [recording, setRecording] = useState(false)
@@ -59,14 +62,59 @@ export function AudioPanel() {
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const tickRef = useRef<number | null>(null)
+  const unmountedRef = useRef(false)
 
   const lastQuery = useRef('')
   // a POSITIVE unkeyed answer (not "probe still in flight")
   const noProvider = loaded && !available
 
+  const stopPreview = () => {
+    const cur = previewAudioRef.current
+    if (cur) {
+      cur.pause()
+      cur.src = ''
+      previewAudioRef.current = null
+    }
+    setPlayingPreviewId(null)
+  }
+
+  const togglePreview = (tile: StockSoundTile) => {
+    if (playingPreviewId === tile.id) {
+      stopPreview()
+      return
+    }
+    stopPreview()
+    const a = new Audio(tile.preview)
+    previewAudioRef.current = a
+    setPlayingPreviewId(tile.id)
+    a.onended = () => {
+      if (previewAudioRef.current === a) {
+        previewAudioRef.current = null
+        setPlayingPreviewId(null)
+      }
+    }
+    void a.play().catch(() => {
+      if (previewAudioRef.current === a) {
+        previewAudioRef.current = null
+        setPlayingPreviewId(null)
+      }
+      toast({ title: 'Could not play the preview' })
+    })
+  }
+
+  const checkEditable = (): boolean => {
+    const st = useEditorStore.getState()
+    if (st.readOnly || st.editingMode === 'viewing' || st.pages[st.currentPage]?.locked) {
+      toast({ title: st.pages[st.currentPage]?.locked ? 'Page is locked' : 'View-only mode', variant: 'destructive' })
+      return false
+    }
+    return true
+  }
+
   // debounced live search (600 ms — the PhotosPanel cadence)
   useEffect(() => {
     const q = query.trim()
+    const ctrl = new AbortController()
     const run = async () => {
       setBusy(true)
       setError(null)
@@ -75,47 +123,61 @@ export function AudioPanel() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: q, count: 24 }),
+          signal: ctrl.signal,
         })
         const data = (await res.json().catch(() => ({}))) as { results?: StockSoundTile[]; error?: string; code?: string }
+        if (ctrl.signal.aborted) return
         if (res.status === 503 && data.code === 'NO_PROVIDER') {
           setError({ kind: 'no-provider' })
           setResults([])
         } else if (!res.ok) {
-          setError(data.error ? { kind: 'service', message: data.error } : null)
+          setError({ kind: 'service', message: data.error || `Search failed (HTTP ${res.status}).` })
           setResults([])
         } else {
           setResults(Array.isArray(data.results) ? data.results : [])
         }
-      } catch {
+      } catch (err) {
+        if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
+        setError({ kind: 'service', message: 'Network error while searching sounds.' })
         setResults([])
       } finally {
-        setBusy(false)
+        if (!ctrl.signal.aborted) setBusy(false)
       }
     }
     const t = setTimeout(() => {
+      if (q.length < 2) {
+        lastQuery.current = ''
+        setResults(null)
+        setError(null)
+        setBusy(false)
+        return
+      }
       if (q === lastQuery.current) return
       // RACE GUARD (the A4 lesson): never consume the query while
       // availability is unresolved — the probe's landing re-runs this
       // effect, and a consumed query searches never again.
-      if (q.length < 2 || !available) {
+      if (!available) {
         setResults(null)
         setError(null)
         return
       }
       lastQuery.current = q
       void run()
-    }, 600)
-    return () => clearTimeout(t)
+    }, q.length < 2 ? 0 : 600)
+    return () => {
+      clearTimeout(t)
+      ctrl.abort()
+    }
   }, [query, available])
 
   const pack = useMemo(() => SFX_PACK.filter((s) => cat === 'all' || s.category === cat), [cat])
 
   const insertSfx = async (id: string) => {
-    if (insertingSfx) return
+    if (!checkEditable() || insertingSfx) return
     setInsertingSfx(id)
     try {
       await addSfxToCanvas(id)
-      toast({ title: 'Sound added', description: 'Plays in Preview and Present — autoplay it on the page for video export.' })
+      toast({ title: 'Sound added', description: 'Plays in Preview and Present; autoplay it on the page for video export.' })
     } catch (err) {
       toast({ title: 'Could not add the sound', description: err instanceof Error ? err.message : 'Try again.' })
     } finally {
@@ -124,18 +186,18 @@ export function AudioPanel() {
   }
 
   const insertStock = async (tile: StockSoundTile) => {
-    if (busyTile) return
+    if (!checkEditable() || busyTile) return
     setBusyTile(tile.id)
     try {
       await addStockSound(tile)
       toast({
         title: 'Sound added',
-        description: `${tile.credit.provider} · ${tile.credit.author} — ${tile.credit.license}`,
+        description: `${tile.credit.provider} · ${tile.credit.author} (${tile.credit.license})`,
       })
     } catch (err) {
       toast({
         title: 'Could not add the sound',
-        description: err instanceof Error ? err.message : 'Try again — or pick another result.',
+        description: err instanceof Error ? err.message : 'Try again or pick another result.',
       })
     } finally {
       setBusyTile(null)
@@ -144,8 +206,13 @@ export function AudioPanel() {
 
   // ── voiceover: MediaRecorder → chunked media store ──
   const startRecording = async () => {
+    if (!checkEditable()) return
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       // codec ladder: opus/webm everywhere modern, mp4 for Safari
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
@@ -159,6 +226,7 @@ export function AudioPanel() {
       }
       rec.onstop = () => {
         stream.getTracks().forEach((t) => t.stop())
+        if (unmountedRef.current) return
         const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' })
         void saveVoiceover(blob)
       }
@@ -173,10 +241,12 @@ export function AudioPanel() {
         if (ms >= MAX_VOICEOVER_MS) stopRecording()
       }, 200)
     } catch {
-      toast({
-        title: 'Microphone unavailable',
-        description: 'The browser denied mic access, or no mic is connected — check the site permissions and try again.',
-      })
+      if (!unmountedRef.current) {
+        toast({
+          title: 'Microphone unavailable',
+          description: 'The browser denied mic access, or no mic is connected. Check site permissions and try again.',
+        })
+      }
     }
   }
 
@@ -199,13 +269,20 @@ export function AudioPanel() {
     try {
       const { addVoiceoverRecording } = await import('../add-element')
       await addVoiceoverRecording(blob)
-      toast({ title: 'Voiceover added', description: 'A waveform card landed on the page — play it in Preview.' })
+      toast({ title: 'Voiceover added', description: 'A waveform card landed on the page; play it in Preview.' })
     } catch (err) {
       toast({ title: 'Could not save the voiceover', description: err instanceof Error ? err.message : 'Try again.' })
     }
   }
 
-  useEffect(() => () => stopRecording(), [])
+  useEffect(() => {
+    unmountedRef.current = false
+    return () => {
+      unmountedRef.current = true
+      stopPreview()
+      stopRecording()
+    }
+  }, [])
 
   return (
     <PanelShell title="Audio" subtitle="Sound library, Freesound search and voiceover">
@@ -309,15 +386,17 @@ export function AudioPanel() {
                   className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] p-2 hover:border-[#7630D7]/60"
                 >
                   <button
-                    onClick={() => {
-                      const a = new Audio(tile.preview)
-                      void a.play().catch(() => toast({ title: 'Could not play the preview' }))
-                    }}
-                    title={`Play ${tile.name}`}
-                    aria-label={`Play ${tile.name}`}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/5 text-white/70 transition-colors hover:bg-[#7630D7]/40 hover:text-white"
+                    onClick={() => togglePreview(tile)}
+                    title={playingPreviewId === tile.id ? `Stop ${tile.name}` : `Play ${tile.name}`}
+                    aria-label={playingPreviewId === tile.id ? `Stop ${tile.name}` : `Play ${tile.name}`}
+                    className={cn(
+                      'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors',
+                      playingPreviewId === tile.id
+                        ? 'bg-[#7630D7] text-white'
+                        : 'bg-white/5 text-white/70 hover:bg-[#7630D7]/40 hover:text-white'
+                    )}
                   >
-                    <Volume2 size={14} />
+                    {playingPreviewId === tile.id ? <Square size={12} /> : <Volume2 size={14} />}
                   </button>
                   <button
                     onClick={() => void insertStock(tile)}

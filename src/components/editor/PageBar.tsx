@@ -1,11 +1,12 @@
 'use client'
 
-import { useState } from 'react'
-import { Plus, Copy, Trash2, NotebookPen, Scaling, Check, RotateCcw, LayoutGrid, Lock, LockOpen } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Plus, Copy, Trash2, NotebookPen, Scaling, Check, RotateCcw, LayoutGrid, Lock, LockOpen, Eye, EyeOff } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { DesignPreview } from '@/components/design-preview'
 import { pageSize, PRESET_SIZES } from '@/lib/editor-utils'
 import { cn } from '@/lib/utils'
+import { toast } from '@/hooks/use-toast'
 import { NotesAIGenerator } from './NotesAIGenerator'
 
 const THUMB_H = 52
@@ -31,6 +32,11 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
   const setPageNotes = useEditorStore((s) => s.setPageNotes)
   const setPageTitle = useEditorStore((s) => s.setPageTitle)
   const setPageLocked = useEditorStore((s) => s.setPageLocked)
+  const setPageHidden = useEditorStore((s) => s.setPageHidden)
+  const pushHistory = useEditorStore((s) => s.pushHistory)
+  const storeReadOnly = useEditorStore((s) => s.readOnly)
+  const editingMode = useEditorStore((s) => s.editingMode)
+  const isReadOnly = storeReadOnly || editingMode === 'viewing'
   const setGridViewOpen = useEditorStore((s) => s.setGridViewOpen)
   const showGrid = useEditorStore((s) => s.showGrid)
   const pausedPresentation = useEditorStore((s) => s.pausedPresentation)
@@ -67,31 +73,40 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
   const [sizeDraft, setSizeDraft] = useState<{ w: string; h: string } | null>(null)
   const [dragIdx, setDragIdx] = useState<number | null>(null)
   const [overIdx, setOverIdx] = useState<number | null>(null)
-  const [editingTitle, setEditingTitle] = useState(false)
+  const [editingTitlePage, setEditingTitlePage] = useState<number | null>(null)
   const [titleDraft, setTitleDraft] = useState('')
+  const notesHistoryPushedRef = useRef<string | null>(null)
+  const editingTitle = editingTitlePage === currentPage
 
   const page = pages[currentPage]
   const current = pageSize(page, width, height)
 
   const openResize = () => {
+    if (isReadOnly) return
     setSizeDraft({ w: String(current.width), h: String(current.height) })
     setResizeOpen(true)
     setNotesOpen(false)
   }
 
   const applyResize = () => {
-    if (!sizeDraft || !page) return
+    if (isReadOnly || !sizeDraft || !page) return
     focusThisPane()
     const w = Math.round(Number(sizeDraft.w))
     const h = Math.round(Number(sizeDraft.h))
     if (Number.isFinite(w) && Number.isFinite(h) && w >= 32 && h >= 32 && w <= 8000 && h <= 8000) {
       resizePage(page.id, w, h)
+      setResizeOpen(false)
+    } else {
+      toast({
+        title: 'Invalid page dimensions',
+        description: 'Width and height must be between 32 and 8000 px.',
+        variant: 'destructive',
+      })
     }
-    setResizeOpen(false)
   }
 
   const resetPageSize = () => {
-    if (!page) return
+    if (isReadOnly || !page) return
     focusThisPane()
     resizePage(page.id, width, height)
     setResizeOpen(false)
@@ -115,13 +130,15 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
           return (
             <div
               key={p.id}
-              draggable
+              draggable={!isReadOnly}
               onDragStart={(e) => {
+                if (isReadOnly) return
                 setDragIdx(i)
                 e.dataTransfer.effectAllowed = 'move'
                 e.dataTransfer.setData('text/plain', String(i))
               }}
               onDragOver={(e) => {
+                if (isReadOnly) return
                 e.preventDefault()
                 e.dataTransfer.dropEffect = 'move'
                 if (overIdx !== i) setOverIdx(i)
@@ -131,8 +148,10 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
               }}
               onDrop={(e) => {
                 e.preventDefault()
-                focusThisPane()
-                if (dragIdx !== null && dragIdx !== i) reorderPage(dragIdx, i)
+                if (!isReadOnly && dragIdx !== null && dragIdx !== i) {
+                  focusThisPane()
+                  reorderPage(dragIdx, i)
+                }
                 setDragIdx(null)
                 setOverIdx(null)
               }}
@@ -160,13 +179,21 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
                 title={p.title ? `${i + 1}. ${p.title} (drag to reorder)` : `Page ${i + 1} (drag to reorder)`}
                 aria-label={`Go to page ${i + 1}`}
               >
-                <div className="w-full h-full pointer-events-none">
+                <div className={cn('w-full h-full pointer-events-none transition-opacity', p.hidden && 'opacity-40')}>
                   <DesignPreview page={p} width={ps.width} height={ps.height} lazy animated={false} />
                 </div>
               </button>
               {pausedPresentation?.designId === designId && pausedPresentation?.index === i && (
                 <span className="absolute -top-1.5 right-0 rounded bg-emerald-500 px-1 text-[8px] font-extrabold text-[#042f1a] shadow pointer-events-none">
                   LIVE
+                </span>
+              )}
+              {p.hidden && (
+                <span
+                  className="absolute inset-x-1 bottom-1 rounded bg-black/75 px-1 py-0.5 text-[8px] font-bold text-white/85 text-center pointer-events-none"
+                  title="Hidden from presentation playback"
+                >
+                  Hidden
                 </span>
               )}
               <span className="absolute -top-1.5 -left-1.5 h-4 min-w-4 px-0.5 rounded-full bg-[#7630D7] text-white text-[9px] font-bold flex items-center justify-center shadow">
@@ -180,7 +207,7 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
                   <Lock size={8} />
                 </span>
               )}
-              {i === currentPage && p.notes ? (
+              {p.notes?.trim() ? (
                 <span
                   className="absolute -bottom-1.5 -right-1.5 h-4 w-4 rounded-full bg-[#02C0CC] text-white flex items-center justify-center shadow"
                   title="This page has speaker notes"
@@ -188,9 +215,22 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
                   <NotebookPen size={9} />
                 </span>
               ) : null}
-              {pages.length > 1 && (
+              {!isReadOnly && (
                 <div className="absolute top-1 right-1 hidden group-hover:flex gap-0.5">
                   <button
+                    type="button"
+                    className={cn(
+                      'h-5 w-5 rounded flex items-center justify-center',
+                      p.hidden ? 'bg-amber-500 text-black hover:bg-amber-400' : 'bg-black/55 text-white hover:bg-black/80'
+                    )}
+                    onClick={() => { focusThisPane(); setPageHidden(i, !p.hidden) }}
+                    title={p.hidden ? 'Show slide in presentation' : 'Hide slide from presentation'}
+                    aria-label={p.hidden ? 'Show slide' : 'Hide slide'}
+                  >
+                    {p.hidden ? <Eye size={10} /> : <EyeOff size={10} />}
+                  </button>
+                  <button
+                    type="button"
                     className="h-5 w-5 rounded bg-black/55 text-white flex items-center justify-center hover:bg-black/80"
                     onClick={() => { focusThisPane(); duplicatePage(i) }}
                     title="Duplicate page"
@@ -198,28 +238,33 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
                   >
                     <Copy size={10} />
                   </button>
-                  <button
-                    className="h-5 w-5 rounded bg-black/55 text-white flex items-center justify-center hover:bg-red-600"
-                    onClick={() => { focusThisPane(); deletePage(i) }}
-                    title="Delete page"
-                    aria-label="Delete page"
-                  >
-                    <Trash2 size={10} />
-                  </button>
+                  {pages.length > 1 && (
+                    <button
+                      type="button"
+                      className="h-5 w-5 rounded bg-black/55 text-white flex items-center justify-center hover:bg-red-600"
+                      onClick={() => { focusThisPane(); deletePage(i) }}
+                      title="Delete page"
+                      aria-label="Delete page"
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           )
         })}
       </div>
-      <button
-        onClick={() => { focusThisPane(); addPage() }}
-        className="h-9 w-9 rounded-lg border-2 border-dashed border-white/25 text-white/60 hover:border-[#02C0CC] hover:text-[#02C0CC] flex items-center justify-center shrink-0 bg-white/[0.06]"
-        title="Add page"
-        aria-label="Add page"
-      >
-        <Plus size={16} />
-      </button>
+      {!isReadOnly && (
+        <button
+          onClick={() => { focusThisPane(); addPage() }}
+          className="h-9 w-9 rounded-lg border-2 border-dashed border-white/25 text-white/60 hover:border-[#02C0CC] hover:text-[#02C0CC] flex items-center justify-center shrink-0 bg-white/[0.06]"
+          title="Add page"
+          aria-label="Add page"
+        >
+          <Plus size={16} />
+        </button>
+      )}
 
       {/* Feature 1: Grid View (Slide Sorter) */}
       <button
@@ -241,7 +286,7 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
             splitView ? 'hidden xl:flex' : 'hidden sm:flex'
           )}
         >
-          {editingTitle ? (
+          {editingTitle && !isReadOnly ? (
             <input
               autoFocus
               value={titleDraft}
@@ -249,15 +294,15 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
               onBlur={() => {
                 focusThisPane()
                 setPageTitle(currentPage, titleDraft)
-                setEditingTitle(false)
+                setEditingTitlePage(null)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   focusThisPane()
                   setPageTitle(currentPage, titleDraft)
-                  setEditingTitle(false)
+                  setEditingTitlePage(null)
                 } else if (e.key === 'Escape') {
-                  setEditingTitle(false)
+                  setEditingTitlePage(null)
                 }
                 e.stopPropagation()
               }}
@@ -269,25 +314,47 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
           ) : (
             <button
               type="button"
+              disabled={isReadOnly}
               onClick={() => {
+                if (isReadOnly) return
                 setTitleDraft(page.title ?? '')
-                setEditingTitle(true)
+                setEditingTitlePage(currentPage)
               }}
-              className="max-w-[116px] truncate text-[11.5px] font-medium text-white/80 hover:text-white"
-              title="Klik untuk beri nama halaman"
+              className="max-w-[116px] truncate text-[11.5px] font-medium text-white/80 hover:text-white disabled:cursor-default"
+              title={isReadOnly ? (page.title || `Slide ${currentPage + 1}`) : 'Klik untuk beri nama halaman'}
             >
               {page.title || `Slide ${currentPage + 1}`}
             </button>
           )}
           <button
             type="button"
+            disabled={isReadOnly}
             onClick={() => {
+              if (isReadOnly) return
+              focusThisPane()
+              setPageHidden(currentPage, !page.hidden)
+            }}
+            data-testid="hide-page-btn"
+            className={cn(
+              'h-6 w-6 rounded flex items-center justify-center transition-colors disabled:opacity-35',
+              page.hidden ? 'text-amber-300 bg-amber-400/15' : 'text-white/50 hover:text-white hover:bg-white/10'
+            )}
+            title={page.hidden ? 'Tampilkan slide saat presentasi' : 'Sembunyikan slide saat presentasi'}
+            aria-label={page.hidden ? 'Show slide' : 'Hide slide'}
+          >
+            {page.hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+          </button>
+          <button
+            type="button"
+            disabled={isReadOnly}
+            onClick={() => {
+              if (isReadOnly) return
               focusThisPane()
               setPageLocked(currentPage, !page.locked)
             }}
             data-testid="lock-page-btn"
             className={cn(
-              'h-6 w-6 rounded flex items-center justify-center transition-colors',
+              'h-6 w-6 rounded flex items-center justify-center transition-colors disabled:opacity-35',
               page.locked ? 'text-[#FFD166] bg-[#FFD166]/15' : 'text-white/50 hover:text-white hover:bg-white/10'
             )}
             title={page.locked ? 'Buka kunci halaman' : 'Kunci halaman'}
@@ -320,7 +387,20 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
             </div>
             <textarea
               value={page.notes ?? ''}
+              readOnly={isReadOnly}
+              onFocus={() => {
+                if (isReadOnly) return
+                if (notesHistoryPushedRef.current !== page.id) {
+                  focusThisPane()
+                  pushHistory()
+                  notesHistoryPushedRef.current = page.id
+                }
+              }}
+              onBlur={() => {
+                notesHistoryPushedRef.current = null
+              }}
               onChange={(e) => {
+                if (isReadOnly) return
                 focusThisPane()
                 setPageNotes(page.id, e.target.value)
               }}

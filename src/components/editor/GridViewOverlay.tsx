@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { X, Plus, Copy, Trash2, Lock, LockOpen, GripVertical, LayoutGrid } from 'lucide-react'
+import { X, Plus, Copy, Trash2, Lock, LockOpen, Eye, EyeOff, GripVertical, LayoutGrid } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { DesignPreview } from '@/components/design-preview'
 import { pageSize } from '@/lib/editor-utils'
@@ -20,6 +20,7 @@ export function GridViewOverlay() {
   const deletePage = useEditorStore((s) => s.deletePage)
   const setPageTitle = useEditorStore((s) => s.setPageTitle)
   const setPageLocked = useEditorStore((s) => s.setPageLocked)
+  const setPageHidden = useEditorStore((s) => s.setPageHidden)
   const storeReadOnly = useEditorStore((s) => s.readOnly)
   const editingMode = useEditorStore((s) => s.editingMode)
   const readOnly = storeReadOnly || editingMode === 'viewing'
@@ -155,6 +156,19 @@ export function GridViewOverlay() {
                   <button
                     type="button"
                     disabled={readOnly}
+                    onClick={() => !readOnly && setPageHidden(idx, !p.hidden)}
+                    className={cn(
+                      'h-6 w-6 rounded-md flex items-center justify-center transition-colors shrink-0 disabled:opacity-35',
+                      p.hidden ? 'text-amber-300 bg-amber-400/15' : 'text-white/40 hover:text-white hover:bg-white/10'
+                    )}
+                    title={p.hidden ? 'Show slide in presentation' : 'Hide slide from presentation'}
+                    aria-label={p.hidden ? 'Show slide' : 'Hide slide'}
+                  >
+                    {p.hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={readOnly}
                     onClick={() => !readOnly && setPageLocked(idx, !p.locked)}
                     className={cn(
                       'h-6 w-6 rounded-md flex items-center justify-center transition-colors shrink-0 disabled:opacity-35',
@@ -178,9 +192,14 @@ export function GridViewOverlay() {
                   style={{ aspectRatio: `${ps.width} / ${ps.height}` }}
                   aria-label={`Open slide ${idx + 1}`}
                 >
-                  <div className="w-full h-full pointer-events-none">
+                  <div className={cn('w-full h-full pointer-events-none transition-opacity', p.hidden && 'opacity-40')}>
                     <DesignPreview page={p} width={ps.width} height={ps.height} lazy animated={false} />
                   </div>
+                  {p.hidden && (
+                    <span className="absolute top-1.5 left-1.5 rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-amber-300 flex items-center gap-1">
+                      <EyeOff size={10} /> Hidden
+                    </span>
+                  )}
                   {p.locked && (
                     <span className="absolute top-1.5 right-1.5 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-[#FFD166] flex items-center gap-1">
                       <Lock size={10} /> Locked

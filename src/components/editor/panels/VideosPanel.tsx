@@ -19,6 +19,7 @@ import { PanelShell } from './panel-shell'
 import { addStockVideo } from '../add-element'
 import { useStockVideo } from '@/hooks/use-stock-video'
 import { AIVideoCard } from './AIVideoCard'
+import { useEditorStore } from '@/store/editor-store'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
 
@@ -57,19 +58,16 @@ export function VideosPanel() {
   const [error, setError] = useState<SearchError | null>(null)
   const [busyTile, setBusyTile] = useState<string | null>(null)
   const [hovered, setHovered] = useState<string | null>(null)
-  const lastQuery = useRef('')
+  const lastSearchKey = useRef('')
 
   // default connector = the first configured one
   const activeProvider = provider || providers[0] || ''
 
   useEffect(() => {
     const q = query.trim()
+    const key = `${activeProvider}::${q}`
+    const ctrl = new AbortController()
     const run = async () => {
-      if (q.length < 2) {
-        setResults(null)
-        setError(null)
-        return
-      }
       setBusy(true)
       setError(null)
       try {
@@ -77,37 +75,56 @@ export function VideosPanel() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: q, count: 24, provider: activeProvider || undefined }),
+          signal: ctrl.signal,
         })
         const data = (await res.json().catch(() => ({}))) as {
           results?: StockVideoTile[]
           error?: string
           code?: string
         }
+        if (ctrl.signal.aborted) return
         if (res.status === 503 && data.code === 'NO_PROVIDER') {
           setError({ kind: 'no-provider' })
           setResults([])
         } else if (!res.ok) {
-          setError(data.error ? { kind: 'service', message: data.error } : null)
+          setError({ kind: 'service', message: data.error || `Search failed (HTTP ${res.status}).` })
           setResults([])
         } else {
           setResults(Array.isArray(data.results) ? data.results : [])
         }
-      } catch {
+      } catch (err) {
+        if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
+        setError({ kind: 'service', message: 'Network error while searching stock videos.' })
         setResults([])
       } finally {
-        setBusy(false)
+        if (!ctrl.signal.aborted) setBusy(false)
       }
     }
     const t = setTimeout(() => {
-      if (q !== lastQuery.current) {
-        lastQuery.current = q
+      if (q.length < 2) {
+        lastSearchKey.current = ''
+        setResults(null)
+        setError(null)
+        setBusy(false)
+        return
+      }
+      if (key !== lastSearchKey.current) {
+        lastSearchKey.current = key
         void run()
       }
-    }, 600)
-    return () => clearTimeout(t)
+    }, q.length < 2 ? 0 : 600)
+    return () => {
+      clearTimeout(t)
+      ctrl.abort()
+    }
   }, [query, activeProvider])
 
   const add = async (tile: StockVideoTile) => {
+    const st = useEditorStore.getState()
+    if (st.readOnly || st.editingMode === 'viewing' || st.pages[st.currentPage]?.locked) {
+      toast({ title: st.pages[st.currentPage]?.locked ? 'Page is locked' : 'View-only mode', variant: 'destructive' })
+      return
+    }
     if (busyTile) return
     setBusyTile(tile.id)
     try {
@@ -143,6 +160,7 @@ export function VideosPanel() {
               <button
                 key={p}
                 onClick={() => {
+                  lastSearchKey.current = ''
                   setProvider(p)
                   setResults(null)
                   setError(null)

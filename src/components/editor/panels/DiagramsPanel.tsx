@@ -270,6 +270,13 @@ export function DiagramsPanel() {
   const insertDiagram = (bp: DiagramBlueprint, opts?: { title?: string; items?: string[]; useTheme?: DiagramThemeId }) => {
     const state = useEditorStore.getState()
     const page = currentPageData(state)
+    if (state.readOnly || state.editingMode === 'viewing' || page?.locked) {
+      toast({
+        title: page?.locked ? 'Page is locked' : 'View-only mode',
+        variant: 'destructive',
+      })
+      return
+    }
     const { width: pw, height: ph } = pageSize(page, state.width, state.height)
     const els = buildDiagramElements(bp.kind, {
       pageWidth: pw,
@@ -421,7 +428,15 @@ export function DiagramsPanel() {
             ].map((c) => (
               <button
                 key={c.id}
-                onClick={() => addLine(c.id)}
+                onClick={() => {
+                  const st = useEditorStore.getState()
+                  const pg = currentPageData(st)
+                  if (st.readOnly || st.editingMode === 'viewing' || pg?.locked) {
+                    toast({ title: pg?.locked ? 'Page is locked' : 'View-only mode', variant: 'destructive' })
+                    return
+                  }
+                  addLine(c.id)
+                }}
                 className="rounded-lg border border-white/10 bg-white/[0.03] py-1.5 text-[11px] font-semibold text-white/80 hover:border-[#02C0CC] hover:bg-[#02C0CC]/10 transition-colors cursor-pointer"
               >
                 {c.label}

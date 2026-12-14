@@ -128,11 +128,21 @@ export function mergeElements(
 export function mergePageMeta(
   ours: PageData,
   theirs: PageData,
-): { background: PageData['background']; transition?: PageData['transition']; _pm?: string } {
-  if (compareHlc(theirs._pm, ours._pm) > 0) {
-    return { background: theirs.background, transition: theirs.transition, _pm: theirs._pm }
+): Omit<PageData, 'id' | 'elements' | 'tombstones'> {
+  const win = compareHlc(theirs._pm, ours._pm) > 0 ? theirs : ours
+  const meta: Omit<PageData, 'id' | 'elements' | 'tombstones'> = {
+    background: win.background,
+    transition: win.transition,
+    _pm: win._pm,
   }
-  return { background: ours.background, transition: ours.transition, _pm: ours._pm }
+  if (win.width !== undefined) meta.width = win.width
+  if (win.height !== undefined) meta.height = win.height
+  if (win.notes !== undefined) meta.notes = win.notes
+  if (win.title !== undefined) meta.title = win.title
+  if (win.locked !== undefined) meta.locked = win.locked
+  if (win.hidden !== undefined) meta.hidden = win.hidden
+  if (win.duration !== undefined) meta.duration = win.duration
+  return meta
 }
 
 /**
@@ -190,6 +200,67 @@ export function stampPages(pages: PageData[], hlc: string): PageData[] {
     _pm: hlc,
     elements: p.elements.map((e) => stampElementDeep(e, hlc)),
   }))
+}
+
+export function pagesHaveElementIdDiff(a: PageData[], b: PageData[]): boolean {
+  if (a.length !== b.length) return true
+  const bMap = byId(b)
+  for (const pa of a) {
+    const pb = bMap.get(pa.id)
+    if (!pb || pa.elements.length !== pb.elements.length) return true
+    const ids = new Set(pa.elements.map((e) => e.id))
+    for (const el of pb.elements) {
+      if (!ids.has(el.id)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Diff-aware full-page stamping for undo / redo / version restore.
+ *
+ * Unlike `stampPages()`, this records LWW tombstones for every element ID that
+ * existed in `fromPages` and is absent in `toPages` so a divergent server merge
+ * (`mergePages`) NEVER resurrects undone elements as zombies. It also removes
+ * stale tombstones for elements restored back into `toPages` (so Redo cleanly
+ * revives them with a newer `_m` stamp).
+ */
+export function stampPagesWithDiff(
+  fromPages: PageData[],
+  toPages: PageData[],
+  hlc: string,
+): PageData[] {
+  const fromById = byId(fromPages)
+  return toPages.map((p) => {
+    const prev = fromById.get(p.id)
+    const tombstones: Record<string, string> = {}
+    for (const [id, stamp] of Object.entries(prev?.tombstones ?? {})) {
+      tombstones[id] = stamp
+    }
+    for (const [id, stamp] of Object.entries(p.tombstones ?? {})) {
+      if (compareHlc(stamp, tombstones[id]) > 0) tombstones[id] = stamp
+    }
+    const nextIds = new Set(p.elements.map((e) => e.id))
+    for (const el of prev?.elements ?? []) {
+      if (el?.id && !nextIds.has(el.id)) {
+        tombstones[el.id] = hlc
+      }
+    }
+    for (const id of nextIds) {
+      delete tombstones[id]
+    }
+    const nextPage: PageData = {
+      ...p,
+      _pm: hlc,
+      elements: p.elements.map((e) => stampElementDeep(e, hlc)),
+    }
+    if (Object.keys(tombstones).length > 0) {
+      nextPage.tombstones = tombstones
+    } else {
+      delete nextPage.tombstones
+    }
+    return nextPage
+  })
 }
 
 /** stamp a single page (page:replace emitters) */

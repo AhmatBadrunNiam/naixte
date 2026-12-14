@@ -382,12 +382,18 @@ export default function Editor() {
         }
         useEditorStore.getState().setBaseUpdatedAt(saved.updatedAt ?? null)
         useEditorStore.getState().markSaved(edited)
+        // Server now holds the canonical copy; purge stale IndexedDB mirror when
+        // no further local edits arrived in flight so reload never falsely flags "Recovered".
+        if (!edited && typeof indexedDB !== 'undefined') {
+          void import('@/lib/collab/offline-store').then(({ purge }) => purge(state.designId!)).catch(() => {})
+        } else if (edited) {
+          void persistOfflineDoc()
+        }
       } catch (err) {
         console.error('Autosave failed', err)
         useEditorStore.setState({ saving: false })
+        void persistOfflineDoc()
       }
-      // v0.10: keep the offline mirror fresh whether the save landed or not
-      void persistOfflineDoc()
     },
     [persistOfflineDoc]
   )
@@ -783,6 +789,11 @@ export default function Editor() {
       const files = e.dataTransfer?.files
       if (!files?.length) return
       e.preventDefault()
+      const st = useEditorStore.getState()
+      if (st.readOnly || st.pages[st.currentPage]?.locked) {
+        toast({ title: st.readOnly ? 'View-only mode' : 'Page is locked', variant: 'destructive' })
+        return
+      }
       const images = Array.from(files).filter((f) => f.type.startsWith('image/'))
       if (!images.length) return
       const { addImageFromFile, fillFrameAt, readImageFile } = await import('./add-element')

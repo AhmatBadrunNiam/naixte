@@ -1,7 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, Clock, Columns2, Folder, FolderOpen, FolderPlus, Layers, Search, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, Clock, Columns2, Folder, FolderOpen, FolderPlus, Layers, RotateCcw, Search, X } from 'lucide-react'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore } from '@/store/editor-store'
 import { PanelShell } from './panel-shell'
@@ -48,35 +48,83 @@ export function ProjectsPanel() {
     : null
 
   const [designs, setDesigns] = useState<DesignRow[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [folders, setFolders] = useState<FolderRow[]>([])
   const [folderId, setFolderId] = useState<string>('all')
   const [query, setQuery] = useState('')
   const [tick, setTick] = useState(0)
   const [showNewFolder, setShowNewFolder] = useState(false)
   const [newFolderDraft, setNewFolderDraft] = useState('')
+  const openReqSeqRef = useRef(0)
 
-  const refresh = useCallback(() => setTick((t) => t + 1), [])
+  const refresh = useCallback(() => {
+    setLoadError(null)
+    setTick((t) => t + 1)
+  }, [])
+
+  const flushDirtyDocs = useCallback(async () => {
+    const st = useEditorStore.getState()
+    const jobs: Promise<unknown>[] = []
+    if (st.dirty && !st.readOnly && st.designId) {
+      jobs.push(
+        fetch(`/api/designs/${encodeURIComponent(st.designId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: st.designName,
+            width: st.width,
+            height: st.height,
+            pages: st.pages,
+            baseUpdatedAt: st.baseUpdatedAt,
+          }),
+        }).catch(() => {})
+      )
+    }
+    const sb = st.standbyDoc
+    if (sb?.dirty && !sb.readOnly && sb.designId) {
+      jobs.push(
+        fetch(`/api/designs/${encodeURIComponent(sb.designId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: sb.designName,
+            width: sb.width,
+            height: sb.height,
+            pages: sb.pages,
+            baseUpdatedAt: sb.baseUpdatedAt,
+          }),
+        }).catch(() => {})
+      )
+    }
+    if (jobs.length) await Promise.all(jobs)
+  }, [])
 
   useEffect(() => {
     let alive = true
     void Promise.all([
-      fetch('/api/designs', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : { designs: [] })),
+      fetch('/api/designs', { cache: 'no-store' }).then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return r.json()
+      }),
       fetch('/api/folders', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : { folders: [] })),
     ])
       .then(([dBody, fBody]) => {
         if (!alive) return
+        setLoadError(null)
         setDesigns(Array.isArray(dBody?.designs) ? dBody.designs : [])
         setFolders(Array.isArray(fBody?.folders) ? fBody.folders : [])
       })
-      .catch(() => {
-        if (alive) setDesigns([])
+      .catch((err) => {
+        if (!alive) return
+        setLoadError(err instanceof Error ? err.message : 'Gagal memuat daftar proyek')
+        setDesigns([])
       })
     return () => {
       alive = false
     }
   }, [tick])
 
-  const openInTab1 = (row: DesignRow) => {
+  const openInTab1 = async (row: DesignRow) => {
     const st = useEditorStore.getState()
     if (st.splitView && st.activePane === 2 && row.id === st.designId) {
       openSameDesignSplit(st.currentPage)
@@ -89,23 +137,31 @@ export function ProjectsPanel() {
       toast({ title: 'Mode File Sama aktif (Tab 1 + Tab 2)' })
       return
     }
-    fetch(`/api/designs/${row.id}`, { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('failed'))))
-      .then((d: DesignRecord) => {
-        if (st.splitView && st.activePane === 2) {
-          setStandbyDoc(d, 0)
-          switchActivePane(1)
-        } else {
-          openEditor(d)
-          loadDesign(d, { preserveSplit: st.splitView })
-          setActivePane(1)
-        }
-        toast({ title: `Dibuka di Tab 1: "${d.name}"` })
-      })
-      .catch(() => toast({ title: 'Could not open that design', variant: 'destructive' }))
+    const seq = ++openReqSeqRef.current
+    try {
+      await flushDirtyDocs()
+      const res = await fetch(`/api/designs/${encodeURIComponent(row.id)}`, { cache: 'no-store' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const d = (await res.json()) as DesignRecord
+      if (seq !== openReqSeqRef.current) return
+      const latest = useEditorStore.getState()
+      if (latest.splitView && latest.activePane === 2) {
+        setStandbyDoc(d, 0)
+        switchActivePane(1)
+      } else {
+        openEditor(d)
+        loadDesign(d, { preserveSplit: latest.splitView })
+        setActivePane(1)
+      }
+      toast({ title: `Dibuka di Tab 1: "${d.name}"` })
+    } catch {
+      if (seq === openReqSeqRef.current) {
+        toast({ title: 'Could not open that design', variant: 'destructive' })
+      }
+    }
   }
 
-  const openInTab2 = (row: DesignRow) => {
+  const openInTab2 = async (row: DesignRow) => {
     const st = useEditorStore.getState()
     if (row.id === st.designId && (!st.splitView || st.activePane === 1)) {
       openSameDesignSplit()
@@ -118,20 +174,27 @@ export function ProjectsPanel() {
       toast({ title: 'Mode File Sama aktif (Tab 1 + Tab 2)' })
       return
     }
-    fetch(`/api/designs/${row.id}`, { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('failed'))))
-      .then((d: DesignRecord) => {
-        if (!useEditorStore.getState().splitView) toggleSplitView()
-        if (useEditorStore.getState().activePane === 2) {
-          openEditor(d)
-          loadDesign(d, { preserveSplit: true })
-        } else {
-          setStandbyDoc(d, 0)
-          switchActivePane(2)
-        }
-        toast({ title: `Dibuka di Tab 2: "${d.name}"` })
-      })
-      .catch(() => toast({ title: 'Gagal membuka di Tab 2', variant: 'destructive' }))
+    const seq = ++openReqSeqRef.current
+    try {
+      await flushDirtyDocs()
+      const res = await fetch(`/api/designs/${encodeURIComponent(row.id)}`, { cache: 'no-store' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const d = (await res.json()) as DesignRecord
+      if (seq !== openReqSeqRef.current) return
+      if (!useEditorStore.getState().splitView) toggleSplitView()
+      if (useEditorStore.getState().activePane === 2) {
+        openEditor(d)
+        loadDesign(d, { preserveSplit: true })
+      } else {
+        setStandbyDoc(d, 0)
+        switchActivePane(2)
+      }
+      toast({ title: `Dibuka di Tab 2: "${d.name}"` })
+    } catch {
+      if (seq === openReqSeqRef.current) {
+        toast({ title: 'Gagal membuka di Tab 2', variant: 'destructive' })
+      }
+    }
   }
 
   const submitNewFolder = async () => {
@@ -279,6 +342,17 @@ export function ProjectsPanel() {
 
       {designs === null ? (
         <div className="py-10 text-center text-white/40 text-sm">Loading projects…</div>
+      ) : loadError ? (
+        <div className="py-8 text-center space-y-2.5">
+          <p className="text-xs text-red-300">Gagal memuat proyek ({loadError})</p>
+          <button
+            type="button"
+            onClick={refresh}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+          >
+            <RotateCcw size={12} /> Coba lagi
+          </button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="py-10 text-center">
           <FolderOpen size={28} className="mx-auto text-white/25" />
@@ -334,14 +408,14 @@ export function ProjectsPanel() {
                 <div className="flex border-t border-white/10 text-[10.5px] font-semibold">
                   <button
                     type="button"
-                    onClick={() => openInTab1(d)}
+                    onClick={() => void openInTab1(d)}
                     className="flex-1 py-1.5 text-center text-white/80 hover:bg-white/10 cursor-pointer border-r border-white/10"
                   >
                     {isTab1 ? 'Tab 1 (Aktif)' : 'Buka Tab 1'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => openInTab2(d)}
+                    onClick={() => void openInTab2(d)}
                     className="flex-1 py-1.5 inline-flex items-center justify-center gap-1 text-cyan-300 hover:bg-[#02C0CC]/15 cursor-pointer"
                   >
                     <Columns2 size={11} /> {isTab2 ? 'Tab 2 (Aktif)' : 'Split Tab 2'}

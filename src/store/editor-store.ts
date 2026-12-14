@@ -43,6 +43,7 @@ import {
   movePageInList,
   replaceColorInGroup,
   replaceColorInPages,
+  replaceFontInPages,
   replaceTextInPages,
   updateGroupChildInElements,
   updatePageMeta,
@@ -85,7 +86,7 @@ let clipboard: AnyElement[] = []
 // the stamped replicas — epoch loses to any stamped write, which is exactly
 // the replace-op's intent). See src/lib/collab/{hlc,merge}.ts.
 import { getClock } from '@/lib/collab/hlc'
-import { mergePages, stampPage, stampPages } from '@/lib/collab/merge'
+import { mergePages, pagesHaveElementIdDiff, stampPage, stampPages, stampPagesWithDiff } from '@/lib/collab/merge'
 import { eventHlc } from '@/lib/collab/protocol'
 
 function nowHlc(): string {
@@ -256,12 +257,14 @@ interface EditorState {
   reorderPage: (fromIndex: number, toIndex: number) => void
   setPageTitle: (pageIndex: number, title: string) => void
   setPageLocked: (pageIndex: number, locked: boolean) => void
+  setPageHidden: (pageIndex: number, hidden: boolean) => void
   replaceTextMatches: (
     query: string,
     replacement: string,
     opts?: { caseSensitive?: boolean; wholeWord?: boolean; pageIndices?: number[]; targetElementId?: string; targetCellIndex?: number }
   ) => number
   replaceColorEverywhere: (fromColor: string, toColor: string, scope?: 'all' | 'page') => number
+  replaceFontEverywhere: (fromFamily: string, toFamily: string, scope?: 'all' | 'page') => number
   batchStyleSelection: (patch: BatchStylePatch, live?: boolean) => void
   tidyUpSelection: (mode?: 'auto' | 'row' | 'column' | 'grid') => void
   duplicateElementsForAltDrag: (ids: string[]) => string[]
@@ -622,7 +625,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
         if (doc && Array.isArray(doc.pages) && doc.pages.length) {
           const s = get()
-          if (s.designId !== d.id) return // user moved on
+          // Never clobber active edits or undo history the user already made after loadDesign()
+          if (s.designId !== d.id || s.past.length > 0 || s.dirty || s.version > 0) return
           set({
             designName: doc.name || s.designName,
             width: doc.width || s.width,
@@ -631,7 +635,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             past: [],
             future: [],
             selectedIds: [],
-  pageSelected: false,
+            pageSelected: false,
             dirty: true,
             baseUpdatedAt: doc.baseUpdatedAt ?? s.baseUpdatedAt,
             offlineRestored: true,
@@ -695,12 +699,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   undo: () => {
-    const { past, future, pages, currentPage, version } = get()
-    if (!past.length) return
+    const { past, future, pages, currentPage, version, readOnly } = get()
+    if (readOnly || !past.length) return
     const prev = past[past.length - 1]
     const nextCur = Math.min(prev.currentPage, prev.pages.length - 1)
+    const h = nowHlc()
+    // Record tombstones whenever element IDs were added/removed so divergent
+    // server mergePages() never resurrects undone layers as zombies; keep O(1)
+    // structural sharing for pure property edits with identical element IDs.
+    const reconciled = stampPagesWithDiff(pages, prev.pages, h)
+    const localPages = pagesHaveElementIdDiff(pages, prev.pages) ? reconciled : prev.pages
     set((s) => ({
-      pages: prev.pages,
+      pages: localPages,
       currentPage: nextCur,
       panePages: { ...s.panePages, [s.activePane]: nextCur },
       past: past.slice(0, -1),
@@ -710,20 +720,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       dirty: true,
       version: version + 1,
     }))
-    // undo restores snapshots — op-level undo replay is out of scope (see
-    // COLLABORATION-ARCHITECTURE.md §7), so sync coarse. v0.10: the broadcast
-    // copy is stamped fresh (deterministic winner vs concurrent edits); the
-    // local set keeps the snapshot reference for O(1) structural sharing.
-    emit({ kind: 'pages:replace', pages: stampPages(prev.pages, nowHlc()), width: get().width, height: get().height })
+    emit({ kind: 'pages:replace', pages: reconciled, width: get().width, height: get().height })
   },
 
   redo: () => {
-    const { past, future, pages, currentPage, version } = get()
-    if (!future.length) return
+    const { past, future, pages, currentPage, version, readOnly } = get()
+    if (readOnly || !future.length) return
     const next = future[future.length - 1]
     const nextCur = Math.min(next.currentPage, next.pages.length - 1)
+    const h = nowHlc()
+    const reconciled = stampPagesWithDiff(pages, next.pages, h)
+    const localPages = pagesHaveElementIdDiff(pages, next.pages) ? reconciled : next.pages
     set((s) => ({
-      pages: next.pages,
+      pages: localPages,
       currentPage: nextCur,
       panePages: { ...s.panePages, [s.activePane]: nextCur },
       future: future.slice(0, -1),
@@ -733,7 +742,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       dirty: true,
       version: version + 1,
     }))
-    emit({ kind: 'pages:replace', pages: stampPages(next.pages, nowHlc()), width: get().width, height: get().height })
+    emit({ kind: 'pages:replace', pages: reconciled, width: get().width, height: get().height })
   },
 
   setSelection: (ids) => set({ selectedIds: ids, ...(ids.length ? { pageSelected: false } : {}) }),
@@ -794,7 +803,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   reorderPage: (fromIndex, toIndex) => {
-    const { pages, currentPage, version } = get()
+    const { pages, currentPage, version, readOnly } = get()
+    if (readOnly) return
     const next = movePageInList(pages, fromIndex, toIndex)
     if (next === pages) return
     get().pushHistory()
@@ -835,7 +845,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   setPageTitle: (pageIndex, title) => {
-    const { pages, version } = get()
+    const { pages, version, readOnly } = get()
+    if (readOnly) return
     const next = updatePageMeta(pages, pageIndex, { title })
     const h = nowHlc()
     set({ pages: next, dirty: true, version: version + 1 })
@@ -843,7 +854,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   setPageLocked: (pageIndex, locked) => {
-    const { pages, version, currentPage } = get()
+    const { pages, version, currentPage, readOnly } = get()
+    if (readOnly) return
     const next = updatePageMeta(pages, pageIndex, { locked })
     const h = nowHlc()
     set({
@@ -855,8 +867,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
   },
 
+  setPageHidden: (pageIndex, hidden) => {
+    const { pages, version, readOnly } = get()
+    if (readOnly || pageIndex < 0 || pageIndex >= pages.length) return
+    if (Boolean(pages[pageIndex]?.hidden) === hidden) return
+    get().pushHistory()
+    const next = updatePageMeta(get().pages, pageIndex, { hidden })
+    const h = nowHlc()
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, h), width: get().width, height: get().height })
+  },
+
   replaceTextMatches: (query, replacement, opts) => {
-    const { pages, version } = get()
+    const { pages, version, readOnly } = get()
+    if (readOnly) return 0
     const res = replaceTextInPages(pages, query, replacement, opts)
     if (res.replacements === 0) return 0
     get().pushHistory()
@@ -867,8 +891,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   replaceColorEverywhere: (fromColor, toColor, scope = 'all') => {
-    const { pages, currentPage, version } = get()
+    const { pages, currentPage, version, readOnly } = get()
+    if (readOnly) return 0
     const res = replaceColorInPages(pages, fromColor, toColor, {
+      ...(scope === 'page' ? { pageIndices: [currentPage] } : {}),
+    })
+    if (res.changes === 0) return 0
+    get().pushHistory()
+    const h = nowHlc()
+    set({ pages: res.pages, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(res.pages, h), width: get().width, height: get().height })
+    return res.changes
+  },
+
+  replaceFontEverywhere: (fromFamily, toFamily, scope = 'all') => {
+    const { pages, currentPage, version, readOnly } = get()
+    if (readOnly) return 0
+    const res = replaceFontInPages(pages, fromFamily, toFamily, {
       ...(scope === 'page' ? { pageIndices: [currentPage] } : {}),
     })
     if (res.changes === 0) return 0
@@ -1021,6 +1060,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   addElement: (el) => {
+    if (get().readOnly) return
     const {
       replacingElementId,
       powerClipShapeId,
@@ -1511,6 +1551,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   addPage: () => {
+    if (get().readOnly) return
     get().pushHistory()
     const { pages, activePane, panePages } = get()
     const page: PageData = { id: uid('page'), background: { type: 'solid', color: '#FFFFFF' }, elements: [] }
@@ -1541,8 +1582,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   deletePage: (index) => {
-    const { pages, activePane, panePages, splitView, standbyDoc, designId, pausedPresentation } = get()
-    if (pages.length <= 1) return
+    const { pages, activePane, panePages, splitView, standbyDoc, designId, pausedPresentation, readOnly } = get()
+    if (readOnly || pages.length <= 1) return
     get().autoVersion('page delete')
     get().pushHistory()
     const removedId = pages[index].id
@@ -1575,6 +1616,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   duplicatePage: (index) => {
+    if (get().readOnly) return
     get().pushHistory()
     const { pages, activePane, panePages, splitView, standbyDoc, designId, pausedPresentation } = get()
     const next = [...pages]
@@ -1619,7 +1661,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
 
   setPageBackground: (bg) => {
-    const { splitView, activePane, splitDesignId, designId, standbyDoc, currentPage, panePages, pages } = get()
+    const { splitView, activePane, splitDesignId, designId, standbyDoc, currentPage, panePages, pages, readOnly } = get()
+    if (readOnly) return
     // Only route to panePages[2] if legacy caller used setActivePane(2) without switchActivePane(2)
     const isSameFileMode = splitView && (!standbyDoc || !splitDesignId || splitDesignId === designId)
     const legacyAltSlideIdx = panePages[2]
@@ -2229,7 +2272,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   // v0.18 (Wave 3): speaker notes — debounced by the caller (typing);
   // history only once per editing session (the notes panel commits on blur).
   setPageNotes: (pageId, notes) => {
-    const { pages, version } = get()
+    const { pages, version, readOnly } = get()
+    if (readOnly) return
     const h = nowHlc()
     const next = pages.map((p) => (p.id !== pageId ? p : { ...p, notes, _pm: h }))
     set({ pages: next, dirty: true, version: version + 1 })
@@ -2596,7 +2640,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   // ── v0.5: magic layers insertion ────────────────────
   addElementsBulk: (els) => {
-    if (!els.length) return
+    if (!els.length || get().readOnly) return
     get().pushHistory()
     const { pages, currentPage } = get()
     const next = editPage(pages, currentPage)
@@ -2980,7 +3024,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           // (identical rule to the server-side PUT merge → convergence).
           next = mergePages(pages, replaced)
           const currentPage = Math.min(get().currentPage, next.length - 1)
-          set({ pages: next, currentPage, selectedIds: [], version: version + 1, dirty: true })
+          const survivingIds = new Set((next[currentPage]?.elements ?? []).map((e) => e.id))
+          const keptSelected = get().selectedIds.filter((id) => survivingIds.has(id))
+          set({ pages: next, currentPage, selectedIds: keptSelected, version: version + 1 })
           const w = Number(payload.width)
           const h = Number(payload.height)
           if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) set({ width: w, height: h })
@@ -2990,7 +3036,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
       case 'design:rename': {
         const name = String(payload.name ?? '').slice(0, 80)
-        if (name) set({ designName: name, dirty: true })
+        if (name) set({ designName: name })
         return
       }
       default:
@@ -2998,11 +3044,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
 
     const currentPage = Math.min(get().currentPage, next.length - 1)
-    set({ pages: next, currentPage, version: version + 1, dirty: true })
+    const survivingIds = new Set((next[currentPage]?.elements ?? []).map((e) => e.id))
+    const keptSelected = get().selectedIds.filter((id) => survivingIds.has(id))
+    set({ pages: next, currentPage, selectedIds: keptSelected, version: version + 1 })
   },
 
   markSaving: () => set({ saving: true }),
-  markSaved: (edited) => set({ saving: false, dirty: edited, savedAt: Date.now() }),
+  markSaved: (edited) =>
+    set({
+      saving: false,
+      dirty: edited,
+      savedAt: Date.now(),
+      ...(edited ? {} : { offlineRestored: false }),
+    }),
 }))
 
 // ── selectors ────────────────────────────────────────────────
