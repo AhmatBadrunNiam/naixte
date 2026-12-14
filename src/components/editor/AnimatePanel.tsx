@@ -124,7 +124,9 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
   const [withLoops, setWithLoops] = useState(true)
 
   const selectedIds = useEditorStore((s) => s.selectedIds)
+  const readOnly = useEditorStore((s) => s.readOnly)
   const setElementAnimation = useEditorStore((s) => s.setElementAnimation)
+  const patchElementAnimation = useEditorStore((s) => s.patchElementAnimation)
   const setPageTransition = useEditorStore((s) => s.setPageTransition)
   const pushHistory = useEditorStore((s) => s.pushHistory)
   const applyMotionPreset = useEditorStore((s) => s.applyMotionPreset)
@@ -150,7 +152,7 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
   )
 
   const applyKind = (kind: AnimationKind) => {
-    if (!selection) return
+    if (!selection || readOnly) return
     if (kind === 'none') {
       setElementAnimation(selectedIds, null)
       return
@@ -164,15 +166,27 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
             ? 'expoOut'
             : 'appleSmooth'
 
+    const direction = DIRECTIONAL_KINDS.includes(kind) ? defaultDirection(kind) : undefined
+    const selectedEls = page?.elements.filter((e) => selectedIds.includes(e.id)) ?? []
+    const allHaveAnim = selectedEls.length > 1 && selectedEls.every((e) => e.animation && e.animation.kind !== 'none')
+    if (allHaveAnim) {
+      // Preserve each sibling's own delay, duration, trigger & play order
+      patchElementAnimation(selectedIds, {
+        kind,
+        easing: defaultEasing,
+        direction,
+        ...(isEmphasis(kind) ? { exit: undefined, loop: undefined } : {}),
+      })
+      return
+    }
     const base: ElementAnimation = {
       kind,
-      duration: SPEED_PRESETS[speed],
-      delay: 0,
+      duration: selectedAnim ? selectedAnim.duration : SPEED_PRESETS[speed],
+      delay: selectedAnim ? selectedAnim.delay : 0,
       easing: defaultEasing,
-      direction: DIRECTIONAL_KINDS.includes(kind) ? defaultDirection(kind) : undefined,
+      direction,
       trigger: selectedAnim ? selectedAnim.trigger : 'click',
       ...(selectedAnim?.exit && !isEmphasis(kind) ? { exit: true } : {}),
-      ...(selectedAnim ? { delay: selectedAnim.delay, duration: selectedAnim.duration } : {}),
       ...(selectedAnim?.sfxId ? { sfxId: selectedAnim.sfxId } : {}),
       ...(selectedAnim?.loop && !isEmphasis(kind) ? { loop: selectedAnim.loop } : {}),
     }
@@ -180,11 +194,16 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
   }
 
   const patchAnim = (patch: Partial<ElementAnimation>, live = false) => {
-    if (!selection || !selectedAnim) return
+    if (!selection || !selectedAnim || readOnly) return
+    if (selectedIds.length > 1) {
+      patchElementAnimation(selectedIds, patch, live)
+      return
+    }
     setElementAnimation(selectedIds, { ...selectedAnim, ...patch }, live)
   }
 
   const applyTransition = (kind: PageTransition['kind']) => {
+    if (readOnly) return
     if (kind === 'none') {
       setPageTransition(null)
       return
@@ -198,6 +217,7 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
   }
 
   const handleApplyPreset = (presetId: MotionPresetId, allPages = false) => {
+    if (readOnly) return
     setActivePreset(presetId)
     applyMotionPreset(presetId, { speed, allPages, withLoops })
     const meta = MOTION_PRESETS.find((m) => m.id === presetId)
@@ -378,8 +398,8 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
                       max={2.5}
                       step={0.05}
                       value={pageTransition.duration}
+                      disabled={readOnly}
                       onPointerDown={pushHistory}
-                      onKeyDown={pushHistory}
                       onChange={(e) =>
                         setPageTransition({ ...pageTransition, duration: Number(e.target.value) }, { live: true })
                       }
@@ -418,9 +438,11 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="mt-2 w-full border border-white/10 text-white/80 hover:bg-white/10 hover:text-white nx-tactile"
+                  disabled={readOnly || !pageTransition || pageTransition.kind === 'none'}
+                  className="mt-2 w-full border border-white/10 text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-35 nx-tactile"
                   onClick={() => {
-                    setPageTransition(pageTransition ?? null, { allPages: true })
+                    if (!pageTransition || pageTransition.kind === 'none') return
+                    setPageTransition(pageTransition, { allPages: true })
                     toast({ title: `Transisi diterapkan ke semua ${pages.length} slide` })
                   }}
                 >
@@ -590,8 +612,8 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
                           max={4}
                           step={0.05}
                           value={selectedAnim.duration}
+                          disabled={readOnly}
                           onPointerDown={pushHistory}
-                          onKeyDown={pushHistory}
                           onChange={(e) => patchAnim({ duration: Number(e.target.value) }, true)}
                           className="w-full accent-[#02C0CC]"
                           aria-label="Animation duration"
@@ -608,8 +630,8 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
                           max={5}
                           step={0.05}
                           value={selectedAnim.delay}
+                          disabled={readOnly}
                           onPointerDown={pushHistory}
-                          onKeyDown={pushHistory}
                           onChange={(e) => patchAnim({ delay: Number(e.target.value) }, true)}
                           className="w-full accent-[#02C0CC]"
                           aria-label="Animation delay"
@@ -621,10 +643,11 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
                     <div>
                       <span className="text-[10px] font-semibold text-white/55 block mb-1.5">Physics Easing</span>
                       <div className="grid grid-cols-3 gap-1">
-                        {EASING_OPTIONS.slice(0, 9).map((e) => (
+                        {EASING_OPTIONS.map((e) => (
                           <button
                             key={e.id}
                             title={e.hint}
+                            disabled={readOnly}
                             onClick={() => patchAnim({ easing: e.id })}
                             className={optionClass((selectedAnim.easing ?? 'appleSmooth') === e.id)}
                           >

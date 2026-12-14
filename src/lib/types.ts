@@ -508,6 +508,8 @@ export interface TableElement extends BaseElement {
   /** first row fill (header band) */
   headerFill: string
   headerTextColor?: string
+  /** subtle alternating tint on even body rows */
+  striped?: boolean
   fill: string
   textColor: string
   fontSize: number

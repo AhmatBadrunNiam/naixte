@@ -109,7 +109,7 @@ export function CommentsPanel() {
             highlighted={openThreadId === t.root.id}
             onFocus={() => focusThread(t)}
             meId={me.id}
-            pageIndex={Math.max(0, findPageIndex(t.root.pageId))}
+            pageIndex={findPageIndex(t.root.pageId)}
           />
         ))}
       </div>
@@ -158,10 +158,15 @@ function ThreadCard({
         }),
       })
       if (!res.ok) throw new Error('failed')
+      const created = (await res.json().catch(() => null)) as import('@/lib/comments-store').CommentRecord | null
+      if (created?.id) {
+        useCommentsStore.getState().upsertComment(created)
+      }
+      window.dispatchEvent(new CustomEvent('naixte:comments-changed'))
       setReplyText('')
       setReplyOpen(false)
     } catch {
-      toast({ title: 'Could not post the reply.' })
+      toast({ title: 'Could not post the reply.', variant: 'destructive' })
     } finally {
       setBusy(false)
     }
@@ -175,14 +180,16 @@ function ThreadCard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ resolved: !root.resolved, actorId: getIdentity().id }),
       })
-      if (res.ok) {
-        // optimistic — the author sees the resolved state immediately,
-        // then converge with a fresh fetch (beats any in-flight refetch race)
-        useCommentsStore.getState().upsertComment({ ...root, resolved: !root.resolved })
-        window.dispatchEvent(new CustomEvent('naixte:comments-changed'))
+      if (!res.ok) {
+        toast({ title: 'Could not update the comment.', variant: 'destructive' })
+        return
       }
+      // optimistic — the author sees the resolved state immediately,
+      // then converge with a fresh fetch (beats any in-flight refetch race)
+      useCommentsStore.getState().upsertComment({ ...root, resolved: !root.resolved })
+      window.dispatchEvent(new CustomEvent('naixte:comments-changed'))
     } catch {
-      toast({ title: 'Could not update the comment.' })
+      toast({ title: 'Could not update the comment.', variant: 'destructive' })
     }
   }
 
@@ -193,24 +200,35 @@ function ThreadCard({
         `/api/comments/${encodeURIComponent(root.id)}?actorId=${encodeURIComponent(getIdentity().id)}`,
         { method: 'DELETE' }
       )
-      if (res.ok) {
-        useCommentsStore.getState().removeComment(root.id)
-        window.dispatchEvent(new CustomEvent('naixte:comments-changed'))
+      if (!res.ok) {
+        toast({ title: 'Could not delete the comment.', variant: 'destructive' })
+        return
       }
+      useCommentsStore.getState().removeComment(root.id)
+      window.dispatchEvent(new CustomEvent('naixte:comments-changed'))
     } catch {
-      toast({ title: 'Could not delete the comment.' })
+      toast({ title: 'Could not delete the comment.', variant: 'destructive' })
     }
   }
 
   return (
     <div
+      role="button"
+      tabIndex={0}
       className={cn(
-        'rounded-xl border p-2.5 cursor-pointer transition-colors',
+        'rounded-xl border p-2.5 cursor-pointer transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#02C0CC]',
         highlighted
           ? 'border-[#02C0CC]/50 bg-[#02C0CC]/[0.07]'
           : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06]'
       )}
       onClick={onFocus}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onFocus()
+        }
+      }}
     >
       <div className="flex items-start gap-2">
         <span
@@ -281,7 +299,9 @@ function ThreadCard({
                 <Trash2 size={10} /> Delete
               </button>
             )}
-            <span className="ml-auto text-[9px] text-white/25 shrink-0">Page {pageIndex + 1}</span>
+            <span className="ml-auto text-[9px] text-white/35 shrink-0">
+              {pageIndex >= 0 ? `Page ${pageIndex + 1}` : 'Deleted page'}
+            </span>
           </div>
 
           {replyOpen && (

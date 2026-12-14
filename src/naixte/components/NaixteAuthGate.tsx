@@ -44,8 +44,13 @@ export function NaixteAuthGate({ children }: { children: ReactNode }) {
     const designId = readDesignIdFromLocation()
     if (designId && !deepLinkHandled.current) {
       deepLinkHandled.current = true
+      const controller = new AbortController()
+      const timer = window.setTimeout(() => controller.abort(), 8000)
       try {
-        const res = await fetch(`/api/designs/${encodeURIComponent(designId)}`, { cache: 'no-store' })
+        const res = await fetch(`/api/designs/${encodeURIComponent(designId)}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        })
         if (res.ok) {
           const design = await res.json()
           if (design && Array.isArray(design.pages)) {
@@ -54,7 +59,9 @@ export function NaixteAuthGate({ children }: { children: ReactNode }) {
           }
         }
       } catch {
-        // fall through to dashboard
+        // fall through so AppShell's DeepLinkHandler or Dashboard takes over
+      } finally {
+        window.clearTimeout(timer)
       }
     }
     if (useAppStore.getState().view === 'landing') {
@@ -62,20 +69,28 @@ export function NaixteAuthGate({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  // Initial session check
+  // Initial session check (bounded safety timer so the loading screen can never wedge forever)
   useEffect(() => {
     if (!LOGIN_ONLY_ENABLED) return
     let cancelled = false
-    void fetchSessionUser().then(async (u) => {
-      if (cancelled) return
-      setUser(u)
-      if (u) {
-        await openAfterAuth()
-      }
+    const safetyTimer = window.setTimeout(() => {
       if (!cancelled) setChecking(false)
-    })
+    }, 10_000)
+    void fetchSessionUser()
+      .then(async (u) => {
+        if (cancelled) return
+        setUser(u)
+        if (u) {
+          await openAfterAuth()
+        }
+      })
+      .finally(() => {
+        window.clearTimeout(safetyTimer)
+        if (!cancelled) setChecking(false)
+      })
     return () => {
       cancelled = true
+      window.clearTimeout(safetyTimer)
     }
   }, [openAfterAuth])
 

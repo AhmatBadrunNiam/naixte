@@ -82,7 +82,10 @@ export function TableNode({
     const c = idx % el.cols
     const cell = el.cells[idx] ?? { text: '' }
     const isHeader = r === 0
-    const cellFill = cell.fill ?? (isHeader ? el.headerFill : el.fill)
+    const stripeTint = !isHeader && el.striped && r % 2 === 0 ? 'rgba(118, 48, 215, 0.06)' : undefined
+    const cellFill = cell.fill ?? (isHeader ? el.headerFill : stripeTint ?? el.fill)
+    const cx = colX[c] ?? 0
+    const cw = colW[c] ?? Math.max(24, el.width / Math.max(1, el.cols))
     const hidingThis = hideCell && hideCell.row === r && hideCell.col === c
     const startDbl = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {
       if (!interactive) return
@@ -92,9 +95,9 @@ export function TableNode({
     return (
       <Group key={`c${idx}`}>
         <Rect
-          x={colX[c]}
+          x={cx}
           y={r * rowH}
-          width={colW[c]}
+          width={cw}
           height={rowH}
           fill={cellFill === 'transparent' ? undefined : cellFill}
           stroke={el.borderColor}
@@ -103,9 +106,9 @@ export function TableNode({
           onDblTap={startDbl}
         />
         <Text
-          x={colX[c] + 10}
+          x={cx + 10}
           y={r * rowH}
-          width={Math.max(8, colW[c] - 20)}
+          width={Math.max(8, cw - 20)}
           height={rowH}
           text={cell.text}
           fontSize={el.fontSize}

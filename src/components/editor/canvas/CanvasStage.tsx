@@ -674,7 +674,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     setSelState(null)
     setHasSelRange(false)
     setLinkOpen(false)
-  }, [ensurePaneFocused, setActiveGroupChildId, setEditValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen])
+  }, [ensurePaneFocused, setActiveGroupChildId, setEditValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen, setEditingCell])
 
   const commitEditText = useCallback(async () => {
     const cellRef = editingCell
@@ -765,7 +765,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
         }
       })
     )
-  }, [editingTextId, editingCell, editingShapeId, editValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen])
+  }, [editingTextId, editingCell, editingShapeId, editValue, setEditSpans, setSelState, setHasSelRange, setLinkOpen, setEditingCell])
 
   // ── v0.5: local cursor broadcast (throttled inside the session) ─
   useEffect(() => {
@@ -1481,17 +1481,19 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
         const geo = tableGeometry(editingTable)
         const cell = editingTable.cells[editingCell.row * editingTable.cols + editingCell.col]
         const isHeader = editingCell.row === 0
+        const rawFill = cell?.fill ?? (isHeader ? editingTable.headerFill : editingTable.fill)
         return {
-          left: pan.x + (editingTable.x + geo.colX[editingCell.col]) * zoom,
+          left: pan.x + (editingTable.x + (geo.colX[editingCell.col] ?? 0)) * zoom,
           top: pan.y + (editingTable.y + editingCell.row * geo.rowH) * zoom,
-          width: Math.max(24, (geo.colW[editingCell.col] - 20) * zoom),
+          width: Math.max(32, (geo.colW[editingCell.col] ?? 80) * zoom),
           height: geo.rowH * zoom,
+          boxSizing: 'border-box' as const,
           transform: `rotate(${editingTable.rotation}deg)`,
           fontSize: editingTable.fontSize * zoom,
           fontFamily: editingTable.fontFamily,
           fontWeight: cell?.bold || isHeader ? 700 : 400,
           color: isHeader ? (editingTable.headerTextColor ?? '#FFFFFF') : editingTable.textColor,
-          background: (cell?.fill ?? (isHeader ? editingTable.headerFill : editingTable.fill)) === 'transparent' ? 'rgba(255,255,255,0.06)' : (cell?.fill ?? (isHeader ? editingTable.headerFill : '#FFFFFF')),
+          background: rawFill && rawFill !== 'transparent' ? rawFill : '#FFFFFF',
           textAlign: 'left' as const,
           lineHeight: 1.2,
           padding: '0 10px',
@@ -2837,9 +2839,70 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
             const cells = tb.cells.map((c, i) => (i === row * tb.cols + col ? { ...c, text: e.target.value } : c))
             useEditorStore.getState().updateElementsLive([tb.id], { cells })
           }}
+          onPaste={(e) => {
+            const raw = e.clipboardData?.getData('text/plain') ?? ''
+            if (!raw.includes('\t') && !raw.includes('\n')) return
+            e.preventDefault()
+            const rowsData = raw
+              .replace(/\r\n/g, '\n')
+              .replace(/\r/g, '\n')
+              .trim()
+              .split('\n')
+              .filter(Boolean)
+              .map((line) => (line.includes('\t') ? line.split('\t') : line.split(',')).map((c) => c.trim()))
+            if (!rowsData.length) return
+            const tb = editingTable
+            const startR = editingCell.row
+            const startC = editingCell.col
+            const maxPasteCols = Math.max(...rowsData.map((r) => r.length))
+            const nextRows = Math.min(30, Math.max(tb.rows, startR + rowsData.length))
+            const nextCols = Math.min(16, Math.max(tb.cols, startC + maxPasteCols))
+            const avgColW = Math.round(tb.width / Math.max(1, tb.cols))
+            const nextColWidths = Array.from({ length: nextCols }, (_, c) => tb.colWidths[c] ?? avgColW)
+            const nextWidth = nextColWidths.reduce((a, b) => a + b, 0)
+            const nextHeight = Math.round(nextRows * (tb.height / Math.max(1, tb.rows)))
+            const nextCells: typeof tb.cells = []
+            for (let r = 0; r < nextRows; r++) {
+              for (let c = 0; c < nextCols; c++) {
+                const existing = r < tb.rows && c < tb.cols ? tb.cells[r * tb.cols + c] : undefined
+                const pasted =
+                  r >= startR && r < startR + rowsData.length && c >= startC && c < startC + (rowsData[r - startR]?.length ?? 0)
+                    ? rowsData[r - startR][c - startC]
+                    : undefined
+                nextCells.push({
+                  ...(existing ?? { text: '' }),
+                  ...(pasted !== undefined ? { text: pasted } : {}),
+                })
+              }
+            }
+            useEditorStore.getState().updateElements([tb.id], {
+              rows: nextRows,
+              cols: nextCols,
+              cells: nextCells,
+              colWidths: nextColWidths,
+              width: nextWidth,
+              height: nextHeight,
+            })
+            setEditValue(rowsData[0]?.[0] ?? '')
+          }}
           onBlur={() => void commitEditText()}
           onKeyDown={(e) => {
-            if (e.key === 'Escape' || e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Tab') {
+              e.preventDefault()
+              const total = editingTable.rows * editingTable.cols
+              const cur = editingCell.row * editingTable.cols + editingCell.col
+              const next = (cur + (e.shiftKey ? -1 : 1) + total) % total
+              const nr = Math.floor(next / editingTable.cols)
+              const nc = next % editingTable.cols
+              setEditingCell({ id: editingTable.id, row: nr, col: nc })
+              setEditValue(editingTable.cells[next]?.text ?? '')
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault()
+              const nr = Math.max(0, Math.min(editingTable.rows - 1, editingCell.row + (e.key === 'ArrowDown' ? 1 : -1)))
+              const nextIdx = nr * editingTable.cols + editingCell.col
+              setEditingCell({ id: editingTable.id, row: nr, col: editingCell.col })
+              setEditValue(editingTable.cells[nextIdx]?.text ?? '')
+            } else if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
               e.preventDefault()
               void commitEditText()
             }

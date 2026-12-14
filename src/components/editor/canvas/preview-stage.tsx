@@ -96,6 +96,7 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
   /** when each click step began (performance.now ms) */
   const stepStartsRef = useRef<number[]>([])
   const stepRef = useRef(step)
+  const firedRef = useRef<Set<string>>(new Set())
   const wakeRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
@@ -130,6 +131,7 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
 
     let raf = 0
     const fired = new Set<string>()
+    firedRef.current = fired
     const tick = (now: number) => {
       raf = 0
       const morphRaw = morphing ? (now - begin) / (startDelay * 1000) : 1
@@ -170,13 +172,21 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
   // a click: start the next step (or step back) without restarting the page
   useEffect(() => {
     const starts = stepStartsRef.current
+    const prevStep = stepRef.current
     stepRef.current = step
+    if (step < prevStep) {
+      // Stepping backward: allow SFX on current/future steps to fire again when stepping forward
+      const { items } = animationSchedule({ elements })
+      for (const it of items) {
+        if (it.step >= step) firedRef.current.delete(it.el.id)
+      }
+    }
     while (starts.length <= step) starts.push(starts.length < step ? LONG_AGO : performance.now())
     starts.length = step + 1
     // a click during earlier effects finishes them, like any slide show
     for (let i = 0; i < step; i++) starts[i] = LONG_AGO
     wakeRef.current?.()
-  }, [step])
+  }, [step, elements])
 
   // ── v0.11: media playback — audio elements, video frames, Beat Sync ──
   // Presentation/preview is where media plays (the editor canvas always
@@ -379,8 +389,16 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
                   height={el.height}
                   fill="transparent"
                   cursor="pointer"
-                  onClick={() => window.open(el.url, '_blank', 'noopener,noreferrer')}
-                  onTap={() => window.open(el.url, '_blank', 'noopener,noreferrer')}
+                  onClick={(e) => {
+                    e.cancelBubble = true
+                    e.evt?.stopPropagation?.()
+                    window.open(el.url, '_blank', 'noopener,noreferrer')
+                  }}
+                  onTap={(e) => {
+                    e.cancelBubble = true
+                    e.evt?.stopPropagation?.()
+                    window.open(el.url, '_blank', 'noopener,noreferrer')
+                  }}
                 />
               ))}
           </Layer>

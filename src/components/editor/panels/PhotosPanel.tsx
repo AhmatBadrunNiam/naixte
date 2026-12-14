@@ -25,6 +25,7 @@ import { Plus, ImageDown, Loader2, Camera } from 'lucide-react'
 import { PanelShell } from './panel-shell'
 import { addImageFromSrc, addStockPhoto } from '../add-element'
 import { useStockPhoto } from '@/hooks/use-stock-photo'
+import { useEditorStore } from '@/store/editor-store'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
 
@@ -86,6 +87,7 @@ function providerLabel(p: string): string {
 }
 
 export function PhotosPanel() {
+  const readOnly = useEditorStore((s) => s.readOnly)
   const { available, providers, loaded } = useStockPhoto()
   const [cat, setCat] = useState('all')
   const [query, setQuery] = useState('')
@@ -98,7 +100,7 @@ export function PhotosPanel() {
   const [error, setError] = useState<SearchError | null>(null)
   const [busyTile, setBusyTile] = useState<string | null>(null)
   const [provider, setProvider] = useState('')
-  const lastQuery = useRef('')
+  const lastSearchKey = useRef('')
 
   // default connector = the first configured one
   const activeProvider = provider || providers[0] || ''
@@ -107,9 +109,10 @@ export function PhotosPanel() {
 
   useEffect(() => {
     const q = query.trim()
+    const searchKey = `${activeProvider}::${q}`
+    let controller: AbortController | null = null
     const run = async () => {
-      // the guards live in the debounce wrapper (the race note below);
-      // run() only ever fires for a searcheable query on a keyed server
+      controller = new AbortController()
       setBusy(true)
       setError(null)
       try {
@@ -117,6 +120,7 @@ export function PhotosPanel() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: q, count: 24, provider: activeProvider || undefined }),
+          signal: controller.signal,
         })
         const data = (await res.json().catch(() => ({}))) as {
           results?: StockPhotoTile[]
@@ -129,33 +133,35 @@ export function PhotosPanel() {
           setError({ kind: 'no-provider' })
           setResults([])
         } else if (!res.ok) {
-          setError(data.error ? { kind: 'service', message: data.error } : null)
+          setError(data.error ? { kind: 'service', message: data.error } : { kind: 'service', message: 'Stock photo search failed. Try again.' })
           setResults([])
         } else {
           setResults(Array.isArray(data.results) ? data.results : [])
         }
-      } catch {
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return
+        setError({ kind: 'service', message: 'Could not reach stock photo service. Check your connection.' })
         setResults([])
       } finally {
-        setBusy(false)
+        if (!controller?.signal.aborted) setBusy(false)
       }
     }
     const t = setTimeout(() => {
-      if (q === lastQuery.current) return
-      // RACE GUARD (caught by the acceptance e2e): while availability is
-      // still unresolved we must NOT consume the query — otherwise the
-      // user types, run() returns early on !available, and when the probe
-      // lands the effect re-runs but q === lastQuery forever. Only a real
-      // search (or the <2-char clear) may consume it.
       if (q.length < 2 || !available) {
+        if (q.length < 2) lastSearchKey.current = ''
         setResults(null)
         setError(null)
+        setBusy(false)
         return
       }
-      lastQuery.current = q
+      if (searchKey === lastSearchKey.current) return
+      lastSearchKey.current = searchKey
       void run()
     }, 600)
-    return () => clearTimeout(t)
+    return () => {
+      clearTimeout(t)
+      controller?.abort()
+    }
   }, [query, activeProvider, available])
 
   const photos = useMemo(() => {
@@ -170,24 +176,25 @@ export function PhotosPanel() {
   }, [cat, query, hidden])
 
   const add = (p: StockPhoto) => {
+    if (readOnly) return
     // bundled photos are 900 × ~514 (1344×768 originals downscaled)
     addImageFromSrc(p.file, 900, 514)
     toast({ title: 'Photo added' })
   }
 
   const addStock = async (tile: StockPhotoTile) => {
-    if (busyTile) return
+    if (busyTile || readOnly) return
     setBusyTile(tile.id)
     try {
       await addStockPhoto(tile)
       toast({
         title: 'Photo added',
-        description: `${tile.credit.provider} · ${tile.credit.author} — ${tile.credit.license}`,
+        description: `${tile.credit.provider} · ${tile.credit.author} (${tile.credit.license})`,
       })
     } catch (err) {
       toast({
         title: 'Could not add the photo',
-        description: err instanceof Error ? err.message : 'Try again — or pick another result.',
+        description: err instanceof Error ? err.message : 'Try again or pick another result.',
       })
     } finally {
       setBusyTile(null)
@@ -199,10 +206,9 @@ export function PhotosPanel() {
 
   // v0.11.6 (F2): clicking a category tab EXITS results mode — clears the
   // query (and with it the visible search box, now controlled), the stock
-  // results and any error. Before, the query kept filtering the bundled
-  // grid, so "All photos" showed the stale 6-photo result set instead of
-  // the 42-photo library until the panel was closed and reopened.
+  // results and any error.
   function pickCategory(id: string) {
+    lastSearchKey.current = ''
     setCat(id)
     setQuery('')
     setResults(null)
@@ -259,6 +265,7 @@ export function PhotosPanel() {
                 <button
                   key={p}
                   onClick={() => {
+                    lastSearchKey.current = ''
                     setProvider(p)
                     setResults(null)
                     setError(null)

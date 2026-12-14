@@ -27,6 +27,7 @@ interface MediaUpload {
 
 export function UploadsPanel() {
   const fileRef = useRef<HTMLInputElement>(null)
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
   const [mediaUploads, setMediaUploads] = useState<MediaUpload[]>([])
   const [items, setItems] = useState<LibraryItem[] | null>(null)
   const [quota, setQuota] = useState<{ used: number; total: number } | null>(null)
@@ -34,9 +35,18 @@ export function UploadsPanel() {
   const selectedIds = useEditorStore((s) => s.selectedIds)
   const pages = useEditorStore((s) => s.pages)
   const currentPage = useEditorStore((s) => s.currentPage)
-  const hasImageSelected = pages[currentPage].elements.some(
+  const readOnly = useEditorStore((s) => s.readOnly)
+  const hasImageSelected = (pages[currentPage]?.elements ?? []).some(
     (e) => selectedIds.includes(e.id) && e.type === 'image'
   )
+
+  useEffect(() => {
+    const timers = timersRef.current
+    return () => {
+      for (const t of timers) clearTimeout(t)
+      timers.clear()
+    }
+  }, [])
 
   const refresh = useCallback(async () => {
     try {
@@ -79,6 +89,7 @@ export function UploadsPanel() {
       if (!kind) continue
       const key = `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       setMediaUploads((prev) => [...prev, { key, name: file.name, kind, ratio: 0 }])
+      let failed = false
       try {
         if (kind === 'image') {
           // v0.14 (D1): images go to the media store — server bytes,
@@ -86,7 +97,9 @@ export function UploadsPanel() {
           const { src, w, h } = await uploadImageToLibrary(file, (ratio) => {
             setMediaUploads((prev) => prev.map((u) => (u.key === key ? { ...u, ratio } : u)))
           })
-          if (hasImageSelected) {
+          if (readOnly) {
+            toast({ title: 'Image uploaded to your library' })
+          } else if (hasImageSelected) {
             replaceSelectedImage(src, w, h)
             toast({ title: 'Image replaced' })
           } else {
@@ -94,13 +107,18 @@ export function UploadsPanel() {
             toast({ title: 'Image uploaded to your library' })
           }
         } else {
-          const add = kind === 'audio' ? addAudioFromFile : addVideoFromFile
-          await add(file, (ratio) => {
-            setMediaUploads((prev) => prev.map((u) => (u.key === key ? { ...u, ratio } : u)))
-          })
-          toast({ title: kind === 'audio' ? 'Audio added — open Preview to play it' : 'Video added — open Preview to play it' })
+          if (readOnly) {
+            toast({ title: 'Design is read-only', description: 'Switch to an editable design to insert media.' })
+          } else {
+            const add = kind === 'audio' ? addAudioFromFile : addVideoFromFile
+            await add(file, (ratio) => {
+              setMediaUploads((prev) => prev.map((u) => (u.key === key ? { ...u, ratio } : u)))
+            })
+            toast({ title: kind === 'audio' ? 'Audio added. Open Preview to play it.' : 'Video added. Open Preview to play it.' })
+          }
         }
       } catch (err) {
+        failed = true
         setMediaUploads((prev) => prev.map((u) => (u.key === key ? { ...u, failed: true } : u)))
         toast({
           title: `Could not upload ${kind}`,
@@ -108,13 +126,22 @@ export function UploadsPanel() {
           variant: 'destructive',
         })
       } finally {
-        setTimeout(() => setMediaUploads((prev) => prev.filter((u) => u.key !== key)), 30_000)
+        if (!failed) {
+          setMediaUploads((prev) => prev.filter((u) => u.key !== key))
+        } else {
+          const timer = setTimeout(() => {
+            timersRef.current.delete(timer)
+            setMediaUploads((prev) => prev.filter((u) => u.key !== key))
+          }, 8_000)
+          timersRef.current.add(timer)
+        }
       }
     }
     void refresh()
   }
 
   const insertItem = async (item: LibraryItem) => {
+    if (readOnly) return
     try {
       if (item.mime.startsWith('image/')) {
         const { w, h } = await probeImageSize(`/api/media/${item.id}`)
@@ -135,25 +162,32 @@ export function UploadsPanel() {
   }
 
   const setAsBackground = async (item: LibraryItem) => {
-    const { w, h } = await probeImageSize(`/api/media/${item.id}`)
-    const state = useEditorStore.getState()
-    const ratio = Math.max(state.width / w, state.height / h)
-    const bw = Math.round(w * ratio)
-    const bh = Math.round(h * ratio)
-    state.addElement(
-      createImageElement(`/api/media/${item.id}`, w, h, {
+    if (readOnly) return
+    try {
+      const { w, h } = await probeImageSize(`/api/media/${item.id}`)
+      const safeW = Math.max(1, w || 1)
+      const safeH = Math.max(1, h || 1)
+      const state = useEditorStore.getState()
+      const page = state.pages[state.currentPage]
+      if (!page || page.locked) return
+      const ratio = Math.max(state.width / safeW, state.height / safeH)
+      const bw = Math.round(safeW * ratio)
+      const bh = Math.round(safeH * ratio)
+      const bgEl = createImageElement(`/api/media/${item.id}`, safeW, safeH, {
         x: Math.round((state.width - bw) / 2),
         y: Math.round((state.height - bh) / 2),
         width: bw,
         height: bh,
+        locked: true,
       })
-    )
-    const el = useEditorStore.getState().pages[useEditorStore.getState().currentPage].elements.at(-1)
-    if (el) {
-      state.moveLayer(el.id, 'back')
-      state.setLock([el.id], true)
+      state.replaceCurrentPage(
+        { ...page, elements: [bgEl, ...page.elements] },
+        { autoVersionReason: false }
+      )
+      toast({ title: 'Set as background' })
+    } catch {
+      toast({ title: 'Could not set image as background', variant: 'destructive' })
     }
-    toast({ title: 'Set as background' })
   }
 
   const commitRename = async () => {
@@ -328,7 +362,7 @@ export function UploadsPanel() {
                         )}
                       </button>
                     )}
-                    <div className="absolute top-1 right-1 hidden group-hover:flex flex-col gap-1">
+                    <div className="absolute top-1 right-1 flex flex-col gap-1 opacity-55 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <button
                         onClick={() => setRenaming({ id: item.id, value: item.name ?? '' })}
                         className="h-6 w-6 rounded-lg bg-black/60 backdrop-blur text-white/90 items-center justify-center hover:bg-black/80 flex"
@@ -346,10 +380,10 @@ export function UploadsPanel() {
                         <Trash2 size={11} />
                       </button>
                     </div>
-                    {isImage && (
+                    {isImage && !readOnly && (
                       <button
                         onClick={() => void setAsBackground(item)}
-                        className="absolute bottom-1 left-1 h-7 w-7 rounded-lg bg-black/60 backdrop-blur text-white/90 hidden group-hover:flex items-center justify-center hover:bg-black/80"
+                        className="absolute bottom-1 left-1 h-7 w-7 rounded-lg bg-black/60 backdrop-blur text-white/90 flex items-center justify-center opacity-55 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/80 transition-opacity"
                         title="Set image as background"
                         aria-label="Set image as background"
                       >

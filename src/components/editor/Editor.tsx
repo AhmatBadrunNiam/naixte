@@ -45,7 +45,7 @@ import { AnimatePanel } from './AnimatePanel'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/hooks/use-toast'
-import type { DesignRecord, ImageElement, PageData, ShapeElement } from '@/lib/types'
+import { DEFAULT_BRAND, type BrandKit, type DesignRecord, type ImageElement, type PageData, type ShapeElement } from '@/lib/types'
 import { isPowerClipShape } from '@/lib/canva-power-ops'
 import { ensureDocumentFonts } from '@/lib/fonts/loader'
 
@@ -266,6 +266,27 @@ export default function Editor() {
     const timer = window.setTimeout(() => pushLiveSlideToAudience(), 180)
     return () => window.clearTimeout(timer)
   }, [pausedPresentation, presentOpen, designId, pushLiveSlideToAudience])
+
+  // Auto-hydrate Brand Kit on editor mount so ColorMenu & FontDropdown immediately reflect saved brand colours/fonts
+  useEffect(() => {
+    let active = true
+    try {
+      const saved = localStorage.getItem('naixte:brandkit')
+      if (saved) {
+        useEditorStore.getState().setBrand({ ...DEFAULT_BRAND, ...(JSON.parse(saved) as Partial<BrandKit>) })
+      }
+    } catch { /* ignore */ }
+    fetch('/api/brand-kits', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b: { kits?: Array<Partial<BrandKit>> } | null) => {
+        if (!active || !b?.kits?.length) return
+        const merged = { ...DEFAULT_BRAND, ...b.kits[0] }
+        useEditorStore.getState().setBrand(merged)
+        try { localStorage.setItem('naixte:brandkit', JSON.stringify(merged)) } catch { /* ignore */ }
+      })
+      .catch(() => { /* offline — keep localStorage kit */ })
+    return () => { active = false }
+  }, [])
 
   // ── autosave ───────────────────────────────────────────────
   // v0.9: view-only designs (owned by another account) never autosave —

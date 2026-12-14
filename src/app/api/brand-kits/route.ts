@@ -177,6 +177,8 @@ async function __naixte_put(req: NextRequest) {
 
 async function __naixte_delete(req: NextRequest) {
   if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
+  const limit = checkRateLimit(req, 'folders:update')
+  if (!limit.ok) return rateLimitResponse(limit)
   try {
     const id = req.nextUrl.searchParams.get('id') ?? ''
     if (!id) return NextResponse.json({ error: 'Missing id.' }, { status: 400 })

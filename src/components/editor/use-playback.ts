@@ -51,7 +51,7 @@ export function usePlaybackKeys(next: () => void, prev: () => void, close: () =>
       const target = e.target as HTMLElement | null
       // typing in the speaker notes must not change the slide
       if (target?.closest?.('textarea, input, select')) return
-      if (e.key === 'Enter' && target?.closest?.('button')) return
+      if ((e.key === 'Enter' || e.key === ' ') && target?.closest?.('button')) return
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ' || e.key === 'Enter') {
         e.preventDefault()
         next()

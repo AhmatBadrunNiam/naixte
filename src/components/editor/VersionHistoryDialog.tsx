@@ -25,20 +25,27 @@ function timeAgo(at: number): string {
 
 export function VersionHistoryDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const versions = useEditorStore((s) => s.versions)
+  const readOnly = useEditorStore((s) => s.readOnly)
   const saveVersion = useEditorStore((s) => s.saveVersion)
   const restoreVersion = useEditorStore((s) => s.restoreVersion)
   const deleteVersion = useEditorStore((s) => s.deleteVersion)
 
   const [label, setLabel] = useState('')
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setLabel('')
+    onOpenChange(nextOpen)
+  }
+
   const save = () => {
+    if (readOnly) return
     saveVersion(label)
     toast({ title: 'Version saved', description: label.trim() || undefined })
     setLabel('')
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="rounded-[28px] bg-[#16181D] border-white/10 text-white sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -55,12 +62,13 @@ export function VersionHistoryDialog({ open, onOpenChange }: { open: boolean; on
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && save()}
-            placeholder={`Version ${versions.length + 1} — e.g. "before print"`}
+            disabled={readOnly}
+            placeholder={readOnly ? 'Read-only design' : `Version ${versions.length + 1} (e.g. before print)`}
             maxLength={40}
-            className="flex-1 min-w-0 h-9 rounded-xl bg-white/[0.08] border border-white/10 px-3 text-[13px] placeholder:text-white/35 outline-none focus:border-[#7630D7]"
+            className="flex-1 min-w-0 h-9 rounded-xl bg-white/[0.08] border border-white/10 px-3 text-[13px] placeholder:text-white/35 outline-none focus:border-[#7630D7] disabled:opacity-50"
             aria-label="Version label"
           />
-          <Button size="sm" className="btn-cv-white h-9 px-4 rounded-xl font-semibold shrink-0" onClick={save}>
+          <Button size="sm" disabled={readOnly} className="btn-cv-white h-9 px-4 rounded-xl font-semibold shrink-0" onClick={save}>
             <Save size={14} /> Save
           </Button>
         </div>
@@ -105,10 +113,12 @@ export function VersionHistoryDialog({ open, onOpenChange }: { open: boolean; on
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={readOnly}
                 className="h-8 px-3 rounded-lg text-white/85 hover:bg-white/10 hover:text-white text-[12px] font-semibold"
                 onClick={() => {
+                  if (readOnly) return
                   restoreVersion(v.id)
-                  toast({ title: `Restored “${v.label}”`, description: 'Ctrl+Z brings your previous state back.' })
+                  toast({ title: `Restored "${v.label}"`, description: 'Ctrl+Z brings your previous state back.' })
                 }}
               >
                 <RotateCcw size={13} /> Restore
@@ -116,8 +126,11 @@ export function VersionHistoryDialog({ open, onOpenChange }: { open: boolean; on
               <Button
                 variant="ghost"
                 size="icon"
+                disabled={readOnly}
                 className="h-8 w-8 rounded-lg text-white/50 hover:bg-red-500/20 hover:text-red-400 shrink-0"
-                onClick={() => deleteVersion(v.id)}
+                onClick={() => {
+                  if (!readOnly) deleteVersion(v.id)
+                }}
                 aria-label={`Delete version ${v.label}`}
                 title="Delete version"
               >

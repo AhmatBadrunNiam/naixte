@@ -1,7 +1,7 @@
 'use client'
 
 import { Link2, Check, Copy, Eye, Info, QrCode } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useEditorStore } from '@/store/editor-store'
 import { designShareUrl } from '@/lib/design-url'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -25,18 +25,25 @@ export function ShareDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const designId = useEditorStore((s) => s.designId)
   const designName = useEditorStore((s) => s.designName)
   const [copied, setCopied] = useState(false)
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (copiedTimer.current) clearTimeout(copiedTimer.current)
+  }, [])
 
   // v0.11.4: canonical share URLs — /design/<id> (legacy /?design=<id> links keep working)
   const link = designId ? designShareUrl(designId) : ''
 
   const copy = async () => {
+    if (!link) return
     try {
       await navigator.clipboard.writeText(link)
       setCopied(true)
       toast({ title: 'Share link copied to clipboard' })
-      setTimeout(() => setCopied(false), 1800)
+      if (copiedTimer.current) clearTimeout(copiedTimer.current)
+      copiedTimer.current = setTimeout(() => setCopied(false), 1800)
     } catch {
-      toast({ title: 'Could not copy — select and copy manually', description: link })
+      toast({ title: 'Could not copy. Select and copy manually.', description: link })
     }
   }
 
@@ -80,7 +87,7 @@ function ShareBody({ designName, link, copied, onCopy }: {
             aria-label="Share link"
             onFocus={(e) => e.currentTarget.select()}
           />
-          <Button className="btn-cv h-9 px-4 shrink-0 gap-1.5" onClick={onCopy}>
+          <Button className="btn-cv h-9 px-4 shrink-0 gap-1.5" disabled={!link} onClick={onCopy}>
             {copied ? <Check size={14} /> : <Copy size={14} />}
             {copied ? 'Copied' : 'Copy link'}
           </Button>

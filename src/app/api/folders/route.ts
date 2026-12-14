@@ -10,6 +10,7 @@ import {
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { withLogging } from '@/lib/observability'
+import { dbErrorResponse } from '@/lib/db-errors'
 
 export const runtime = 'nodejs'
 
@@ -72,8 +73,7 @@ async function __naixte_get(req: NextRequest) {
       })),
     })
   } catch (error) {
-    console.error('[api/folders] list failed', error)
-    return NextResponse.json({ error: 'Could not load folders.' }, { status: 500 })
+    return dbErrorResponse(error, 'GET /api/folders')
   }
 }
 

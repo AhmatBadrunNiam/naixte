@@ -361,6 +361,8 @@ interface EditorState {
   setDrawSize: (n: number) => void
   setDrawOpacity: (o: number) => void
   setBrand: (b: BrandKit) => void
+  applyBrandStyle: (brand: BrandKit, scope?: 'page' | 'deck') => { recoloured: number; refonted: number; pagesTouched: number }
+  shuffleBrandPalette: (colors: string[]) => number
   copyStyleFromSelection: () => void
   applyCopiedStyleTo: (targetId: string) => boolean
   clearCopiedStyle: () => void
@@ -400,6 +402,8 @@ interface EditorState {
   // v0.5: animations
   /** `live` = part of a drag: the caller already pushed history */
   setElementAnimation: (ids: string[], animation: ElementAnimation | null, live?: boolean) => void
+  /** Patch selected elements' existing animations without clobbering each sibling's delay/trigger/order */
+  patchElementAnimation: (ids: string[], patch: Partial<ElementAnimation>, live?: boolean) => void
   setPageTransition: (transition: PageTransition | null, opts?: { live?: boolean; allPages?: boolean }) => void
   /** play order of the current page's animations, first to last */
   setAnimationOrder: (orderedIds: string[]) => void
@@ -2248,6 +2252,76 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setDrawSize: (n) => set({ drawSize: Math.min(64, Math.max(1, n)) }),
   setDrawOpacity: (o) => set({ drawOpacity: Math.min(1, Math.max(0.1, o)) }),
   setBrand: (b) => set({ brand: b }),
+  applyBrandStyle: (brand, scope = 'page') => {
+    const { pages, currentPage, version, readOnly } = get()
+    if (readOnly || !brand.colors.length) return { recoloured: 0, refonted: 0, pagesTouched: 0 }
+    const targetIndices = scope === 'deck' ? pages.map((_, i) => i) : [currentPage]
+    const h = nowHlc()
+    const stats = { recoloured: 0, refonted: 0, pagesTouched: 0 }
+    const nextPages = pages.map((page, idx) => {
+      if (!targetIndices.includes(idx) || page.locked) return page
+      let pageChanged = false
+      let nextBg = page.background
+      if (nextBg.type === 'solid' && isChromaticHex(nextBg.color)) {
+        const nearestBg = nearestBrandHex(nextBg.color, brand.colors)
+        if (nearestBg.toLowerCase() !== nextBg.color.toLowerCase()) {
+          nextBg = { ...nextBg, color: nearestBg }
+          stats.recoloured += 1
+          pageChanged = true
+        }
+      }
+      const nextEls = page.elements.map((el) => {
+        if (el.locked) return el
+        const res = applyBrandToElement(el, brand, h)
+        if (res.changed) {
+          stats.recoloured += res.recoloured
+          stats.refonted += res.refonted
+          pageChanged = true
+          return res.el
+        }
+        return el
+      })
+      if (!pageChanged) return page
+      stats.pagesTouched += 1
+      return { ...page, background: nextBg, elements: nextEls, _pm: h }
+    })
+    if (!stats.pagesTouched) return stats
+    get().pushHistory()
+    set({ pages: nextPages, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(nextPages, h), width: get().width, height: get().height })
+    return stats
+  },
+  shuffleBrandPalette: (colors) => {
+    const { pages, currentPage, version, readOnly } = get()
+    const palette = colors.filter((c) => /^#[0-9a-f]{3,6}$/i.test(c.trim()))
+    const page = pages[currentPage]
+    if (readOnly || !page || page.locked || palette.length < 2) return 0
+    const h = nowHlc()
+    let changedCount = 0
+    let nextBg = page.background
+    if (nextBg.type === 'solid' && isChromaticHex(nextBg.color)) {
+      const shifted = shiftBrandHex(nextBg.color, palette)
+      if (shifted.toLowerCase() !== nextBg.color.toLowerCase()) {
+        nextBg = { ...nextBg, color: shifted }
+        changedCount += 1
+      }
+    }
+    const nextEls = page.elements.map((el) => {
+      if (el.locked) return el
+      const res = shuffleElementBrandColors(el, palette, h)
+      if (res.changed) {
+        changedCount += res.count
+        return res.el
+      }
+      return el
+    })
+    if (!changedCount) return 0
+    get().pushHistory()
+    const nextPages = pages.map((p, i) => (i !== currentPage ? p : { ...p, background: nextBg, elements: nextEls, _pm: h }))
+    set({ pages: nextPages, dirty: true, version: version + 1 })
+    emit({ kind: 'page:replace', pageId: nextPages[currentPage].id, page: stampPage(nextPages[currentPage], h) })
+    return changedCount
+  },
   copyStyleFromSelection: () => {
     const state = get()
     const page = state.pages[state.currentPage]
@@ -2371,8 +2445,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   // ── version history (server-backed; localStorage fallback) ─
   saveVersion: (label) => {
-    const { designId, designName, width, height, pages, versions } = get()
-    if (!designId) return
+    const { designId, designName, width, height, pages, versions, readOnly } = get()
+    if (!designId || readOnly) return
     const v: DesignVersion = {
       id: uid('ver'),
       label: label?.trim() || `Version ${versions.length + 1}`,
@@ -2438,22 +2512,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     persistVersions(designId, next)
   },
   restoreVersion: (id) => {
+    if (get().readOnly) return
     const v = get().versions.find((x) => x.id === id)
     if (!v) return
     get().pushHistory()
+    const restored = cloneAllPages(v.pages)
     set({
-      pages: cloneAllPages(v.pages), // detach from the stored version snapshot
+      pages: restored, // detach from the stored version snapshot
       width: v.width,
       height: v.height,
       designName: v.name,
       currentPage: 0,
       selectedIds: [],
-  pageSelected: false,
+      pageSelected: false,
       dirty: true,
+      version: get().version + 1,
     })
-    emit({ kind: 'pages:replace', pages: stampPages(v.pages, nowHlc()), width: v.width, height: v.height })
+    emit({ kind: 'pages:replace', pages: stampPages(restored, nowHlc()), width: v.width, height: v.height })
   },
   deleteVersion: (id) => {
+    if (get().readOnly) return
     const { designId, versions } = get()
     const next = versions.filter((v) => v.id !== id)
     set({ versions: next })
@@ -2535,7 +2613,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   toggleAnimate: () => set({ animateOpen: !get().animateOpen }),
   setAnimateOpen: (open) => set({ animateOpen: open }),
   setElementAnimation: (ids, animation, live) => {
-    if (!ids.length) return
+    if (!ids.length || get().readOnly) return
     if (!live) get().pushHistory()
     const { pages, currentPage, version } = get()
     const h = nowHlc()
@@ -2560,7 +2638,37 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       page: next[currentPage],
     })
   },
+  patchElementAnimation: (ids, patch, live) => {
+    if (!ids.length || get().readOnly) return
+    const { pages, currentPage, version } = get()
+    const cur = pages[currentPage]
+    if (!cur) return
+    const idSet = new Set(ids)
+    const hasTarget = cur.elements.some((e) => idSet.has(e.id) && e.animation)
+    if (!hasTarget) return
+    if (!live) get().pushHistory()
+    const h = nowHlc()
+    const next = pages.map((p, i) =>
+      i !== currentPage
+        ? p
+        : {
+            ...p,
+            elements: p.elements.map((e) =>
+              idSet.has(e.id) && e.animation
+                ? ({ ...e, animation: { ...e.animation, ...patch }, _m: h } as AnyElement)
+                : e
+            ),
+          }
+    )
+    set({ pages: next, dirty: true, version: version + 1 })
+    emit({
+      kind: 'page:replace',
+      pageId: next[currentPage].id,
+      page: next[currentPage],
+    })
+  },
   setPageTransition: (transition, { live = false, allPages = false } = {}) => {
+    if (get().readOnly) return
     if (!live) get().pushHistory()
     const { pages, currentPage, version } = get()
     const h = nowHlc()
@@ -2571,6 +2679,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
   setAnimationOrder: (orderedIds) => {
+    if (get().readOnly) return
     get().pushHistory()
     const { pages, currentPage, version } = get()
     const h = nowHlc()
@@ -2590,6 +2699,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'page:replace', pageId: next[currentPage].id, page: next[currentPage] })
   },
   magicAnimateCurrentPage: (speed = 'medium') => {
+    if (get().readOnly) return
     get().pushHistory()
     const { pages, currentPage, height, version } = get()
     const next = pages.map((p, i) => (i !== currentPage ? p : magicAnimatePage(p, height, speed, get().width)))
@@ -2598,6 +2708,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'page:replace', pageId: animated.id, page: stampPage(animated, nowHlc()) })
   },
   applyMotionPreset: (preset, { speed = 'medium', allPages = false, withLoops = true } = {}) => {
+    if (get().readOnly) return
     get().pushHistory()
     const { pages, currentPage, width, height, version } = get()
     const h = nowHlc()
@@ -2612,12 +2723,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
   autoStaggerCurrentPage: (stepSec, trigger) => {
-    get().pushHistory()
+    if (get().readOnly) return
     const { pages, currentPage, version } = get()
     const page = pages[currentPage]
     if (!page) return
     const { items } = animationSchedule(page)
     if (!items.length) return
+    get().pushHistory()
     const h = nowHlc()
     const patchMap = new Map<string, ElementAnimation>()
     items.forEach(({ el }, idx) => {
@@ -2643,6 +2755,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'page:replace', pageId: next[currentPage].id, page: next[currentPage] })
   },
   clearPageAnimations: (allPages = false) => {
+    if (get().readOnly) return
     get().pushHistory()
     const { pages, currentPage, version } = get()
     const h = nowHlc()
@@ -2935,4 +3048,246 @@ export function pruneVersionsIfNeeded(designId: string) {
   } catch {
     /* ignore */
   }
+}
+
+// ── Brand Kit style restyle & shuffle helpers ────────────────
+
+const BRAND_SHAPE_TYPES = new Set(['rect', 'ellipse', 'triangle', 'star', 'polygon', 'path'])
+
+function parseHexRgb(color: string): [number, number, number] | null {
+  const m = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)
+  if (!m) return null
+  const raw = m[1]
+  const hex = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw
+  return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)]
+}
+
+function brandColorDistance(a: string, b: string): number {
+  const rgb1 = parseHexRgb(a)
+  const rgb2 = parseHexRgb(b)
+  if (!rgb1 || !rgb2) return Number.POSITIVE_INFINITY
+  return (rgb1[0] - rgb2[0]) ** 2 + (rgb1[1] - rgb2[1]) ** 2 + (rgb1[2] - rgb2[2]) ** 2
+}
+
+/** True if color has meaningful chroma (so white/off-white slide backgrounds stay crisp). */
+function isChromaticHex(color: string): boolean {
+  const rgb = parseHexRgb(color)
+  if (!rgb) return false
+  const max = Math.max(rgb[0], rgb[1], rgb[2])
+  const min = Math.min(rgb[0], rgb[1], rgb[2])
+  // Pure/near-white stays untouched; dark backgrounds or saturated fills participate
+  if (min > 235) return false
+  return max - min > 18 || max < 90
+}
+
+function nearestBrandHex(color: string, palette: string[]): string {
+  let best = palette[0]
+  let bestDist = brandColorDistance(color, best)
+  for (let i = 1; i < palette.length; i++) {
+    const d = brandColorDistance(color, palette[i])
+    if (d < bestDist) {
+      bestDist = d
+      best = palette[i]
+    }
+  }
+  return best
+}
+
+function shiftBrandHex(color: string, palette: string[]): string {
+  const exactIdx = palette.findIndex((c) => c.toLowerCase() === color.toLowerCase())
+  if (exactIdx >= 0) return palette[(exactIdx + 1) % palette.length]
+  let bestIdx = 0
+  let bestDist = brandColorDistance(color, palette[0])
+  for (let i = 1; i < palette.length; i++) {
+    const d = brandColorDistance(color, palette[i])
+    if (d < bestDist) {
+      bestDist = d
+      bestIdx = i
+    }
+  }
+  return palette[(bestIdx + 1) % palette.length]
+}
+
+function applyBrandToElement(
+  el: AnyElement,
+  brand: BrandKit,
+  h: string
+): { el: AnyElement; changed: boolean; recoloured: number; refonted: number } {
+  const colors = brand.colors.filter((c) => parseHexRgb(c) !== null)
+  if (el.type === 'group') {
+    let anyChanged = false
+    let recoloured = 0
+    let refonted = 0
+    const children = el.children.map((child) => {
+      const r = applyBrandToElement(child, brand, h)
+      if (r.changed) {
+        anyChanged = true
+        recoloured += r.recoloured
+        refonted += r.refonted
+        return r.el
+      }
+      return child
+    })
+    return anyChanged
+      ? { el: { ...el, children, _m: h } as AnyElement, changed: true, recoloured, refonted }
+      : { el, changed: false, recoloured: 0, refonted: 0 }
+  }
+
+  let recoloured = 0
+  let refonted = 0
+  const patch: Record<string, unknown> = {}
+
+  if (el.type === 'text') {
+    if (colors.length && parseHexRgb(el.fill)) {
+      const next = nearestBrandHex(el.fill, colors)
+      if (next.toLowerCase() !== el.fill.toLowerCase()) {
+        patch.fill = next
+        recoloured += 1
+      }
+    }
+    const family = el.fontSize >= 36 ? brand.headingFont : brand.bodyFont
+    if (family && family !== el.fontFamily) {
+      patch.fontFamily = family
+      refonted += 1
+    }
+  } else if (BRAND_SHAPE_TYPES.has(el.type)) {
+    const shape = el as { fill?: string; stroke?: string; fontFamily?: string }
+    if (colors.length && shape.fill && shape.fill !== 'transparent' && parseHexRgb(shape.fill)) {
+      const next = nearestBrandHex(shape.fill, colors)
+      if (next.toLowerCase() !== shape.fill.toLowerCase()) {
+        patch.fill = next
+        recoloured += 1
+      }
+    }
+    if (colors.length && shape.stroke && shape.stroke !== 'transparent' && parseHexRgb(shape.stroke)) {
+      const next = nearestBrandHex(shape.stroke, colors)
+      if (next.toLowerCase() !== shape.stroke.toLowerCase()) {
+        patch.stroke = next
+        recoloured += 1
+      }
+    }
+    if (shape.fontFamily && brand.bodyFont && shape.fontFamily !== brand.bodyFont) {
+      patch.fontFamily = brand.bodyFont
+      refonted += 1
+    }
+  } else if (el.type === 'line' || el.type === 'stroke') {
+    const strokeVal = (el as { stroke?: string }).stroke
+    if (colors.length && strokeVal && parseHexRgb(strokeVal)) {
+      const next = nearestBrandHex(strokeVal, colors)
+      if (next.toLowerCase() !== strokeVal.toLowerCase()) {
+        patch.stroke = next
+        recoloured += 1
+      }
+    }
+  } else if (el.type === 'table') {
+    if (colors.length) {
+      const currentHeader = el.headerFill ?? colors[0]
+      const nextHeader = nearestBrandHex(currentHeader, colors)
+      if (nextHeader.toLowerCase() !== (el.headerFill ?? '').toLowerCase()) {
+        patch.headerFill = nextHeader
+        if (el.cells.slice(0, el.cols).some((c) => c.fill)) {
+          patch.cells = el.cells.map((c, idx) => (idx < el.cols ? { ...c, fill: undefined } : c))
+        }
+        recoloured += 1
+      }
+    }
+    if (brand.bodyFont && el.fontFamily !== brand.bodyFont) {
+      patch.fontFamily = brand.bodyFont
+      refonted += 1
+    }
+  } else if (el.type === 'chart') {
+    if (colors.length) {
+      const nextSeries = el.series.map((s, idx) => ({ ...s, color: colors[idx % colors.length] }))
+      const seriesChanged = nextSeries.some((s, idx) => s.color.toLowerCase() !== (el.series[idx]?.color ?? '').toLowerCase())
+      if (seriesChanged) {
+        patch.series = nextSeries
+        recoloured += 1
+      }
+      if (el.kind === 'donut' && el.labels.length > 0) {
+        patch.sliceColors = el.labels.map((_, idx) => colors[idx % colors.length])
+        if (!seriesChanged) recoloured += 1
+      }
+    }
+  }
+
+  if (!Object.keys(patch).length) return { el, changed: false, recoloured: 0, refonted: 0 }
+  return { el: { ...el, ...patch, _m: h } as AnyElement, changed: true, recoloured, refonted }
+}
+
+function shuffleElementBrandColors(
+  el: AnyElement,
+  palette: string[],
+  h: string
+): { el: AnyElement; changed: boolean; count: number } {
+  if (el.type === 'group') {
+    let count = 0
+    const children = el.children.map((child) => {
+      const r = shuffleElementBrandColors(child, palette, h)
+      if (r.changed) {
+        count += r.count
+        return r.el
+      }
+      return child
+    })
+    return count ? { el: { ...el, children, _m: h } as AnyElement, changed: true, count } : { el, changed: false, count: 0 }
+  }
+
+  const patch: Record<string, unknown> = {}
+  let count = 0
+
+  if (el.type === 'text') {
+    if (parseHexRgb(el.fill)) {
+      const next = shiftBrandHex(el.fill, palette)
+      if (next.toLowerCase() !== el.fill.toLowerCase()) {
+        patch.fill = next
+        count += 1
+      }
+    }
+  } else if (BRAND_SHAPE_TYPES.has(el.type)) {
+    const shape = el as { fill?: string; stroke?: string }
+    if (shape.fill && shape.fill !== 'transparent' && parseHexRgb(shape.fill)) {
+      const next = shiftBrandHex(shape.fill, palette)
+      if (next.toLowerCase() !== shape.fill.toLowerCase()) {
+        patch.fill = next
+        count += 1
+      }
+    }
+    if (shape.stroke && shape.stroke !== 'transparent' && parseHexRgb(shape.stroke)) {
+      const next = shiftBrandHex(shape.stroke, palette)
+      if (next.toLowerCase() !== shape.stroke.toLowerCase()) {
+        patch.stroke = next
+        count += 1
+      }
+    }
+  } else if (el.type === 'line' || el.type === 'stroke') {
+    const strokeVal = (el as { stroke?: string }).stroke
+    if (strokeVal && parseHexRgb(strokeVal)) {
+      const next = shiftBrandHex(strokeVal, palette)
+      if (next.toLowerCase() !== strokeVal.toLowerCase()) {
+        patch.stroke = next
+        count += 1
+      }
+    }
+  } else if (el.type === 'table') {
+    const cur = el.headerFill ?? palette[0]
+    const next = shiftBrandHex(cur, palette)
+    if (next.toLowerCase() !== (el.headerFill ?? '').toLowerCase()) {
+      patch.headerFill = next
+      if (el.cells.slice(0, el.cols).some((c) => c.fill)) {
+        patch.cells = el.cells.map((c, idx) => (idx < el.cols ? { ...c, fill: undefined } : c))
+      }
+      count += 1
+    }
+  } else if (el.type === 'chart') {
+    const nextSeries = el.series.map((s) => ({ ...s, color: shiftBrandHex(s.color, palette) }))
+    patch.series = nextSeries
+    if (el.kind === 'donut' && el.labels.length > 0) {
+      const prevSlices = el.sliceColors?.length ? el.sliceColors : el.labels.map((_, idx) => palette[idx % palette.length])
+      patch.sliceColors = prevSlices.map((c) => shiftBrandHex(c, palette))
+    }
+    count += 1
+  }
+
+  if (!count) return { el, changed: false, count: 0 }
+  return { el: { ...el, ...patch, _m: h } as AnyElement, changed: true, count }
 }

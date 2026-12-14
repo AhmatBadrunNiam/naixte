@@ -27,11 +27,20 @@ export function ResizeDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const pages = useEditorStore((s) => s.pages)
   const designName = useEditorStore((s) => s.designName)
   const designId = useEditorStore((s) => s.designId)
+  const readOnly = useEditorStore((s) => s.readOnly)
   const resizeDesign = useEditorStore((s) => s.resizeDesign)
   const [custom, setCustom] = useState({ w: '', h: '' })
   const [checked, setChecked] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
   const goDashboard = useAppStore((s) => s.goDashboard)
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setChecked({})
+      setCustom({ w: '', h: '' })
+    }
+    onOpenChange(nextOpen)
+  }
 
   const groups = (['story', 'post', 'doc', 'print'] as const).map((g) => ({
     label: GROUP_LABELS[g],
@@ -42,12 +51,17 @@ export function ResizeDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const toggle = (name: string) => setChecked((c) => ({ ...c, [name]: !c[name] }))
 
   const applyInPlace = (w: number, h: number) => {
+    if (readOnly) {
+      toast({ title: 'Design is read-only', description: 'Use Copy & resize to make an editable copy.', variant: 'destructive' })
+      return
+    }
     resizeDesign(w, h)
     toast({ title: `Magic-resized to ${w}×${h}`, description: 'Elements re-laid-out to fit the new canvas.' })
-    onOpenChange(false)
+    handleOpenChange(false)
   }
 
   const applyCustom = () => {
+    if (readOnly) return
     const w = parseInt(custom.w, 10)
     const h = parseInt(custom.h, 10)
     if (!w || !h || w < 50 || h < 50 || w > 8000 || h > 8000) {
@@ -78,19 +92,27 @@ export function ResizeDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           // keep going — partial success is better than aborting
         }
       }
+      if (made === 0) {
+        toast({
+          title: 'Could not create copies',
+          description: 'Please check your connection and try again.',
+          variant: 'destructive',
+        })
+        return
+      }
       toast({
-        title: made ? `Created ${made} resized cop${made === 1 ? 'y' : 'ies'}` : 'Could not create copies',
-        description: made ? 'Find them in your recent designs.' : 'Please try again.',
+        title: `Created ${made} resized cop${made === 1 ? 'y' : 'ies'}`,
+        description: 'Find them in your recent designs.',
       })
-      if (made) goDashboard()
-      onOpenChange(false)
+      goDashboard()
+      handleOpenChange(false)
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="rounded-[28px] bg-[#16181D] border-white/10 text-white sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="text-lg font-bold flex items-center gap-2">
@@ -165,7 +187,7 @@ export function ResizeDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                 className="bg-white/5 border-white/10 text-white h-10 [color-scheme:dark]"
                 aria-label="Custom height"
               />
-              <Button className="btn-cv h-10 px-4 shrink-0" onClick={applyCustom}>
+              <Button className="btn-cv h-10 px-4 shrink-0" disabled={readOnly} onClick={applyCustom}>
                 Resize
               </Button>
             </div>
@@ -177,15 +199,15 @@ export function ResizeDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           <Button
             variant="outline"
             className="h-11 flex-1 rounded-xl border-white/15 bg-white/5 hover:bg-white/10 hover:text-white"
-            disabled={selected.length !== 1}
+            disabled={readOnly || selected.length !== 1}
             onClick={() => applyInPlace(selected[0].w, selected[0].h)}
-            title={selected.length === 1 ? `Resize this design to ${selected[0].w}×${selected[0].h}` : 'Check exactly one size to resize in place'}
+            title={readOnly ? 'Read-only design cannot be resized in place' : selected.length === 1 ? `Resize this design to ${selected[0].w}×${selected[0].h}` : 'Check exactly one size to resize in place'}
           >
             <Square size={15} className="mr-1.5" /> Resize in place
           </Button>
           <Button
             className="btn-cv h-11 flex-1 rounded-xl"
-            disabled={!selected.length || busy}
+            disabled={!selected.length || !designId || busy}
             onClick={() => void copyAndResize()}
           >
             {busy ? <Loader2 size={15} className="mr-1.5 animate-spin" /> : <Copy size={15} className="mr-1.5" />}

@@ -386,10 +386,26 @@ function barPrimitives(el: ChartElement): ChartPrimitive[] {
 function barScale(el: ChartElement): TickScale {
   let min = Infinity
   let max = -Infinity
-  for (const s of el.series) for (const v of s.values) {
-    if (!Number.isFinite(v)) continue
-    min = Math.min(min, v)
-    max = Math.max(max, v)
+  if (el.kind === 'bar' && el.barMode === 'stack') {
+    const n = el.labels.length
+    for (let b = 0; b < n; b += 1) {
+      let pos = 0
+      let neg = 0
+      for (const s of el.series) {
+        const v = s.values[b]
+        if (!Number.isFinite(v)) continue
+        if (v >= 0) pos += v
+        else neg += v
+      }
+      min = Math.min(min, neg, 0)
+      max = Math.max(max, pos, 0)
+    }
+  } else {
+    for (const s of el.series) for (const v of s.values) {
+      if (!Number.isFinite(v)) continue
+      min = Math.min(min, v)
+      max = Math.max(max, v)
+    }
   }
   if (!Number.isFinite(min) || !Number.isFinite(max)) return niceScale(0, 1, 4, true)
   return niceScale(min, max, 4, true)
@@ -459,11 +475,34 @@ function linePrimitives(el: ChartElement): ChartPrimitive[] {
   return out
 }
 
+function donutLegendPrimitives(el: ChartElement, s: ChartElement['series'][number], cx: number, topY: number): ChartPrimitive[] {
+  const out: ChartPrimitive[] = []
+  if (!el.showLegend || !el.labels.length) return out
+  const size = Math.min(12, Math.max(9, el.fontSize))
+  const chip = size * 0.72
+  const gap = 12
+  const items = el.labels.map((lbl, i) => {
+    const label = lbl || `Slice ${i + 1}`
+    const color = el.sliceColors?.[i] ?? (i === 0 ? s.color : CHART_PALETTE[i % CHART_PALETTE.length])
+    return { label, color, w: label.length * size * 0.56 + chip + 6 }
+  })
+  const totalW = items.reduce((a, b) => a + b.w + gap, -gap)
+  let lx = Math.max(6, cx - totalW / 2)
+  const baseline = topY + size
+  for (const it of items) {
+    if (lx + chip > el.width - 4) break
+    out.push({ kind: 'rect', x: lx, y: baseline - chip + 1, w: chip, h: chip, r: 3, fill: it.color })
+    out.push({ kind: 'text', x: lx + chip + 5, y: baseline, text: it.label, size, family: el.fontFamily, fill: el.textColor, anchor: 'start' })
+    lx += it.w + gap
+  }
+  return out
+}
+
 function donutPrimitives(el: ChartElement): ChartPrimitive[] {
   const out: ChartPrimitive[] = []
   const s = el.series[0]
   if (!s || !el.labels.length) return noDataPrimitives(el)
-  const legendH = el.showLegend && el.series.length > 1 ? el.fontSize + 18 : 0
+  const legendH = el.showLegend && el.labels.length > 0 ? el.fontSize + 18 : 0
   const cx = el.width / 2
   const cy = (el.height - legendH) / 2
   const rOut = Math.max(10, Math.min(cx, cy) - 10)
@@ -526,7 +565,7 @@ function donutPrimitives(el: ChartElement): ChartPrimitive[] {
     bold: true,
     anchor: 'middle',
   })
-  out.push(...legendPrimitives(el, el.width / 2, el.height - legendH + 6))
+  out.push(...donutLegendPrimitives(el, s, el.width / 2, el.height - legendH + 6))
   return out
 }
 
@@ -563,8 +602,26 @@ function scatterPrimitives(el: ChartElement): ChartPrimitive[] {
     out.push({ kind: 'text', x: px(t), y: plot.y + plot.h + el.fontSize, text: formatChartNumber(t), size: el.fontSize, family: el.fontFamily, fill: el.textColor, anchor: 'middle' })
   }
   const dotR = pts.length > 40 ? 3.5 : 5
-  for (const p of pts) {
-    out.push({ kind: 'circle', cx: px(p.x), cy: py(p.y), r: dotR, fill: p.color, stroke: '#FFFFFF', strokeWidth: 1.5 })
+  for (let pi = 0; pi < pts.length; pi += 1) {
+    const p = pts[pi]
+    const cx = px(p.x)
+    const cy = py(p.y)
+    out.push({
+      kind: 'circle',
+      cx,
+      cy,
+      r: dotR,
+      fill: p.color,
+      stroke: '#FFFFFF',
+      strokeWidth: 1.5,
+      tooltip: {
+        key: `pt-${pi}`,
+        label: p.seriesName || `Point ${pi + 1}`,
+        valueText: `(${formatChartNumber(p.x)}, ${formatChartNumber(p.y)})`,
+        cx,
+        cy,
+      },
+    })
   }
   out.push(...legendPrimitives(el, el.width / 2, plot.y + plot.h + el.fontSize + 10))
   return out
@@ -572,6 +629,7 @@ function scatterPrimitives(el: ChartElement): ChartPrimitive[] {
 
 interface ScatterPoint extends Point {
   color: string
+  seriesName: string
 }
 
 function scatterPoints(el: ChartElement): ScatterPoint[] {
@@ -580,7 +638,7 @@ function scatterPoints(el: ChartElement): ScatterPoint[] {
     for (let i = 0; i + 1 < s.values.length; i += 2) {
       const x = s.values[i]
       const y = s.values[i + 1]
-      if (Number.isFinite(x) && Number.isFinite(y)) out.push({ x, y, color: s.color })
+      if (Number.isFinite(x) && Number.isFinite(y)) out.push({ x, y, color: s.color, seriesName: s.name })
     }
   }
   return out.slice(0, MAX_CHART_SCATTER_NUMBERS)

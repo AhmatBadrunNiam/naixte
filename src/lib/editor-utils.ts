@@ -505,3 +505,40 @@ export function interactionMode(
   if (editingMode === 'viewing') return 'viewing'
   return tool === 'draw' || tool === 'erase' ? 'draw' : 'editing'
 }
+
+/**
+ * Parse clipboard TSV (Excel / Google Sheets) or CSV text into a 2D grid of strings.
+ * Prefers tab delimiter when present; otherwise splits on commas respecting double quotes.
+ */
+export function parseSpreadsheetText(raw: string): string[][] {
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+  if (!normalized) return []
+  const lines = normalized.split('\n').filter((line) => line.length > 0)
+  const useTab = lines.some((l) => l.includes('\t'))
+  if (useTab) {
+    return lines.map((line) => line.split('\t').map((c) => c.trim()))
+  }
+  return lines.map((line) => {
+    const out: string[] = []
+    let cur = ''
+    let inQuotes = false
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"'
+          i += 1
+        } else {
+          inQuotes = !inQuotes
+        }
+      } else if (ch === ',' && !inQuotes) {
+        out.push(cur.trim())
+        cur = ''
+      } else {
+        cur += ch
+      }
+    }
+    out.push(cur.trim())
+    return out
+  })
+}

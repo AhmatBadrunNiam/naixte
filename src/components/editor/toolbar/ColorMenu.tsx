@@ -295,8 +295,8 @@ export function ColorMenu({
             {/* brand kit */}
             <Section label="Brand Kit" icon="palette">
               <div className="flex flex-wrap gap-2 px-3 pb-2.5">
-                {brand.colors.map((c) => (
-                  <button key={c} className="cv-swatch h-7 w-7" style={{ background: c }} data-selected={value === c} onClick={() => apply(c)} aria-label={`Brand colour ${c}`} />
+                {brand.colors.map((c, idx) => (
+                  <button key={`${c}-${idx}`} className="cv-swatch h-7 w-7" style={{ background: c }} data-selected={value === c} onClick={() => apply(c)} aria-label={`Brand colour ${c}`} />
                 ))}
               </div>
             </Section>

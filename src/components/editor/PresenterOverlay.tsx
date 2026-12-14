@@ -116,7 +116,8 @@ function PresenterOverlayInner() {
   const [laser, setLaser] = useState<PresenterLaserPoint>({ x: 0.5, y: 0.5, visible: false })
   const [activeStroke, setActiveStroke] = useState<PresenterInkStroke | null>(null)
   const [audienceConnected, setAudienceConnected] = useState(Boolean(paused?.audienceOpen))
-  const [liveSync, setLiveSync] = useState(paused?.liveSync ?? false)
+  const [liveSync, setLiveSync] = useState(paused?.liveSync ?? true)
+  const [pausedSyncPages, setPausedSyncPages] = useState<typeof pages | null>(null)
 
   const [startedAt, setStartedAt] = useState<number>(() => paused?.startedAt || Date.now())
   const [elapsed, setElapsed] = useState<number>(() => (paused?.startedAt ? Date.now() - paused.startedAt : 0))
@@ -192,7 +193,19 @@ function PresenterOverlayInner() {
     endPresentationSession()
   }, [designId, endPresentationSession])
 
-  usePlaybackKeys(next, prev, pauseToEditor)
+  const handleEscape = useCallback(() => {
+    if (allSlidesGridOpen) {
+      setAllSlidesGridOpen(false)
+      return
+    }
+    if (quickEditOpen) {
+      setQuickEditOpen(false)
+      return
+    }
+    pauseToEditor()
+  }, [allSlidesGridOpen, quickEditOpen, pauseToEditor])
+
+  usePlaybackKeys(next, prev, handleEscape)
 
   const toggleFreeze = useCallback(() => {
     if (blankMode === 'frozen') {
@@ -219,6 +232,16 @@ function PresenterOverlayInner() {
     setPresenterPageInk(designId, page.id, pageInk.slice(0, -1))
   }, [page, designId, pageInk, setPresenterPageInk])
 
+  const emitLaser = useCallback(
+    (nextLaser: PresenterLaserPoint) => {
+      setLaser(nextLaser)
+      if (designId && channelRef.current) {
+        postPresenterMessage(channelRef.current, { kind: 'LASER', designId, laser: nextLaser })
+      }
+    },
+    [designId]
+  )
+
   // PowerPoint hotkeys: N=Notes, E=Quick Edit, F=Freeze, B=Blackout, W=Whiteout, L=Laser, P=Pen, H=Highlighter, C=Clear Ink, Z=Zoom, G=Grid
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -230,16 +253,25 @@ function PresenterOverlayInner() {
       else if (k === 'f') toggleFreeze()
       else if (k === 'b' || e.key === '.') toggleBlank('black')
       else if (k === 'w') toggleBlank('white')
-      else if (k === 'l') setPointerTool((t) => (t === 'laser' ? 'advance' : 'laser'))
-      else if (k === 'p') setPointerTool((t) => (t === 'pen' ? 'advance' : 'pen'))
-      else if (k === 'h') setPointerTool((t) => (t === 'highlighter' ? 'advance' : 'highlighter'))
-      else if (k === 'c') clearCurrentInk()
+      else if (k === 'l') {
+        setPointerTool((t) => {
+          const nextTool = t === 'laser' ? 'advance' : 'laser'
+          if (nextTool !== 'laser') emitLaser({ x: 0.5, y: 0.5, visible: false })
+          return nextTool
+        })
+      } else if (k === 'p') {
+        setInkColor('#EF4444')
+        setPointerTool((t) => (t === 'pen' ? 'advance' : 'pen'))
+      } else if (k === 'h') {
+        setInkColor('#FACC15')
+        setPointerTool((t) => (t === 'highlighter' ? 'advance' : 'highlighter'))
+      } else if (k === 'c') clearCurrentInk()
       else if (k === 'z') setZoomed((z) => !z)
       else if (k === 'g') setAllSlidesGridOpen((g) => !g)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [readOnly, toggleFreeze, toggleBlank, clearCurrentInk])
+  }, [readOnly, toggleFreeze, toggleBlank, clearCurrentInk, emitLaser])
 
   // Wall-clock + elapsed timer tick
   useEffect(() => {
@@ -274,14 +306,14 @@ function PresenterOverlayInner() {
             pagesVersion: version,
             withTransition: stage.withTransition,
             blankMode,
-            pages,
+            pages: liveSync || !pausedSyncPages ? pages : pausedSyncPages,
             width,
             height,
             timestamp: Date.now(),
             inkStrokes: combinedInk,
           }
         : null,
-    [designId, safeIndex, fromIndex, step, stage.playKey, version, stage.withTransition, blankMode, pages, width, height, combinedInk]
+    [designId, safeIndex, fromIndex, step, stage.playKey, version, stage.withTransition, blankMode, liveSync, pausedSyncPages, pages, width, height, combinedInk]
   )
   const syncPayloadRef = useRef(syncPayload)
   useEffect(() => {
@@ -345,13 +377,6 @@ function PresenterOverlayInner() {
     postPresenterMessage(channelRef.current, syncPayload)
   }, [syncPayload])
 
-  const emitLaser = (nextLaser: PresenterLaserPoint) => {
-    setLaser(nextLaser)
-    if (designId && channelRef.current) {
-      postPresenterMessage(channelRef.current, { kind: 'LASER', designId, laser: nextLaser })
-    }
-  }
-
   const handleOpenDualScreen = () => {
     if (!designId) return
     const win = openAudienceWindow(designId, safeIndex)
@@ -391,7 +416,9 @@ function PresenterOverlayInner() {
       delete copy[key]
       return copy
     })
-    toast({ title: 'Teks diperbarui & disinkronkan ke Monitor 2' })
+    toast({
+      title: liveSync ? 'Teks diperbarui & disinkronkan ke Monitor 2' : 'Teks diperbarui (Auto-Sync nonaktif)',
+    })
   }
 
   const notes = page?.notes ?? ''
@@ -641,7 +668,12 @@ function PresenterOverlayInner() {
         {/* Right Controls: Timer, Notes, Fullscreen, Akhiri */}
         <div className="flex items-center gap-1 shrink-0">
           <button
-            onClick={() => setRunning((r) => !r)}
+            onClick={() => {
+              setRunning((r) => {
+                if (!r) setStartedAt(Date.now() - elapsed)
+                return !r
+              })
+            }}
             className="flex items-center gap-1 h-8 px-2 rounded-lg text-xs text-white/75 hover:bg-white/10 cursor-pointer"
             title={running ? 'Pause timer' : 'Resume timer'}
           >
@@ -719,7 +751,11 @@ function PresenterOverlayInner() {
                 <input
                   type="checkbox"
                   checked={liveSync}
-                  onChange={(e) => setLiveSync(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked
+                    setLiveSync(checked)
+                    setPausedSyncPages(checked ? null : pages)
+                  }}
                   className="accent-[#02C0CC]"
                 />
                 Auto-Sync ke Audience

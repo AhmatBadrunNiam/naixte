@@ -78,10 +78,6 @@ async function __naixte_get(req: NextRequest) {
     const cursorId = req.nextUrl.searchParams.get('id')
     const user = await getSessionUser(req)
 
-    // v0.16 (A1): opening the dashboard counts as daily activity
-    // (userId for accounts, the pre-hashed anon cookie key otherwise)
-    void recordActive(user?.id ?? anonHashFrom(req))
-
     // v0.14 (D6): ?folder=<id> — one of the caller's own folders, or a
     // flat 404. Absent param = "All designs" (unchanged behaviour).
     let folderFilter: string | null = null
@@ -163,6 +159,8 @@ async function __naixte_get(req: NextRequest) {
       claimable: d.ownerId === null && (anonKey === null || anonKey === myHash),
       mine: d.ownerId === null && anonKey !== null && anonKey === myHash,
     }))
+    // Record daily activity after the main query so it never competes for the pool connection
+    void recordActive(user?.id ?? myHash)
     return NextResponse.json({
       designs: out,
       nextCursor:
@@ -203,7 +201,10 @@ async function __naixte_post(req: NextRequest) {
       }
     }
 
-    const body = await req.json()
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 })
+    }
 
     // v0.14 (D6): optional folderId — a design can be born filed into
     // one of the caller's folders ("create inside folder"). Foreign
@@ -220,8 +221,8 @@ async function __naixte_post(req: NextRequest) {
       const design = await db.design.create({
         data: {
           name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Untitled design',
-          width: Number.isFinite(body.width) ? Math.round(body.width) : 1080,
-          height: Number.isFinite(body.height) ? Math.round(body.height) : 1080,
+          width: typeof body.width === 'number' && Number.isFinite(body.width) ? Math.round(body.width) : 1080,
+          height: typeof body.height === 'number' && Number.isFinite(body.height) ? Math.round(body.height) : 1080,
           pages: toPages(body.pages),
           source: typeof body.source === 'string' ? body.source.slice(0, 120) : 'blank',
           thumbnail: typeof body.thumbnail === 'string' ? body.thumbnail : null,
@@ -239,8 +240,8 @@ async function __naixte_post(req: NextRequest) {
     const design = await db.design.create({
       data: {
         name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Untitled design',
-        width: Number.isFinite(body.width) ? Math.round(body.width) : 1080,
-        height: Number.isFinite(body.height) ? Math.round(body.height) : 1080,
+        width: typeof body.width === 'number' && Number.isFinite(body.width) ? Math.round(body.width) : 1080,
+        height: typeof body.height === 'number' && Number.isFinite(body.height) ? Math.round(body.height) : 1080,
         pages: toPages(body.pages),
         source: typeof body.source === 'string' ? body.source.slice(0, 120) : 'blank',
         thumbnail: typeof body.thumbnail === 'string' ? body.thumbnail : null,

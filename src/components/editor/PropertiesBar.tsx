@@ -17,6 +17,7 @@ import { useEditorStore, selectedElements, currentPageData } from '@/store/edito
 import type { AudioElement, BlendMode, ChartElement, ChartSeries, ConnectorRouting, EmbedElement, FrameElement, GroupElement, ImageElement, LineElement, LineEndCap, PluginElement, ShapeElement, StickerElement, StrokeDashStyle, TableElement, TextElement, VideoElement, AnyElement, FrameShape, ChartKind } from '@/lib/types'
 import { effectiveDashStyle, effectiveEndCap, effectiveStartCap, toSmartPatch } from '@/lib/connectors'
 import { extractGroupColors } from '@/lib/canva-power-ops'
+import { parseSpreadsheetText } from '@/lib/editor-utils'
 import { FRAME_SHAPES, isGroup, CHART_KINDS, CHART_KIND_LABELS, createImageElement } from '@/lib/types'
 import { readImageFile } from './add-element'
 import { pageHoldDuration } from '@/lib/animations'
@@ -1271,45 +1272,71 @@ function BeatSyncPopover({ el, ids, bpm }: { el: AnyElement; ids: string[]; bpm:
 // ── v0.6: table / frame / embed toolbars ──────────────────────
 
 function TableToolbar({ table, ids }: { table: TableElement; ids: string[] }) {
+  const readOnly = useEditorStore((s) => s.readOnly)
   const update = useEditorStore((s) => s.updateElements)
   const updateLive = useEditorStore((s) => s.updateElementsLive)
 
   const addRow = () => {
-    const cells = [...table.cells]
+    if (readOnly) return
+    const expected = table.rows * table.cols
+    const cells = Array.from({ length: expected }, (_, idx) => table.cells[idx] ?? { text: '' })
     for (let c = 0; c < table.cols; c += 1) cells.push({ text: '' })
-    update(ids, { rows: table.rows + 1, cells, height: Math.round((table.rows + 1) * (table.height / table.rows)) })
+    const rowH = table.height / Math.max(1, table.rows)
+    update(ids, { rows: table.rows + 1, cells, rowHeight: Math.round(rowH), height: Math.round((table.rows + 1) * rowH) })
   }
   const addCol = () => {
+    if (readOnly) return
     const cells: typeof table.cells = []
     for (let r = 0; r < table.rows; r += 1) {
       for (let c = 0; c < table.cols; c += 1) {
         cells.push(table.cells[r * table.cols + c] ?? { text: '' })
       }
-      if (r === 0) cells.push({ text: '', bold: true, fill: table.headerFill })
+      if (r === 0) cells.push({ text: '', bold: true })
       else cells.push({ text: '' })
     }
-    const colWidths = [...table.colWidths, Math.round(table.width / (table.cols + 1))]
-    update(ids, { cols: table.cols + 1, cells, colWidths, width: table.width + Math.round(table.width / (table.cols + 1)) })
+    const newColW = Math.round(table.width / (table.cols + 1))
+    const baseWidths = table.colWidths.length === table.cols ? table.colWidths : Array(table.cols).fill(Math.round(table.width / Math.max(1, table.cols)))
+    const colWidths = [...baseWidths, newColW]
+    update(ids, { cols: table.cols + 1, cells, colWidths, width: colWidths.reduce((a, b) => a + b, 0) })
   }
   const removeRow = () => {
-    if (table.rows <= 1) return
-    update(ids, { rows: table.rows - 1, cells: table.cells.slice(0, (table.rows - 1) * table.cols), height: Math.round((table.rows - 1) * (table.height / table.rows)) })
+    if (readOnly || table.rows <= 1) return
+    const rowH = table.height / Math.max(1, table.rows)
+    update(ids, {
+      rows: table.rows - 1,
+      cells: table.cells.slice(0, (table.rows - 1) * table.cols),
+      rowHeight: Math.round(rowH),
+      height: Math.round((table.rows - 1) * rowH),
+    })
   }
   const removeCol = () => {
-    if (table.cols <= 1) return
+    if (readOnly || table.cols <= 1) return
     const cells: typeof table.cells = []
     for (let r = 0; r < table.rows; r += 1) {
       for (let c = 0; c < table.cols - 1; c += 1) cells.push(table.cells[r * table.cols + c] ?? { text: '' })
     }
-    update(ids, { cols: table.cols - 1, cells, colWidths: table.colWidths.slice(0, -1) })
+    const baseWidths = table.colWidths.length === table.cols ? table.colWidths : Array(table.cols).fill(Math.round(table.width / Math.max(1, table.cols)))
+    const nextWidths = baseWidths.slice(0, -1)
+    const nextWidth = Math.max(60, nextWidths.reduce((a, b) => a + b, 0))
+    update(ids, { cols: table.cols - 1, cells, colWidths: nextWidths, width: nextWidth })
+  }
+  const setHeaderFill = (c: string, committed: boolean) => {
+    if (readOnly) return
+    // Clear legacy explicit row-0 cell.fill overrides so headerFill changes take effect immediately
+    const clearedCells = table.cells.map((cell, idx) =>
+      idx < table.cols && cell.fill !== undefined ? { ...cell, fill: undefined } : cell,
+    )
+    const patch = { headerFill: c, cells: clearedCells }
+    if (committed) update(ids, patch)
+    else updateLive(ids, patch)
   }
 
   return (
     <>
-      <TBtn onClick={addRow} title="Add row" ariaLabel="Add row"><Rows3 size={15} /><Plus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
-      <TBtn onClick={removeRow} title="Remove row" ariaLabel="Remove row"><Rows3 size={15} /><Minus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
-      <TBtn onClick={addCol} title="Add column" ariaLabel="Add column"><Columns3 size={15} /><Plus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
-      <TBtn onClick={removeCol} title="Remove column" ariaLabel="Remove column"><Columns3 size={15} /><Minus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
+      <TBtn onClick={addRow} disabled={readOnly} title="Add row" ariaLabel="Add row"><Rows3 size={15} /><Plus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
+      <TBtn onClick={removeRow} disabled={readOnly || table.rows <= 1} title="Remove row" ariaLabel="Remove row"><Rows3 size={15} /><Minus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
+      <TBtn onClick={addCol} disabled={readOnly} title="Add column" ariaLabel="Add column"><Columns3 size={15} /><Plus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
+      <TBtn onClick={removeCol} disabled={readOnly || table.cols <= 1} title="Remove column" ariaLabel="Remove column"><Columns3 size={15} /><Minus size={9} className="-ml-1.5 -mb-1.5" /></TBtn>
       <ToolbarPopover trigger={(open) => (
         <button className="cv-tbtn gap-1 !px-2.5" data-active={open} aria-label="Table style" title="Table style">
           <Palette size={14} /> <span className="text-[12px] hidden lg:inline">Style</span>
@@ -1318,14 +1345,24 @@ function TableToolbar({ table, ids }: { table: TableElement; ids: string[] }) {
         <div className="text-[12px] font-bold text-white/90 mb-2">Table style</div>
         <div className="flex items-center gap-2 mb-2">
           <span className="text-[11px] text-white/60">Border</span>
-          <ColorMenu value={table.borderColor} onChange={(c, committed) => committed ? update(ids, { borderColor: c }) : updateLive(ids, { borderColor: c })} title="Border colour" />
+          <ColorMenu value={table.borderColor} onChange={(c, committed) => !readOnly && (committed ? update(ids, { borderColor: c }) : updateLive(ids, { borderColor: c }))} title="Border colour" />
         </div>
         <div className="flex items-center gap-2 mb-2">
           <span className="text-[11px] text-white/60">Header</span>
-          <ColorMenu value={table.headerFill} onChange={(c, committed) => committed ? update(ids, { headerFill: c }) : updateLive(ids, { headerFill: c })} title="Header fill" />
+          <ColorMenu value={table.headerFill} onChange={setHeaderFill} title="Header fill" />
         </div>
-        <SliderRow label="Border width" value={table.borderWidth} min={0} max={6} step={0.5} onChange={(v) => updateLive(ids, { borderWidth: v })} onCommit={() => update(ids, { borderWidth: table.borderWidth })} />
-        <SliderRow label="Text size" value={table.fontSize} min={8} max={40} step={1} onChange={(v) => updateLive(ids, { fontSize: v })} onCommit={() => update(ids, { fontSize: table.fontSize })} />
+        <label className="flex items-center justify-between text-[11px] text-white/75 mb-2.5 cursor-pointer">
+          <span>Zebra striping</span>
+          <input
+            type="checkbox"
+            disabled={readOnly}
+            checked={Boolean(table.striped)}
+            onChange={(e) => !readOnly && update(ids, { striped: e.target.checked })}
+            className="accent-[#7630D7] h-3.5 w-3.5"
+          />
+        </label>
+        <SliderRow label="Border width" value={table.borderWidth} min={0} max={6} step={0.5} onChange={(v) => !readOnly && updateLive(ids, { borderWidth: v })} onCommit={(v) => !readOnly && update(ids, { borderWidth: v })} />
+        <SliderRow label="Text size" value={table.fontSize} min={8} max={40} step={1} onChange={(v) => !readOnly && updateLive(ids, { fontSize: v })} onCommit={(v) => !readOnly && update(ids, { fontSize: v })} />
       </ToolbarPopover>
     </>
   )
@@ -2145,13 +2182,52 @@ function ChartDataEditor({ chart, ids }: { chart: ChartElement; ids: string[] })
     if (values.length >= 48) return
     const lastX = values.length >= 2 ? values[values.length - 2] : 0
     values.push(Math.round(lastX + 10), 50)
-    setSeriesField(si, { values })
+    update(ids, { series: chart.series.map((sr, j) => (j === si ? { ...sr, values } : sr)) })
   }
   const removePoint = (si: number, pi: number) => {
     if (chart.series[si].values.length <= 4) return
     const values = [...chart.series[si].values]
     values.splice(pi * 2, 2)
-    setSeriesField(si, { values })
+    update(ids, { series: chart.series.map((sr, j) => (j === si ? { ...sr, values } : sr)) })
+  }
+  const setSliceColor = (sliceIdx: number, c: string, committed: boolean) => {
+    const next = chart.labels.map(
+      (_, idx) => chart.sliceColors?.[idx] ?? (idx === 0 ? chart.series[0]?.color ?? CHART_PALETTE[0] : CHART_PALETTE[idx % CHART_PALETTE.length]),
+    )
+    next[sliceIdx] = c
+    if (committed) update(ids, { sliceColors: next })
+    else updateLive(ids, { sliceColors: next })
+  }
+  const [pasteOpen, setPasteOpen] = useState(false)
+  const [pasteRaw, setPasteRaw] = useState('')
+  const applyCsvPaste = () => {
+    const grid = parseSpreadsheetText(pasteRaw)
+    if (grid.length < 2 || grid[0].length < 2) return
+    const labels = grid[0].slice(1, 1 + MAX_CHART_LABELS).map((l, i) => (l || `Item ${i + 1}`).slice(0, 24))
+    const series: ChartSeries[] = grid.slice(1, 1 + MAX_CHART_SERIES).map((row, si) => ({
+      name: (row[0] || `Series ${si + 1}`).slice(0, 40),
+      color: chart.series[si]?.color ?? CHART_PALETTE[si % CHART_PALETTE.length],
+      values: labels.map((_, ci) => {
+        const cleaned = (row[ci + 1] ?? '0').replace(/[^0-9.\-]/g, '')
+        const n = Number(cleaned)
+        return Number.isFinite(n) ? Math.max(-CHART_VALUE_LIMIT, Math.min(CHART_VALUE_LIMIT, n)) : 0
+      }),
+    }))
+    if (labels.length && series.length) {
+      update(ids, { labels, series })
+      setPasteRaw('')
+      setPasteOpen(false)
+    }
+  }
+  const transposeData = () => {
+    if (scatter || !chart.labels.length || !chart.series.length) return
+    const nextLabels = chart.series.map((s) => s.name.slice(0, 24)).slice(0, MAX_CHART_LABELS)
+    const nextSeries: ChartSeries[] = chart.labels.slice(0, MAX_CHART_SERIES).map((lbl, li) => ({
+      name: lbl.slice(0, 40),
+      color: chart.series[li]?.color ?? CHART_PALETTE[li % CHART_PALETTE.length],
+      values: chart.series.map((s) => s.values[li] ?? 0),
+    }))
+    update(ids, { labels: nextLabels, series: nextSeries })
   }
 
   return (
@@ -2240,14 +2316,66 @@ function ChartDataEditor({ chart, ids }: { chart: ChartElement; ids: string[] })
           </div>
         </div>
       )}
-      <div className="flex items-center gap-2 mt-2">
+      <div className="flex flex-wrap items-center gap-1.5 mt-2">
         <button onClick={addSeries} disabled={chart.series.length >= MAX_CHART_SERIES} className="btn-cv h-7 px-3 text-[11px]">
           + Series
         </button>
-        <span className="text-[10px] text-white/35">
-          {scatter ? 'One x,y point per row.' : chart.kind === 'donut' ? 'Donut renders the first series.' : 'Values update the chart live.'}
-        </span>
+        {!scatter && (
+          <>
+            <button
+              type="button"
+              onClick={() => setPasteOpen((v) => !v)}
+              className="h-7 px-2.5 rounded-lg border border-white/15 bg-white/[0.05] hover:bg-white/10 text-[11px] font-medium text-white/85 transition-colors"
+            >
+              Paste CSV/TSV
+            </button>
+            <button
+              type="button"
+              onClick={transposeData}
+              className="h-7 px-2.5 rounded-lg border border-white/15 bg-white/[0.05] hover:bg-white/10 text-[11px] font-medium text-white/85 transition-colors"
+              title="Swap rows and columns"
+            >
+              Transpose
+            </button>
+          </>
+        )}
       </div>
+      {chart.kind === 'donut' && chart.labels.length > 0 && (
+        <div className="mt-2.5 pt-2 border-t border-white/[0.08]">
+          <div className="text-[10.5px] font-semibold text-white/60 mb-1.5">Slice colors</div>
+          <div className="flex flex-wrap gap-2">
+            {chart.labels.map((lbl, idx) => {
+              const col = chart.sliceColors?.[idx] ?? (idx === 0 ? chart.series[0]?.color ?? CHART_PALETTE[0] : CHART_PALETTE[idx % CHART_PALETTE.length])
+              return (
+                <div key={idx} className="flex items-center gap-1 text-[10.5px] text-white/75">
+                  <ColorMenu value={col} onChange={(c, committed) => setSliceColor(idx, c, committed)} title={`${lbl || `Slice ${idx + 1}`} color`} />
+                  <span className="max-w-[60px] truncate">{lbl || `S${idx + 1}`}</span>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      {pasteOpen && !scatter && (
+        <div className="mt-2.5 pt-2 border-t border-white/[0.08] space-y-1.5">
+          <textarea
+            value={pasteRaw}
+            onChange={(e) => setPasteRaw(e.target.value)}
+            placeholder={'Series, Q1, Q2, Q3\nRevenue, 120, 180, 240\nCosts, 80, 95, 110'}
+            rows={4}
+            aria-label="Paste CSV or spreadsheet data"
+            className="w-full rounded-lg bg-white/[0.06] border border-white/15 p-2 text-[11px] text-white placeholder:text-white/35 outline-none focus:border-[#02C0CC] font-mono"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button type="button" onClick={() => setPasteOpen(false)} className="h-7 px-2.5 rounded-lg border border-white/10 text-[11px] text-white/65 hover:text-white">
+              Cancel
+            </button>
+            <button type="button" onClick={applyCsvPaste} className="btn-cv h-7 px-3 text-[11px]">
+              Apply data
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

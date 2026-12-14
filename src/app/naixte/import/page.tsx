@@ -45,20 +45,39 @@ function ImportWorkspace() {
   const [error, setError] = useState<string | null>(null)
 
   const selectFile = useCallback((f: File | null) => {
-    setFile(f)
     setResult(null)
     setError(null)
-    if (f) {
-      const clean = f.name.replace(/\.[^.]+$/, '')
-      setTitle(clean)
-      setCode(
-        `TPL-${clean
-          .toUpperCase()
-          .replace(/[^A-Z0-9]+/g, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 24)}`
-      )
+    if (!f) {
+      setFile(null)
+      return
     }
+    const isPptx = /\.pptx$/i.test(f.name)
+    const isImgAsset = /\.(svg|png|jpe?g|webp)$/i.test(f.name)
+    if (!isPptx && !isImgAsset) {
+      setFile(null)
+      setError('Format tidak didukung. Pilih file .pptx, .svg, .png, .jpg, atau .webp.')
+      return
+    }
+    const maxBytes = isPptx ? 25 * 1024 * 1024 : 4 * 1024 * 1024
+    if (f.size > maxBytes) {
+      setFile(null)
+      setError(
+        isPptx
+          ? `Ukuran file .pptx (${(f.size / (1024 * 1024)).toFixed(1)} MB) melebihi batas maksimal 25 MB.`
+          : `Ukuran aset (${(f.size / (1024 * 1024)).toFixed(1)} MB) melebihi batas maksimal 4 MB.`
+      )
+      return
+    }
+    setFile(f)
+    const clean = f.name.replace(/\.[^.]+$/, '')
+    setTitle(clean)
+    setCode(
+      `TPL-${clean
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 24)}`
+    )
   }, [])
 
   const onDrop = useCallback(
@@ -100,6 +119,7 @@ function ImportWorkspace() {
         return
       }
       setResult(json)
+      setFile(null)
     } catch {
       setError('Gagal terhubung ke server saat import.')
     } finally {
@@ -149,7 +169,10 @@ function ImportWorkspace() {
             <input
               type="file"
               accept=".pptx,.svg,.png,.jpg,.jpeg,.webp"
-              onChange={(e) => selectFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => {
+                selectFile(e.target.files?.[0] ?? null)
+                e.target.value = ''
+              }}
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             />
             <UploadCloud className="h-10 w-10 text-cyan-400 mx-auto mb-3" />

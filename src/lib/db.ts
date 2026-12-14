@@ -21,20 +21,22 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
 
+function resolvePoolMax(): number {
+  const fromEnv = Number(process.env.DATABASE_POOL_MAX)
+  if (Number.isFinite(fromEnv) && fromEnv >= 1 && fromEnv <= 20) return Math.floor(fromEnv)
+  const isServerless = Boolean(process.env.VERCEL || process.env.CLOUDFLARE || process.env.AWS_LAMBDA_FUNCTION_NAME)
+  return isServerless ? 1 : 5
+}
+
 function createDb(): PrismaClient {
   const adapter = new PrismaPg({
     connectionString: driverConnectionString(process.env.DATABASE_URL),
-    max: 1,
+    max: resolvePoolMax(),
     // ── v0.10.1 pool hardening (production incident 2026-10-29) ──
-    // Symptom: functions running to exactly their duration limit (30 s)
-    // with requests never resolving. Cause: one stale pooled connection
-    // (pooler idle-drop without a FIN) wedged the instance's single
-    // connection — waiters queued forever because the pool had NO
-    // acquisition timeout. Bounds now make every failure fast instead of
-    // hanging: a timed-out request 502s, the v0.10 client retains + retries
-    // it, and retries are idempotent (DesignEvent (designId, eventId)
-    // unique). keepAlive lets the OS detect dead peers instead of parking
-    // queries on them forever.
+    // Keep connection waits bounded so dead sockets never wedge the server.
+    // On long-lived Node processes (local dev / self-hosted), max=5 prevents
+    // single-socket head-of-line blocking across parallel auth/designs/folders/SSE
+    // requests; serverless runtimes keep max=1 per isolate.
     connectionTimeoutMillis: 10_000, // pool-wait cap → error, never hang
     idleTimeoutMillis: 30_000, // drop idle conns before the pooler does it dirty
     keepAlive: true,
@@ -42,12 +44,12 @@ function createDb(): PrismaClient {
   })
   return new PrismaClient({
     adapter,
-    // v0.8: keep production logs quiet (query logging is a dev aid and a
-    // performance tax on every request — Supabase poolers dislike noise).
     log:
-      process.env.NODE_ENV === 'production'
-        ? ['error']
-        : ['query', 'error', 'warn'],
+      process.env.NAIXTE_DB_LOG_QUERIES === '1'
+        ? ['query', 'error', 'warn']
+        : process.env.NODE_ENV === 'production'
+          ? ['error']
+          : ['error', 'warn'],
   })
 }
 

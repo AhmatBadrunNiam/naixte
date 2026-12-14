@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, X, VolumeX } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, X, Gauge } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -80,7 +80,7 @@ function PreviewOverlayInner() {
             aria-label="Toggle reduced motion"
             title="Reduce motion (accessibility)"
           >
-            <VolumeX size={17} />
+            <Gauge size={17} />
           </Button>
           <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/15 hover:text-white" onClick={() => setOpen(false)} aria-label="Close preview">
             <X size={19} />

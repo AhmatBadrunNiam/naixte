@@ -2,16 +2,23 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import { exportPageToSVG } from '@/lib/svg-export'
 import { exportDesignToPdf } from '@/lib/pdf-export'
 import {
+  createChartElement,
   createShapeElement,
   createStrokeElement,
+  createTableElement,
   createTextElement,
+  type BrandKit,
+  type ChartElement,
   type PageData,
   type ShapeElement,
+  type TableElement,
   type TextElement,
 } from '@/lib/types'
 import { useEditorStore } from '@/store/editor-store'
 import { addPhotoGrid, PHOTO_GRID_PRESETS } from '@/components/editor/add-element'
 import { parsePageRange } from '@/components/editor/ExportDialog'
+import { parseSpreadsheetText } from '@/lib/editor-utils'
+import { chartPrimitives } from '@/lib/chart-geometry'
 
 describe('Canva parity upgrades', () => {
   beforeEach(() => {
@@ -375,5 +382,132 @@ describe('Canva parity upgrades', () => {
     })
     expect(useEditorStore.getState().readOnly).toBe(true)
     expect(useEditorStore.getState().editingMode).toBe('viewing')
+  })
+
+  it('supports spreadsheet TSV/CSV parsing, stacked bar & donut/scatter chart geometry, atomic brand kit restyle/shuffle, and animation/version guards', () => {
+    // 1. parseSpreadsheetText handles Excel/Sheets TSV and quoted CSV
+    expect(parseSpreadsheetText('Region\tQ1\tQ2\nJakarta\t120\t150\nBandung\t80\t95')).toEqual([
+      ['Region', 'Q1', 'Q2'],
+      ['Jakarta', '120', '150'],
+      ['Bandung', '80', '95'],
+    ])
+    expect(parseSpreadsheetText('Item,"Revenue, JT",Note\n"Coffee, Arabica",250,"Best ""Q4"""')).toEqual([
+      ['Item', 'Revenue, JT', 'Note'],
+      ['Coffee, Arabica', '250', 'Best "Q4"'],
+    ])
+
+    // 2. Stacked bar Y-scale uses summed totals so bars never overflow above plot top
+    const stackedBar = createChartElement('bar', {
+      width: 600,
+      height: 400,
+      barMode: 'stack',
+      labels: ['Q1', 'Q2'],
+      series: [
+        { name: 'A', color: '#02C0CC', values: [80, 70] },
+        { name: 'B', color: '#7630D7', values: [90, 80] },
+      ],
+    })
+    const stackedPrims = chartPrimitives(stackedBar)
+    const barRects = stackedPrims.filter((p) => p.kind === 'rect' && p.tooltip)
+    expect(barRects.length).toBe(4)
+    for (const r of barRects) {
+      if (r.kind === 'rect') expect(r.y).toBeGreaterThanOrEqual(0)
+    }
+
+    // 3. Single-series Donut renders slice-based legend with custom sliceColors
+    const donut = createChartElement('donut', {
+      width: 520,
+      height: 360,
+      showLegend: true,
+      labels: ['Retail', 'B2B', 'Export'],
+      series: [{ name: 'Share', color: '#02C0CC', values: [50, 30, 20] }],
+      sliceColors: ['#112233', '#445566', '#778899'],
+    })
+    const donutPrims = chartPrimitives(donut)
+    const legendSwatches = donutPrims.filter((p) => p.kind === 'rect' && p.r === 3)
+    expect(legendSwatches).toHaveLength(3)
+    expect(legendSwatches.map((s) => (s.kind === 'rect' ? s.fill : ''))).toEqual(['#112233', '#445566', '#778899'])
+
+    // 4. Scatter points carry interactive tooltip metadata
+    const scatter = createChartElement('scatter', {
+      width: 520,
+      height: 360,
+      series: [{ name: 'Deals', color: '#02C0CC', values: [10, 20, 30, 45] }],
+    })
+    const scatterCircles = chartPrimitives(scatter).filter((p) => p.kind === 'circle')
+    expect(scatterCircles).toHaveLength(2)
+    expect(scatterCircles[0].kind === 'circle' && scatterCircles[0].tooltip?.label).toBe('Deals')
+
+    // 5. Atomic Brand Kit deck restyle & palette shuffle + locked guards
+    const titleEl = createTextElement({ text: 'Executive Summary', fontSize: 54, fontFamily: 'Inter', fill: '#FF0000' })
+    const bodyEl = createTextElement({ text: 'Details', fontSize: 20, fontFamily: 'Inter', fill: '#0000FF' })
+    const lockedShape = createShapeElement('rect', { fill: '#FF0000', locked: true })
+    const tableEl = createTableElement({ headerFill: '#FF0000', fontFamily: 'Inter' })
+    const chartEl = createChartElement('bar', { series: [{ name: 'S1', color: '#FF0000', values: [10, 20] }] })
+    useEditorStore.getState().addElementsBulk([titleEl, bodyEl, lockedShape, tableEl, chartEl])
+    useEditorStore.getState().addPage()
+    const slide2Shape = createShapeElement('rect', { fill: '#0000FF' })
+    useEditorStore.getState().addElement(slide2Shape)
+    useEditorStore.getState().setCurrentPage(0)
+
+    const brand: BrandKit = {
+      colors: ['#10B981', '#6366F1', '#F59E0B'],
+      headingFont: 'Poppins',
+      bodyFont: 'DM Sans',
+    }
+    const pastBeforeDeck = useEditorStore.getState().past.length
+    const res = useEditorStore.getState().applyBrandStyle(brand, 'deck')
+    expect(res.pagesTouched).toBe(2)
+    expect(useEditorStore.getState().past.length).toBe(pastBeforeDeck + 1)
+    const p0Els = useEditorStore.getState().pages[0].elements
+    expect((p0Els.find((e) => e.id === titleEl.id) as TextElement).fontFamily).toBe('Poppins')
+    expect((p0Els.find((e) => e.id === bodyEl.id) as TextElement).fontFamily).toBe('DM Sans')
+    expect((p0Els.find((e) => e.id === lockedShape.id) as ShapeElement).fill).toBe('#FF0000')
+    expect((p0Els.find((e) => e.id === tableEl.id) as TableElement).fontFamily).toBe('DM Sans')
+    expect((p0Els.find((e) => e.id === chartEl.id) as ChartElement).series[0].color).toBe('#10B981')
+    expect((useEditorStore.getState().pages[1].elements[0] as ShapeElement).fill).toBe('#6366F1')
+
+    // Shuffle rotates colors on current slide in 1 undo step
+    const beforeShuffleFill = (useEditorStore.getState().pages[0].elements.find((e) => e.id === titleEl.id) as TextElement).fill
+    const shuffled = useEditorStore.getState().shuffleBrandPalette(brand.colors)
+    expect(shuffled).toBeGreaterThan(0)
+    const afterShuffleFill = (useEditorStore.getState().pages[0].elements.find((e) => e.id === titleEl.id) as TextElement).fill
+    expect(afterShuffleFill).not.toBe(beforeShuffleFill)
+
+    // 6. Multi-select patchElementAnimation preserves sibling delays
+    useEditorStore.getState().setElementAnimation([titleEl.id], { kind: 'fade', duration: 0.5, delay: 0.1, easing: 'appleSmooth' })
+    useEditorStore.getState().setElementAnimation([bodyEl.id], { kind: 'rise', duration: 0.6, delay: 0.35, easing: 'appleSmooth' })
+    useEditorStore.getState().patchElementAnimation([titleEl.id, bodyEl.id], { easing: 'expoOut' })
+    const animTitle = useEditorStore.getState().pages[0].elements.find((e) => e.id === titleEl.id)?.animation
+    const animBody = useEditorStore.getState().pages[0].elements.find((e) => e.id === bodyEl.id)?.animation
+    expect(animTitle?.easing).toBe('expoOut')
+    expect(animTitle?.delay).toBe(0.1)
+    expect(animBody?.easing).toBe('expoOut')
+    expect(animBody?.delay).toBe(0.35)
+
+    // 7. restoreVersion increments version for Monitor 2 live sync, and readOnly blocks mutations
+    useEditorStore.getState().saveVersion('Checkpoint 1')
+    const savedVer = useEditorStore.getState().versions[0]
+    const verBefore = useEditorStore.getState().version
+    useEditorStore.getState().restoreVersion(savedVer.id)
+    expect(useEditorStore.getState().version).toBeGreaterThan(verBefore)
+
+    // Read-only design refuses animation/brand/version mutations
+    const now = new Date().toISOString()
+    useEditorStore.getState().loadDesign({
+      id: 'ro-guards-test',
+      name: 'RO Guards',
+      width: 1000,
+      height: 800,
+      thumbnail: '',
+      source: 'user',
+      readOnly: true,
+      createdAt: now,
+      updatedAt: now,
+      pages: [{ id: 'p-ro-g', background: { type: 'solid', color: '#FFFFFF' }, elements: [titleEl] }],
+    })
+    expect(useEditorStore.getState().applyBrandStyle(brand, 'deck').pagesTouched).toBe(0)
+    useEditorStore.getState().setElementAnimation([titleEl.id], { kind: 'pop', duration: 0.4, delay: 0, easing: 'appleSmooth' })
+    expect(useEditorStore.getState().pages[0].elements[0].animation?.kind).not.toBe('pop')
   })
 })
