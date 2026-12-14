@@ -26,7 +26,7 @@ import { elementGradientProps } from '@/lib/editor-utils'
 import { useEditorStore } from '@/store/editor-store'
 import { useCanvasSink } from './canvas-sink'
 import { useLoadedImage } from './use-loaded-image'
-import { isImageFilterId, clampFilterIntensity, applyPresetToImageData, applyTintToImageData, parseTintHex, clampTintOpacity } from '@/lib/image-filters'
+import { isImageFilterId, clampFilterIntensity, applyPresetToImageData, applyExtendedAdjustmentsToImageData, applyDuotoneToImageData, applyTintToImageData, parseTintHex, clampTintOpacity } from '@/lib/image-filters'
 import { createCanvasMeasure, layoutRichLines, normalizeSpans } from '@/lib/rich-text'
 import type { TextSpan } from '@/lib/types'
 import { CurvedTextNode, EmbedNode, FrameNode, TableNode, type TableCellRef } from './v06-nodes'
@@ -554,6 +554,14 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
   const bright = (el.brightness ?? 0) / 100 // konva Brighten: -0.5..0.5 approx
   const contrast = el.contrast ?? 0
   const sat = el.saturation ?? 0
+  const warmth = el.warmth ?? 0
+  const highlights = el.highlights ?? 0
+  const shadows = el.shadows ?? 0
+  const blurAmount = el.blurAmount ?? 0
+  const vignetteAmount = el.vignetteAmount ?? 0
+  const duotoneShadow = el.duotone?.shadow ?? ''
+  const duotoneHighlight = el.duotone?.highlight ?? ''
+  const duotoneIntensity = el.duotone?.intensity ?? 100
   // v0.14 (D4): filter-gallery preset rides the same cached pipeline
   const preset = isImageFilterId(el.filter) ? el.filter : 'none'
   const intensity = clampFilterIntensity(el.filterIntensity) / 100
@@ -567,11 +575,19 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
     if (bright !== 0) filters.push(Konva.Filters.Brighten)
     if (contrast !== 0) filters.push(Konva.Filters.Contrast)
     if (sat !== 0) filters.push(Konva.Filters.HSL)
+    if (warmth !== 0 || highlights !== 0 || shadows !== 0 || blurAmount > 0 || vignetteAmount > 0) {
+      filters.push((imageData: ImageData) =>
+        applyExtendedAdjustmentsToImageData(imageData, { warmth, highlights, shadows, blurAmount, vignetteAmount })
+      )
+    }
     if (preset !== 'none' && intensity > 0) {
-      // pure pixel kernel as a Konva filter (no `this` needed)
       const id = preset
       const t = intensity
       filters.push((imageData: ImageData) => applyPresetToImageData(imageData, id, t))
+    }
+    if (duotoneShadow && duotoneHighlight && duotoneIntensity > 0) {
+      const d = { shadow: duotoneShadow, highlight: duotoneHighlight, intensity: duotoneIntensity }
+      filters.push((imageData: ImageData) => applyDuotoneToImageData(imageData, d))
     }
     if (tintColor && tintOpacity > 0) {
       const tc = tintColor
@@ -593,7 +609,7 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
     }
     node.getLayer()?.batchDraw()
     // size and radius are baked into the filter cache
-  }, [image, bright, contrast, sat, preset, intensity, tintColor, tintOpacity, el.width, el.height, el.radius])
+  }, [image, bright, contrast, sat, warmth, highlights, shadows, blurAmount, vignetteAmount, preset, intensity, duotoneShadow, duotoneHighlight, duotoneIntensity, tintColor, tintOpacity, el.width, el.height, el.radius])
 
   // v0.18 (Wave 3): validated mask — hostile pastes can't smuggle junk in
   const maskPts = useMemo(() => {

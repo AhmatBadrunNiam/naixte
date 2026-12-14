@@ -49,6 +49,7 @@ import {
   type BatchStylePatch,
 } from '@/lib/canva-power-ops'
 import type { GroupElement, ShapeImageFill } from '@/lib/types'
+import { applyCuratedStyleToPages, type CuratedStylePack } from '@/lib/canva-styles'
 
 export type PanelId =
   | 'templates'
@@ -363,6 +364,7 @@ interface EditorState {
   setBrand: (b: BrandKit) => void
   applyBrandStyle: (brand: BrandKit, scope?: 'page' | 'deck') => { recoloured: number; refonted: number; pagesTouched: number }
   shuffleBrandPalette: (colors: string[]) => number
+  applyCuratedStyle: (style: CuratedStylePack, opts?: { scope?: 'page' | 'deck'; mode?: 'all' | 'colors' | 'fonts'; shuffleStep?: number }) => number
   copyStyleFromSelection: () => void
   applyCopiedStyleTo: (targetId: string) => boolean
   clearCopiedStyle: () => void
@@ -2321,6 +2323,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ pages: nextPages, dirty: true, version: version + 1 })
     emit({ kind: 'page:replace', pageId: nextPages[currentPage].id, page: stampPage(nextPages[currentPage], h) })
     return changedCount
+  },
+  applyCuratedStyle: (style, opts = {}) => {
+    const { pages, currentPage, version, readOnly } = get()
+    if (readOnly || !pages.length) return 0
+    const scope = opts.scope ?? 'page'
+    const h = nowHlc()
+    const res = applyCuratedStyleToPages(pages, style, {
+      mode: opts.mode ?? 'all',
+      shuffleStep: opts.shuffleStep ?? 0,
+      ...(scope === 'page' ? { pageIndices: [currentPage] } : {}),
+      stamp: h,
+    })
+    if (!res.pagesTouched) return 0
+    get().pushHistory()
+    set({ pages: res.pages, dirty: true, version: version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(res.pages, h), width: get().width, height: get().height })
+    return res.pagesTouched
   },
   copyStyleFromSelection: () => {
     const state = get()

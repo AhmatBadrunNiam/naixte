@@ -401,6 +401,24 @@ export interface ImageElement extends BaseElement {
   brightness?: number // -100..100
   contrast?: number // -100..100
   saturation?: number // -100..100
+  /** extended non-destructive photo adjustments (Canva Adjust parity) */
+  warmth?: number // -100..100
+  highlights?: number // -100..100
+  shadows?: number // -100..100
+  blurAmount?: number // 0..100
+  vignetteAmount?: number // 0..100
+  /** live non-destructive 2-color Duotone effect */
+  duotone?: { shadow: string; highlight: string; intensity?: number } | null
+  /** persisted QR studio metadata so selected QR codes can be re-edited live */
+  qrConfig?: {
+    mode: 'url' | 'whatsapp' | 'wifi' | 'vcard' | 'email'
+    value: string
+    dark: string
+    light: string
+    transparent?: boolean
+    margin?: number
+    ecc?: 'L' | 'M' | 'Q' | 'H'
+  } | null
   /** v0.14 (D4): filter-gallery preset id — see lib/image-filters.ts
    *  ('none' or undefined = untouched; readers validate via
    *  isImageFilterId() so hostile pastes can't smuggle junk in) */
@@ -516,15 +534,41 @@ export interface TableElement extends BaseElement {
   fontFamily: string
 }
 
-export const FRAME_SHAPES = ['rect', 'ellipse', 'triangle', 'hexagon', 'circle'] as const
+export const FRAME_SHAPES = [
+  'rect',
+  'circle',
+  'ellipse',
+  'squircle',
+  'arch',
+  'triangle',
+  'hexagon',
+  'diamond',
+  'star',
+  'heart',
+  'blob',
+  'polaroid',
+  'phone',
+  'laptop',
+  'browser',
+] as const
 export type FrameShape = (typeof FRAME_SHAPES)[number]
 
 export const FRAME_SHAPE_LABELS: Record<FrameShape, string> = {
   rect: 'Rectangle',
+  circle: 'Circle',
   ellipse: 'Ellipse',
+  squircle: 'Squircle',
+  arch: 'Arch',
   triangle: 'Triangle',
   hexagon: 'Hexagon',
-  circle: 'Circle',
+  diamond: 'Diamond',
+  star: 'Star',
+  heart: 'Heart',
+  blob: 'Blob',
+  polaroid: 'Polaroid',
+  phone: 'Phone',
+  laptop: 'Laptop',
+  browser: 'Browser',
 }
 
 /** Canva-style frame — an image clipped inside a shape. `src` empty = placeholder. */
@@ -538,6 +582,13 @@ export interface FrameElement extends BaseElement {
   /** placeholder / empty-frame tint */
   fill: string
   radius: number
+  /** optional frame border stroke colour & width */
+  stroke?: string
+  strokeWidth?: number
+  /** optional image focal zoom (1 = cover fit, up to 3) & pan offset in px */
+  imageScale?: number
+  imageOffsetX?: number
+  imageOffsetY?: number
 }
 
 export type EmbedKind = 'youtube' | 'map' | 'link'

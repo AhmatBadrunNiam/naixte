@@ -211,96 +211,102 @@ function PositionTab() {
   const store = useEditorStore()
   const selected = selectedElements(store)
   const page = currentPageData(store)
-  const width = store.width
-  const height = store.height
-  const moveLayer = store.moveLayer
-  const updateElements = store.updateElements
+  const readOnly = store.readOnly
+  const moveLayers = store.moveLayers
+  const alignElements = store.alignElements
+  const distributeElements = store.distributeElements
+  const tidyUpSelection = store.tidyUpSelection
+  const matchSizeSelection = store.matchSizeSelection
+  const flipSelection = store.flipSelection
 
   if (!selected.length) {
     return (
       <div className="p-4">
-        <p className="text-[13px] text-white/50 text-center py-10">Select an element to arrange, align or flip it.</p>
+        <p className="text-[13px] text-white/50 text-center py-10">Select an element to arrange, align, match size, or flip it.</p>
       </div>
     )
   }
 
   const ids = selected.map((e) => e.id)
-  const applyAlign = (mode: 'left' | 'center-h' | 'right' | 'top' | 'center-v' | 'bottom') => {
-    if (selected.length === 1) {
-      const el = selected[0]
-      let x = el.x, y = el.y
-      if (mode === 'left') x = 0
-      if (mode === 'center-h') x = Math.round((width - el.width) / 2)
-      if (mode === 'right') x = width - el.width
-      if (mode === 'top') y = 0
-      if (mode === 'center-v') y = Math.round((height - el.height) / 2)
-      if (mode === 'bottom') y = height - el.height
-      updateElements(ids, { x, y })
-    } else {
-      // align multiple to their bounding box
-      const minX = Math.min(...selected.map((e) => e.x))
-      const maxX = Math.max(...selected.map((e) => e.x + e.width))
-      const minY = Math.min(...selected.map((e) => e.y))
-      const maxY = Math.max(...selected.map((e) => e.y + e.height))
-      const patches = selected.map((el) => {
-        let x = el.x, y = el.y
-        if (mode === 'left') x = minX
-        if (mode === 'center-h') x = Math.round((minX + maxX - el.width) / 2)
-        if (mode === 'right') x = maxX - el.width
-        if (mode === 'top') y = minY
-        if (mode === 'center-v') y = Math.round((minY + maxY - el.height) / 2)
-        if (mode === 'bottom') y = maxY - el.height
-        return { id: el.id, x, y }
-      })
-      patches.forEach((p) => updateElements([p.id], { x: p.x, y: p.y }))
-    }
+  const applyAlign = (mode: 'left' | 'cx' | 'right' | 'top' | 'cy' | 'bottom') => {
+    if (readOnly) return
+    alignElements(ids, mode, 'auto')
     toast({ title: 'Aligned' })
-  }
-
-  const flip = (axis: 'x' | 'y') => {
-    if (selected.length !== 1) {
-      toast({ title: 'Flip works on a single element' })
-      return
-    }
-    const el = selected[0]
-    updateElements([el.id], { rotation: axis === 'x' ? (360 - el.rotation) % 360 : (el.rotation + 180) % 360 })
   }
 
   void page
 
-  const btn = 'flex-1 h-10 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] text-white flex items-center justify-center transition-colors'
+  const btn = 'flex-1 h-10 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] disabled:opacity-40 text-white flex items-center justify-center transition-colors cursor-pointer'
 
   return (
     <div className="p-4 space-y-4">
       <div>
         <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Arrange</h4>
         <div className="grid grid-cols-4 gap-2">
-          <button className={btn} onClick={() => moveLayer(ids[0], 'front')} aria-label="Bring to front" title="Bring to front"><BringToFront size={16} /></button>
-          <button className={btn} onClick={() => moveLayer(ids[0], 'up')} aria-label="Forward" title="Forward"><ArrowUp size={16} /></button>
-          <button className={btn} onClick={() => moveLayer(ids[0], 'down')} aria-label="Backward" title="Backward"><ArrowDown size={16} /></button>
-          <button className={btn} onClick={() => moveLayer(ids[0], 'back')} aria-label="Send to back" title="Send to back"><SendToBack size={16} /></button>
+          <button disabled={readOnly} className={btn} onClick={() => moveLayers(ids, 'front')} aria-label="Bring to front" title="Bring to front"><BringToFront size={16} /></button>
+          <button disabled={readOnly} className={btn} onClick={() => moveLayers(ids, 'up')} aria-label="Forward" title="Forward"><ArrowUp size={16} /></button>
+          <button disabled={readOnly} className={btn} onClick={() => moveLayers(ids, 'down')} aria-label="Backward" title="Backward"><ArrowDown size={16} /></button>
+          <button disabled={readOnly} className={btn} onClick={() => moveLayers(ids, 'back')} aria-label="Send to back" title="Send to back"><SendToBack size={16} /></button>
         </div>
       </div>
 
       <div>
-        <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Align</h4>
+        <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">
+          Align {selected.length >= 2 ? '(to selection)' : '(to page)'}
+        </h4>
         <div className="grid grid-cols-3 gap-2">
-          <button className={btn} onClick={() => applyAlign('left')} aria-label="Align left"><AlignLeft size={15} /></button>
-          <button className={btn} onClick={() => applyAlign('center-h')} aria-label="Align horizontal center"><AlignVerticalJustifyCenter size={15} className="rotate-90" /></button>
-          <button className={btn} onClick={() => applyAlign('right')} aria-label="Align right"><AlignRight size={15} /></button>
-          <button className={btn} onClick={() => applyAlign('top')} aria-label="Align top"><AlignLeft size={15} className="rotate-90" /></button>
-          <button className={btn} onClick={() => applyAlign('center-v')} aria-label="Align vertical center"><AlignHorizontalJustifyCenter size={15} /></button>
-          <button className={btn} onClick={() => applyAlign('bottom')} aria-label="Align bottom"><AlignRight size={15} className="-rotate-90" /></button>
+          <button disabled={readOnly} className={btn} onClick={() => applyAlign('left')} aria-label="Align left"><AlignLeft size={15} /></button>
+          <button disabled={readOnly} className={btn} onClick={() => applyAlign('cx')} aria-label="Align horizontal center"><AlignVerticalJustifyCenter size={15} className="rotate-90" /></button>
+          <button disabled={readOnly} className={btn} onClick={() => applyAlign('right')} aria-label="Align right"><AlignRight size={15} /></button>
+          <button disabled={readOnly} className={btn} onClick={() => applyAlign('top')} aria-label="Align top"><AlignLeft size={15} className="rotate-90" /></button>
+          <button disabled={readOnly} className={btn} onClick={() => applyAlign('cy')} aria-label="Align vertical center"><AlignHorizontalJustifyCenter size={15} /></button>
+          <button disabled={readOnly} className={btn} onClick={() => applyAlign('bottom')} aria-label="Align bottom"><AlignRight size={15} className="-rotate-90" /></button>
         </div>
       </div>
+
+      {selected.length >= 2 && (
+        <div>
+          <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Space &amp; Match Size</h4>
+          <div className="grid grid-cols-3 gap-1.5 mb-2">
+            <button disabled={readOnly} className="h-9 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] text-[11px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-40" onClick={() => tidyUpSelection('auto')}>
+              Tidy up
+            </button>
+            <button disabled={readOnly} className="h-9 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] text-[11px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-40" onClick={() => distributeElements(ids, 'x')}>
+              Dist H
+            </button>
+            <button disabled={readOnly} className="h-9 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] text-[11px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-40" onClick={() => distributeElements(ids, 'y')}>
+              Dist V
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button disabled={readOnly} className="h-9 rounded-xl bg-white/[0.05] hover:bg-[#02C0CC]/25 text-[11px] font-semibold text-white/85 transition-colors cursor-pointer disabled:opacity-40" onClick={() => matchSizeSelection('width')}>
+              Match W
+            </button>
+            <button disabled={readOnly} className="h-9 rounded-xl bg-white/[0.05] hover:bg-[#02C0CC]/25 text-[11px] font-semibold text-white/85 transition-colors cursor-pointer disabled:opacity-40" onClick={() => matchSizeSelection('height')}>
+              Match H
+            </button>
+            <button disabled={readOnly} className="h-9 rounded-xl bg-white/[0.05] hover:bg-[#02C0CC]/25 text-[11px] font-semibold text-white/85 transition-colors cursor-pointer disabled:opacity-40" onClick={() => matchSizeSelection('both')}>
+              Match Both
+            </button>
+          </div>
+        </div>
+      )}
 
       <div>
         <h4 className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Flip</h4>
         <div className="grid grid-cols-2 gap-2">
-          <button className="h-10 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors" onClick={() => flip('x')}>
+          <button
+            disabled={readOnly}
+            className="h-10 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] disabled:opacity-40 text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            onClick={() => flipSelection('h')}
+          >
             <FlipHorizontal2 size={15} /> Horizontal
           </button>
-          <button className="h-10 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors" onClick={() => flip('y')}>
+          <button
+            disabled={readOnly}
+            className="h-10 rounded-xl bg-white/[0.05] hover:bg-[#7630D7] disabled:opacity-40 text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            onClick={() => flipSelection('v')}
+          >
             <FlipVertical2 size={15} /> Vertical
           </button>
         </div>

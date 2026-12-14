@@ -53,7 +53,8 @@ import { McpCard } from '@/components/dashboard/McpCard'
 import { AuthDialog } from '@/components/auth/AuthDialog'
 import { ProfilePanel } from '@/components/dashboard/ProfilePanel'
 import { useAuth, adoptAllDesigns, adoptDesign } from '@/lib/auth/client'
-import { TEMPLATES } from '@/lib/templates'
+import { TEMPLATES, BASE_TEMPLATES } from '@/lib/templates'
+import { matchTemplateFormat, matchTemplateQuery, type TemplateFormatFilter } from '@/lib/templates/helpers'
 import { createPage, TEMPLATE_CATEGORIES, type TemplateRecord } from '@/lib/types'
 import { PRESET_SIZES, PRESET_GROUPS, type SizePreset } from '@/lib/editor-utils'
 import { parseCsv, csvToFieldRows, fillTemplateFields } from '@/lib/templates/fields'
@@ -202,6 +203,9 @@ export function Dashboard() {
 
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<string>('all')
+  const [tplFormat, setTplFormat] = useState<TemplateFormatFilter>('all')
+  const [tplMultiPage, setTplMultiPage] = useState(false)
+  const [tplShowVariants, setTplShowVariants] = useState(false)
   const [customOpen, setCustomOpen] = useState(false)
   const [customW, setCustomW] = useState('1080')
   const [customH, setCustomH] = useState('1080')
@@ -297,23 +301,27 @@ export function Dashboard() {
   }
 
   const filteredTemplates = useMemo<TemplateRecord[]>(() => {
-    const q = query.trim().toLowerCase()
-    return TEMPLATES.map((t) => ({
-      id: t.slug,
-      slug: t.slug,
-      name: t.name,
-      category: t.category,
-      width: t.width,
-      height: t.height,
-      accent: t.accent,
-      pages: t.pages,
-      ...(t.fields ? { fields: t.fields } : {}),
-    })).filter(
-      (t) =>
-        (category === 'all' || t.category === category) &&
-        (!q || t.name.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)),
-    )
-  }, [category, query])
+    const pool = tplShowVariants ? TEMPLATES : BASE_TEMPLATES
+    return pool
+      .filter(
+        (t) =>
+          (category === 'all' || t.category === category) &&
+          matchTemplateFormat(t, tplFormat) &&
+          (!tplMultiPage || t.pages.length > 1) &&
+          matchTemplateQuery(t, query)
+      )
+      .map((t) => ({
+        id: t.slug,
+        slug: t.slug,
+        name: t.name,
+        category: t.category,
+        width: t.width,
+        height: t.height,
+        accent: t.accent,
+        pages: t.pages,
+        ...(t.fields ? { fields: t.fields } : {}),
+      }))
+  }, [category, tplFormat, tplMultiPage, tplShowVariants, query])
 
   const filteredDesigns = useMemo(
     () =>
@@ -1238,7 +1246,12 @@ export function Dashboard() {
         {(navTab === 'home' || navTab === 'templates') && (
         <section id="cv-templates" className="pt-12 scroll-mt-20">
           <div className="flex items-center justify-between flex-wrap gap-3">
-            <h2 className="text-xl font-bold">Templates</h2>
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-xl font-bold">Templates</h2>
+              <span className="rounded-full bg-[#00E5A0]/10 border border-[#00E5A0]/25 px-2.5 py-0.5 text-xs font-semibold text-[#00E5A0]">
+                {filteredTemplates.length} / {TEMPLATES.length}
+              </span>
+            </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={() => setCategory('all')}
@@ -1270,6 +1283,53 @@ export function Dashboard() {
               })}
             </div>
           </div>
+          <div className="mt-3 flex items-center gap-2 flex-wrap">
+            {(
+              [
+                { id: 'all', label: 'All sizes' },
+                { id: '16:9', label: '16:9 Deck' },
+                { id: '1:1', label: '1:1 Square' },
+                { id: '4:5', label: '4:5 Carousel' },
+                { id: '9:16', label: '9:16 Reels' },
+                { id: 'a4', label: 'A4 Print' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                onClick={() => setTplFormat(f.id)}
+                className={cn(
+                  'rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors cursor-pointer',
+                  tplFormat === f.id
+                    ? 'bg-[#02C0CC]/20 text-[#67E8F9] border-[#02C0CC]/50'
+                    : 'border-white/10 text-white/55 hover:text-white'
+                )}
+              >
+                {f.label}
+              </button>
+            ))}
+            <button
+              onClick={() => setTplMultiPage((v) => !v)}
+              className={cn(
+                'rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors cursor-pointer',
+                tplMultiPage
+                  ? 'bg-[#7630D7]/25 text-purple-200 border-[#7630D7]'
+                  : 'border-white/10 text-white/55 hover:text-white'
+              )}
+            >
+              Multi-page only
+            </button>
+            <button
+              onClick={() => setTplShowVariants((v) => !v)}
+              className={cn(
+                'rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors cursor-pointer',
+                tplShowVariants
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                  : 'border-white/10 text-white/55 hover:text-white'
+              )}
+            >
+              {tplShowVariants ? `Showing all ${TEMPLATES.length}` : `Originals (${BASE_TEMPLATES.length})`}
+            </button>
+          </div>
           <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-4">
             {(navTab === 'home' && !showAllTemplates ? filteredTemplates.slice(0, 12) : filteredTemplates).map((t) => (
               <LazyCard key={t.slug}>
@@ -1288,6 +1348,11 @@ export function Dashboard() {
                     <span className="absolute top-2 right-2 h-6 w-6 rounded-full bg-[#7630D7] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
                       <Plus size={14} />
                     </span>
+                    {t.pages.length > 1 && (
+                      <span className="absolute bottom-2 left-2 rounded-md bg-black/75 backdrop-blur-sm px-2 py-0.5 text-[10px] font-bold text-white">
+                        {t.pages.length} slides
+                      </span>
+                    )}
                     {t.fields?.length ? (
                       <span
                         role="button"

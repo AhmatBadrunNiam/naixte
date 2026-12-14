@@ -23,11 +23,12 @@ import { COLLECTION_V08_DOCS } from './collection-v08-docs'
 import { COLLECTION_V08_THUMBNAILS } from './collection-v08-thumbnails'
 import { COLLECTION_V08_LOGOS } from './collection-v08-logos'
 import { COLLECTION_V17_FIELDS } from './collection-v17-fields'
+import { COLLECTION_V18_PRO } from './collection-v18-pro'
 import { templateVariants } from './variants'
 
 export type { TemplateDef } from './helpers'
 
-/** the hand-authored library (122 designs) */
+/** the hand-authored library (202 designs) */
 export const BASE_TEMPLATES: TemplateDef[] = [
   ...COLLECTION_V07,
   ...COLLECTION_V08_SOCIAL,
@@ -37,11 +38,12 @@ export const BASE_TEMPLATES: TemplateDef[] = [
   ...COLLECTION_V08_THUMBNAILS,
   ...COLLECTION_V08_LOGOS,
   ...COLLECTION_V17_FIELDS,
+  ...COLLECTION_V18_PRO,
 ]
 
 /**
- * The full library: 122 originals + 244 computed variants (Aurora
- * colourways + Ink typography swaps — see variants.ts) = 366 designs.
+ * The full library: 202 originals + 404 computed variants (Aurora
+ * colourways + Ink typography swaps — see variants.ts) = 606 designs.
  * Variants are derived at module load, so the shipped bytes stay at
  * the originals' size; the DB seed materialises the same list.
  */

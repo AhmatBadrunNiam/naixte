@@ -3,10 +3,12 @@ import { exportPageToSVG } from '@/lib/svg-export'
 import { exportDesignToPdf } from '@/lib/pdf-export'
 import {
   createChartElement,
+  createFrameElement,
   createShapeElement,
   createStrokeElement,
   createTableElement,
   createTextElement,
+  FRAME_SHAPES,
   type BrandKit,
   type ChartElement,
   type PageData,
@@ -17,8 +19,14 @@ import {
 import { useEditorStore } from '@/store/editor-store'
 import { addPhotoGrid, PHOTO_GRID_PRESETS } from '@/components/editor/add-element'
 import { parsePageRange } from '@/components/editor/ExportDialog'
-import { parseSpreadsheetText } from '@/lib/editor-utils'
+import { parseSpreadsheetText, TEXT_LOCKUPS } from '@/lib/editor-utils'
 import { chartPrimitives } from '@/lib/chart-geometry'
+import { BASE_TEMPLATES, TEMPLATES } from '@/lib/templates'
+import { matchTemplateFormat, matchTemplateQuery } from '@/lib/templates/helpers'
+import { CURATED_STYLE_PACKS, CURATED_FONT_SETS, rotateStylePack } from '@/lib/canva-styles'
+import { frameClipPathD } from '@/lib/v06-geometry'
+import { IMAGE_FILTER_PRESETS, DUOTONE_PRESETS, applyDuotoneToImageData, applyExtendedAdjustmentsToImageData, imageHasFilters } from '@/lib/image-filters'
+import { buildQrPayload } from '@/components/editor/apps/QRApp'
 
 describe('Canva parity upgrades', () => {
   beforeEach(() => {
@@ -509,5 +517,74 @@ describe('Canva parity upgrades', () => {
     expect(useEditorStore.getState().applyBrandStyle(brand, 'deck').pagesTouched).toBe(0)
     useEditorStore.getState().setElementAnimation([titleEl.id], { kind: 'pop', duration: 0.4, delay: 0, easing: 'appleSmooth' })
     expect(useEditorStore.getState().pages[0].elements[0].animation?.kind).not.toBe('pop')
+  })
+
+  it('expands template library past 600 with format/query discovery, Canva Styles Studio, 15 photo frames, 18 text lockups, 20 filters + live Duotone, and Pro QR payloads', () => {
+    // 1. Mega template catalog invariants (202 originals × 3 = 606 templates)
+    expect(BASE_TEMPLATES.length).toBeGreaterThanOrEqual(200)
+    expect(TEMPLATES.length).toBe(BASE_TEMPLATES.length * 3)
+    expect(TEMPLATES.length).toBeGreaterThanOrEqual(600)
+    const bodDeck = BASE_TEMPLATES.find((t) => t.slug === 'bod-executive-report-id')
+    const carousel = BASE_TEMPLATES.find((t) => t.slug === 'carousel-5-step-framework')
+    expect(bodDeck?.pages.length).toBe(4)
+    expect(carousel?.pages.length).toBe(5)
+    expect(matchTemplateFormat(bodDeck!, '16:9')).toBe(true)
+    expect(matchTemplateFormat(carousel!, '4:5')).toBe(true)
+    expect(matchTemplateQuery(bodDeck!, 'bod 16:9 multi-page')).toBe(true)
+    expect(matchTemplateQuery(carousel!, 'carousel 4:5')).toBe(true)
+
+    // 2. Canva Styles Studio (24 style packs, 12 font sets, atomic deck restyle + shuffle)
+    expect(CURATED_STYLE_PACKS.length).toBeGreaterThanOrEqual(24)
+    expect(CURATED_FONT_SETS.length).toBeGreaterThanOrEqual(12)
+    const tEl = createTextElement({ text: 'Quarterly Review', fontSize: 56, fontFamily: 'Inter', fill: '#111111' })
+    const sEl = createShapeElement('rect', { fill: '#FF0000' })
+    const tbEl = createTableElement({ headerFill: '#FF0000' })
+    const chEl = createChartElement('bar', { series: [{ name: 'Q1', color: '#FF0000', values: [10, 20] }] })
+    useEditorStore.getState().addElementsBulk([tEl, sEl, tbEl, chEl])
+    useEditorStore.getState().addPage()
+    useEditorStore.getState().addElement(createTextElement({ text: 'Slide 2', fontSize: 48, fill: '#222222' }))
+    useEditorStore.getState().setCurrentPage(0)
+
+    const pack = CURATED_STYLE_PACKS[0]
+    const pastBefore = useEditorStore.getState().past.length
+    const touched = useEditorStore.getState().applyCuratedStyle(pack, { scope: 'deck', mode: 'all', shuffleStep: 0 })
+    expect(touched).toBe(2)
+    expect(useEditorStore.getState().past.length).toBe(pastBefore + 1)
+    expect((useEditorStore.getState().pages[0].background as { color: string }).color).toBe(pack.background)
+    expect((useEditorStore.getState().pages[0].elements.find((e) => e.id === tEl.id) as TextElement).fontFamily).toBe(pack.headingFont)
+    expect((useEditorStore.getState().pages[0].elements.find((e) => e.id === tbEl.id) as TableElement).headerFill).toBe(pack.accent)
+    expect((useEditorStore.getState().pages[0].elements.find((e) => e.id === chEl.id) as ChartElement).series[0].color).toBe(pack.accent)
+    expect(rotateStylePack(pack, 1).accent).toBe(pack.accent2)
+
+    // 3. 15 Photo Frames + SVG export parity + 18 Styled Text Lockups
+    expect(FRAME_SHAPES.length).toBe(15)
+    for (const fs of FRAME_SHAPES) {
+      const d = frameClipPathD(fs, 300, 300, 16)
+      expect(d.length).toBeGreaterThan(10)
+    }
+    const polaroid = createFrameElement('polaroid', { stroke: '#02C0CC', strokeWidth: 4, imageScale: 1.4, imageOffsetX: 12 })
+    const frameSvg = exportPageToSVG({ id: 'p-frame', background: { type: 'solid', color: '#FFFFFF' }, elements: [polaroid] }, 800, 600)
+    expect(frameSvg).toContain('stroke="#02C0CC"')
+    expect(TEXT_LOCKUPS.length).toBeGreaterThanOrEqual(18)
+
+    // 4. 20 Photo Filters + Extended Adjustments + Live Duotone
+    expect(IMAGE_FILTER_PRESETS.length).toBeGreaterThanOrEqual(20)
+    expect(DUOTONE_PRESETS.length).toBeGreaterThanOrEqual(8)
+    expect(imageHasFilters({ warmth: 20 })).toBe(true)
+    expect(imageHasFilters({ duotone: { shadow: '#081F44', highlight: '#22D3EE', intensity: 80 } })).toBe(true)
+    const buf = new Uint8ClampedArray([120, 120, 120, 255, 0, 0, 0, 0])
+    const fakeImg = { width: 2, height: 1, data: buf } as unknown as ImageData
+    applyExtendedAdjustmentsToImageData(fakeImg, { warmth: 50, highlights: 20, shadows: 10 })
+    expect(buf[0]).toBeGreaterThan(buf[2]) // warmth boosts red over blue
+    applyDuotoneToImageData(fakeImg, { shadow: '#0000FF', highlight: '#00FF00', intensity: 100 })
+    expect(buf[7]).toBe(0) // transparent pixel alpha preserved
+    expect(buf[1]).toBeGreaterThan(0) // highlight green applied
+
+    // 5. Pro QR Code payload builders (URL, WhatsApp, Wi-Fi, vCard, Email)
+    expect(buildQrPayload('url', { url: 'https://naixte.id' })).toBe('https://naixte.id')
+    expect(buildQrPayload('whatsapp', { waPhone: '+62 812-3456-7890', waMessage: 'Halo Pak' })).toBe('https://wa.me/6281234567890?text=Halo%20Pak')
+    expect(buildQrPayload('wifi', { wifiSsid: 'Cafe;Guest', wifiPass: 'secret123', wifiAuth: 'WPA' })).toBe('WIFI:T:WPA;S:Cafe\\;Guest;P:secret123;;')
+    expect(buildQrPayload('vcard', { vcardName: 'Ahmat', vcardPhone: '08123', vcardEmail: 'a@b.id' })).toContain('BEGIN:VCARD')
+    expect(buildQrPayload('email', { emailTo: 'halo@naixte.id', emailSubject: 'Order' })).toBe('mailto:halo@naixte.id?subject=Order')
   })
 })

@@ -28,18 +28,74 @@ export interface ImageFilterPreset {
   label: string
   /** one-line UI hint (title attr) */
   hint: string
+  category?: 'Natural' | 'Warm' | 'Cool' | 'Vivid' | 'B&W' | 'FX'
 }
 
-export const IMAGE_FILTER_PRESETS: readonly ImageFilterPreset[] = [
-  { id: 'none', label: 'Original', hint: 'No filter' },
-  { id: 'grayscale', label: 'Mono', hint: 'Classic black & white' },
-  { id: 'warm', label: 'Warm', hint: 'Golden-hour warmth' },
-  { id: 'cool', label: 'Cool', hint: 'Bluish shadows' },
-  { id: 'vintage', label: 'Vintage', hint: 'Faded warm print' },
-  { id: 'blur', label: 'Blur', hint: 'Soft gaussian blur' },
-  { id: 'sharpen', label: 'Sharpen', hint: 'Crisper edges' },
-  { id: 'vignette', label: 'Vignette', hint: 'Darkened corners' },
+export interface DuotonePreset {
+  id: string
+  label: string
+  shadow: string
+  highlight: string
+}
+
+export const DUOTONE_PRESETS: readonly DuotonePreset[] = [
+  { id: 'cherry', label: 'Cherry', shadow: '#2B0920', highlight: '#FF5E7E' },
+  { id: 'ocean', label: 'Ocean', shadow: '#081F44', highlight: '#22D3EE' },
+  { id: 'sunset', label: 'Sunset', shadow: '#3B0A45', highlight: '#FBBF24' },
+  { id: 'cyber', label: 'Cyber', shadow: '#140B38', highlight: '#02C0CC' },
+  { id: 'forest', label: 'Forest', shadow: '#052E16', highlight: '#6EE7B7' },
+  { id: 'amber', label: 'Amber', shadow: '#291509', highlight: '#F59E0B' },
+  { id: 'fuchsia', label: 'Fuchsia', shadow: '#1E1B4B', highlight: '#F472B6' },
+  { id: 'classic', label: 'Classic', shadow: '#0F172A', highlight: '#E2E8F0' },
 ] as const
+
+export const IMAGE_FILTER_PRESETS: readonly ImageFilterPreset[] = [
+  { id: 'none', label: 'Original', hint: 'No filter', category: 'Natural' },
+  { id: 'studio', label: 'Studio', hint: 'Balanced clean lift', category: 'Natural' },
+  { id: 'crisp', label: 'Crisp', hint: 'Clear punchy contrast', category: 'Natural' },
+  { id: 'warm', label: 'Warm', hint: 'Golden-hour warmth', category: 'Warm' },
+  { id: 'golden', label: 'Golden', hint: 'Rich sunlit amber', category: 'Warm' },
+  { id: 'solar', label: 'Solar', hint: 'Bright warm highlights', category: 'Warm' },
+  { id: 'cool', label: 'Cool', hint: 'Bluish shadows', category: 'Cool' },
+  { id: 'nordic', label: 'Nordic', hint: 'Airy cool slate', category: 'Cool' },
+  { id: 'cinematic', label: 'Cinema', hint: 'Teal shadows, warm skin', category: 'Cool' },
+  { id: 'vivid', label: 'Vivid', hint: 'Boosted color vibrancy', category: 'Vivid' },
+  { id: 'pop', label: 'Pop', hint: 'Bold social contrast', category: 'Vivid' },
+  { id: 'dreamy', label: 'Dreamy', hint: 'Soft pastel lift', category: 'Vivid' },
+  { id: 'vintage', label: 'Vintage', hint: 'Faded warm print', category: 'Warm' },
+  { id: 'retro70', label: 'Retro 70s', hint: 'Warm film amber cast', category: 'Warm' },
+  { id: 'faded', label: 'Faded', hint: 'Matte editorial blacks', category: 'Natural' },
+  { id: 'grayscale', label: 'Mono', hint: 'Classic black & white', category: 'B&W' },
+  { id: 'noir', label: 'Noir', hint: 'High-contrast monochrome', category: 'B&W' },
+  { id: 'blur', label: 'Blur', hint: 'Soft gaussian blur', category: 'FX' },
+  { id: 'sharpen', label: 'Sharpen', hint: 'Crisper edges', category: 'FX' },
+  { id: 'vignette', label: 'Vignette', hint: 'Darkened corners', category: 'FX' },
+] as const
+
+/** Parametric affine colour-grade presets (shared by pixel kernel & SVG export). */
+interface ColorGradeSpec {
+  rMul: number
+  gMul: number
+  bMul: number
+  contrast: number // multiplier around 128 (1 = neutral)
+  sat: number // 0 = mono, 1 = neutral, >1 = vivid
+  lift: number // -40..40 additive shadow lift
+}
+
+const COLOR_GRADE_PRESETS = new Map<string, ColorGradeSpec>([
+  ['studio', { rMul: 1.03, gMul: 1.02, bMul: 1.01, contrast: 1.08, sat: 1.08, lift: 6 }],
+  ['crisp', { rMul: 1.02, gMul: 1.02, bMul: 1.04, contrast: 1.22, sat: 1.12, lift: -4 }],
+  ['golden', { rMul: 1.18, gMul: 1.06, bMul: 0.82, contrast: 1.06, sat: 1.16, lift: 6 }],
+  ['solar', { rMul: 1.14, gMul: 1.08, bMul: 0.92, contrast: 1.12, sat: 1.22, lift: 14 }],
+  ['nordic', { rMul: 0.91, gMul: 0.99, bMul: 1.13, contrast: 1.05, sat: 0.82, lift: 10 }],
+  ['cinematic', { rMul: 1.06, gMul: 1.0, bMul: 1.09, contrast: 1.2, sat: 0.92, lift: -8 }],
+  ['vivid', { rMul: 1.04, gMul: 1.03, bMul: 1.04, contrast: 1.12, sat: 1.42, lift: 2 }],
+  ['pop', { rMul: 1.08, gMul: 1.02, bMul: 1.08, contrast: 1.28, sat: 1.35, lift: -2 }],
+  ['dreamy', { rMul: 1.06, gMul: 1.02, bMul: 1.08, contrast: 0.9, sat: 0.92, lift: 22 }],
+  ['retro70', { rMul: 1.16, gMul: 1.04, bMul: 0.78, contrast: 0.94, sat: 0.88, lift: 16 }],
+  ['faded', { rMul: 1.0, gMul: 1.0, bMul: 1.02, contrast: 0.86, sat: 0.78, lift: 24 }],
+  ['noir', { rMul: 1.0, gMul: 1.0, bMul: 1.0, contrast: 1.42, sat: 0, lift: -12 }],
+])
 
 const PRESET_IDS = new Set(IMAGE_FILTER_PRESETS.map((p) => p.id))
 
@@ -226,7 +282,94 @@ export function applyPresetToImageData(data: ImageData, id: string, tRaw: number
     }
     return
   }
+
+  const grade = COLOR_GRADE_PRESETS.get(id)
+  if (grade) {
+    for (let i = 0; i < px.length; i += 4) {
+      const r0 = px[i]
+      const g0 = px[i + 1]
+      const b0 = px[i + 2]
+      const lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
+      let r = lum + (r0 - lum) * grade.sat
+      let g = lum + (g0 - lum) * grade.sat
+      let b = lum + (b0 - lum) * grade.sat
+      r = (r * grade.rMul - 128) * grade.contrast + 128 + grade.lift
+      g = (g * grade.gMul - 128) * grade.contrast + 128 + grade.lift
+      b = (b * grade.bMul - 128) * grade.contrast + 128 + grade.lift
+      px[i] = clamp255(lerp(r0, r, t))
+      px[i + 1] = clamp255(lerp(g0, g, t))
+      px[i + 2] = clamp255(lerp(b0, b, t))
+    }
+    return
+  }
   // unknown id: no-op (readers validate; this is the last line of defense)
+}
+
+/** Extended non-destructive photo adjustments: warmth, highlights, shadows, blur, vignette. */
+export function applyExtendedAdjustmentsToImageData(
+  data: ImageData,
+  opts: { warmth?: number; highlights?: number; shadows?: number; blurAmount?: number; vignetteAmount?: number }
+): void {
+  const warmth = Number.isFinite(opts.warmth) ? Math.max(-100, Math.min(100, opts.warmth!)) : 0
+  const highlights = Number.isFinite(opts.highlights) ? Math.max(-100, Math.min(100, opts.highlights!)) : 0
+  const shadows = Number.isFinite(opts.shadows) ? Math.max(-100, Math.min(100, opts.shadows!)) : 0
+  const blurAmount = Number.isFinite(opts.blurAmount) ? Math.max(0, Math.min(100, opts.blurAmount!)) : 0
+  const vignetteAmount = Number.isFinite(opts.vignetteAmount) ? Math.max(0, Math.min(100, opts.vignetteAmount!)) : 0
+
+  const px = data.data
+  if (warmth !== 0 || highlights !== 0 || shadows !== 0) {
+    const wShift = (warmth / 100) * 32
+    const hiShift = (highlights / 100) * 60
+    const shShift = (shadows / 100) * 60
+    for (let i = 0; i < px.length; i += 4) {
+      let r = px[i] + wShift
+      let g = px[i + 1] + wShift * 0.18
+      let b = px[i + 2] - wShift
+      if (highlights !== 0 || shadows !== 0) {
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+        const hiMask = lum > 0.5 ? (lum - 0.5) * 2 : 0
+        const shMask = lum < 0.5 ? (0.5 - lum) * 2 : 0
+        const delta = hiMask * hiShift + shMask * shShift
+        r += delta
+        g += delta
+        b += delta
+      }
+      px[i] = clamp255(r)
+      px[i + 1] = clamp255(g)
+      px[i + 2] = clamp255(b)
+    }
+  }
+
+  if (blurAmount > 0) {
+    applyPresetToImageData(data, 'blur', blurAmount / 100)
+  }
+  if (vignetteAmount > 0) {
+    applyPresetToImageData(data, 'vignette', vignetteAmount / 100)
+  }
+}
+
+/** Live non-destructive 2-color Duotone pixel mapper (luminance → shadow..highlight). */
+export function applyDuotoneToImageData(
+  data: ImageData,
+  duotone: { shadow: string; highlight: string; intensity?: number } | null | undefined
+): void {
+  if (!duotone) return
+  const sRgb = parseTintHex(duotone.shadow)
+  const hRgb = parseTintHex(duotone.highlight)
+  if (!sRgb || !hRgb) return
+  const t = clampFilterIntensity(duotone.intensity ?? 100) / 100
+  if (t <= 0) return
+  const px = data.data
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] === 0) continue
+    const lum = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / 255
+    const dr = sRgb[0] + (hRgb[0] - sRgb[0]) * lum
+    const dg = sRgb[1] + (hRgb[1] - sRgb[1]) * lum
+    const db = sRgb[2] + (hRgb[2] - sRgb[2]) * lum
+    px[i] = clamp255(lerp(px[i], dr, t))
+    px[i + 1] = clamp255(lerp(px[i + 1], dg, t))
+    px[i + 2] = clamp255(lerp(px[i + 2], db, t))
+  }
 }
 
 /** one axis of an in-place box blur (edge clamp = duplicate) */
@@ -321,31 +464,42 @@ export interface FilterElementLike {
   brightness?: number
   contrast?: number
   saturation?: number
+  warmth?: number
+  highlights?: number
+  shadows?: number
+  blurAmount?: number
+  vignetteAmount?: number
+  duotone?: { shadow: string; highlight: string; intensity?: number } | null
   filter?: string
   filterIntensity?: number
   tintColor?: string | null
   tintOpacity?: number
 }
 
-/** true when ANY filter/adjustment/tint would change pixels (skip work otherwise) */
+/** true when ANY filter/adjustment/tint/duotone would change pixels (skip work otherwise) */
 export function imageHasFilters(el: FilterElementLike): boolean {
   const preset = isImageFilterId(el.filter) ? el.filter : 'none'
   const t = clampFilterIntensity(el.filterIntensity) / 100
   const hasTint = parseTintHex(el.tintColor) !== null && clampTintOpacity(el.tintOpacity) > 0
+  const hasDuotone = Boolean(el.duotone && parseTintHex(el.duotone.shadow) && parseTintHex(el.duotone.highlight) && clampFilterIntensity(el.duotone.intensity ?? 100) > 0)
   return (
     (el.brightness ?? 0) !== 0 ||
     (el.contrast ?? 0) !== 0 ||
     (el.saturation ?? 0) !== 0 ||
+    (el.warmth ?? 0) !== 0 ||
+    (el.highlights ?? 0) !== 0 ||
+    (el.shadows ?? 0) !== 0 ||
+    (el.blurAmount ?? 0) > 0 ||
+    (el.vignetteAmount ?? 0) > 0 ||
     (preset !== 'none' && t > 0) ||
+    hasDuotone ||
     hasTint
   )
 }
 
 /**
  * Draw `source` to a canvas of `w`×`h` with the element's adjustments +
- * preset + tint applied — the pixel-exact twin of the editor's Konva output.
- * Results are memoized per (source, params, size) so per-page rebuilds
- * in the video exporter don't re-bake pixels.
+ * preset + duotone + tint applied — the pixel-exact twin of the editor's Konva output.
  */
 export function renderFilteredCanvas(
   el: FilterElementLike,
@@ -356,7 +510,9 @@ export function renderFilteredCanvas(
   const preset = isImageFilterId(el.filter) ? el.filter : 'none'
   const intensity = clampFilterIntensity(el.filterIntensity)
   const tintKey = el.tintColor ? `${el.tintColor}@${Math.round(clampTintOpacity(el.tintOpacity) * 100)}` : ''
-  const key = `${w}x${h}|${el.brightness ?? 0}|${el.contrast ?? 0}|${el.saturation ?? 0}|${preset}|${intensity}|${tintKey}`
+  const duoKey = el.duotone ? `${el.duotone.shadow}:${el.duotone.highlight}@${clampFilterIntensity(el.duotone.intensity ?? 100)}` : ''
+  const extKey = `${el.warmth ?? 0}|${el.highlights ?? 0}|${el.shadows ?? 0}|${el.blurAmount ?? 0}|${el.vignetteAmount ?? 0}`
+  const key = `${w}x${h}|${el.brightness ?? 0}|${el.contrast ?? 0}|${el.saturation ?? 0}|${extKey}|${preset}|${intensity}|${duoKey}|${tintKey}`
   let bySize = filteredCache.get(source)
   if (!bySize) {
     bySize = new Map()
@@ -374,7 +530,15 @@ export function renderFilteredCanvas(
   if (imageHasFilters(el)) {
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height)
     applyAdjustmentsToImageData(data, el.brightness ?? 0, el.contrast ?? 0, el.saturation ?? 0)
+    applyExtendedAdjustmentsToImageData(data, {
+      warmth: el.warmth,
+      highlights: el.highlights,
+      shadows: el.shadows,
+      blurAmount: el.blurAmount,
+      vignetteAmount: el.vignetteAmount,
+    })
     applyPresetToImageData(data, preset, intensity / 100)
+    applyDuotoneToImageData(data, el.duotone)
     applyTintToImageData(data, el.tintColor, el.tintOpacity)
     ctx.putImageData(data, 0, 0)
   }
@@ -523,6 +687,32 @@ export function svgImageFilterParts(
     const center = round(1 + 4 * 0.9 * t)
     primitives.push(
       `    <feConvolveMatrix order="3" preserveAlpha="true" edgeMode="duplicate" divisor="1" kernel="0 ${-k} 0 ${-k} ${center} ${-k} 0 ${-k} 0" />`
+    )
+  } else if (COLOR_GRADE_PRESETS.has(preset)) {
+    const g = COLOR_GRADE_PRESETS.get(preset)!
+    const k = 1 - t
+    const sat = 1 + (g.sat - 1) * t
+    const sr = 0.299 * (1 - sat)
+    const sg = 0.587 * (1 - sat)
+    const sb = 0.114 * (1 - sat)
+    const mr = k + g.rMul * t
+    const mg = k + g.gMul * t
+    const mb = k + g.bMul * t
+    const m = [
+      round((sr + sat) * mr), round(sg * mr), round(sb * mr), 0, 0,
+      round(sr * mg), round((sg + sat) * mg), round(sb * mg), 0, 0,
+      round(sr * mb), round(sg * mb), round((sb + sat) * mb), 0, 0,
+      0, 0, 0, 1, 0,
+    ]
+    primitives.push(`    <feColorMatrix type="matrix" values="${m.join(' ')}" />`)
+    const slope = 1 + (g.contrast - 1) * t
+    const intercept = 0.5 * (1 - slope) + (g.lift * t) / 255
+    primitives.push(
+      `    <feComponentTransfer>\n` +
+        ['R', 'G', 'B']
+          .map((ch) => `      <feFunc${ch} type="linear" slope="${round(slope)}" intercept="${round(intercept)}" />`)
+          .join('\n') +
+        `\n    </feComponentTransfer>`
     )
   }
 

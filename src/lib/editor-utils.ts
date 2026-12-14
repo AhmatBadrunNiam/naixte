@@ -59,6 +59,212 @@ export const FONT_STYLES: {
   },
 ]
 
+export interface StyledTextLockup {
+  id: string
+  name: string
+  category: 'Promo' | 'Editorial' | 'Social' | 'Business'
+  previewBg: string
+  lines: Array<{
+    text: string
+    fontFamily: string
+    fontSize: number
+    bold?: boolean
+    italic?: boolean
+    uppercase?: boolean
+    letterSpacing?: number
+    fill: string
+    effect?: import('./types').TextEffect
+    effectColor?: string
+    effectBackground?: string
+    curve?: number
+    align?: 'left' | 'center' | 'right'
+  }>
+}
+
+/** 18 Canva-style pre-styled text lockups (insert cleanly stacked & grouped) */
+export const TEXT_LOCKUPS: StyledTextLockup[] = [
+  {
+    id: 'neon-glow',
+    name: 'Neon Nights',
+    category: 'Social',
+    previewBg: '#09090B',
+    lines: [
+      { text: 'GLOW UP', fontFamily: 'Outfit', fontSize: 82, bold: true, uppercase: true, letterSpacing: 6, fill: '#22D3EE', effect: 'neon', effectColor: '#02C0CC', align: 'center' },
+      { text: 'MIDNIGHT COLLECTION', fontFamily: 'DM Mono', fontSize: 22, bold: true, uppercase: true, letterSpacing: 5, fill: '#E2E8F0', align: 'center' },
+    ],
+  },
+  {
+    id: 'flash-sale-badge',
+    name: 'Flash Sale',
+    category: 'Promo',
+    previewBg: '#7F1D1D',
+    lines: [
+      { text: 'FLASH SALE', fontFamily: 'Bebas Neue', fontSize: 96, bold: true, letterSpacing: 4, fill: '#FFFFFF', effect: 'shadow', effectColor: '#000000', align: 'center' },
+      { text: 'UP TO 50% OFF TODAY', fontFamily: 'Space Grotesk', fontSize: 24, bold: true, fill: '#0F172A', effect: 'background', effectBackground: '#FACC15', align: 'center' },
+    ],
+  },
+  {
+    id: 'luxury-editorial',
+    name: 'Luxury Serif',
+    category: 'Editorial',
+    previewBg: '#FAF7F2',
+    lines: [
+      { text: 'NEW SEASON', fontFamily: 'DM Mono', fontSize: 18, bold: true, letterSpacing: 6, fill: '#B45309', align: 'center' },
+      { text: 'Timeless Craft', fontFamily: 'Playfair Display', fontSize: 78, bold: true, italic: true, fill: '#1C1917', align: 'center' },
+    ],
+  },
+  {
+    id: 'retro-splice',
+    name: 'Retro Pop',
+    category: 'Social',
+    previewBg: '#1E1B4B',
+    lines: [
+      { text: 'BIG ENERGY', fontFamily: 'Archivo Black', fontSize: 74, bold: true, fill: '#FDE047', effect: 'splice', effectColor: '#EC4899', align: 'center' },
+      { text: 'SUMMER EDITION 2026', fontFamily: 'Poppins', fontSize: 22, bold: true, letterSpacing: 4, fill: '#FFFFFF', align: 'center' },
+    ],
+  },
+  {
+    id: 'kpi-callout',
+    name: 'KPI Callout',
+    category: 'Business',
+    previewBg: '#0F172A',
+    lines: [
+      { text: '+148%', fontFamily: 'Space Grotesk', fontSize: 96, bold: true, fill: '#02C0CC', align: 'left' },
+      { text: 'Year-over-year net revenue growth', fontFamily: 'Inter', fontSize: 26, fill: '#CBD5E1', align: 'left' },
+    ],
+  },
+  {
+    id: 'executive-rupiah',
+    name: 'Rupiah Stat',
+    category: 'Business',
+    previewBg: '#064E3B',
+    lines: [
+      { text: 'Rp 14,8 M', fontFamily: 'Outfit', fontSize: 88, bold: true, fill: '#FFFFFF', align: 'left' },
+      { text: 'Pendapatan Konsolidasi Q4 · +18,4% YoY', fontFamily: 'DM Sans', fontSize: 24, bold: true, fill: '#6EE7B7', align: 'left' },
+    ],
+  },
+  {
+    id: 'hollow-outline',
+    name: 'Hollow Poster',
+    category: 'Social',
+    previewBg: '#18181B',
+    lines: [
+      { text: 'CREATE', fontFamily: 'Montserrat', fontSize: 92, bold: true, letterSpacing: 6, fill: '#FFFFFF', effect: 'hollow', effectColor: '#FFFFFF', align: 'center' },
+      { text: 'WITHOUT LIMITS', fontFamily: 'Montserrat', fontSize: 32, bold: true, letterSpacing: 8, fill: '#02C0CC', align: 'center' },
+    ],
+  },
+  {
+    id: 'curved-emblem',
+    name: 'Curved Stamp',
+    category: 'Editorial',
+    previewBg: '#FFFBEB',
+    lines: [
+      { text: 'HANDCRAFTED QUALITY', fontFamily: 'Cinzel', fontSize: 34, bold: true, letterSpacing: 4, fill: '#92400E', curve: 65, align: 'center' },
+      { text: 'EST. 2026', fontFamily: 'DM Mono', fontSize: 22, bold: true, letterSpacing: 5, fill: '#1C1917', align: 'center' },
+    ],
+  },
+  {
+    id: 'glitch-cyber',
+    name: 'Cyber Glitch',
+    category: 'Social',
+    previewBg: '#09090B',
+    lines: [
+      { text: 'NEXT LEVEL', fontFamily: 'Space Grotesk', fontSize: 80, bold: true, uppercase: true, fill: '#FFFFFF', effect: 'echo', effectColor: '#EC4899', align: 'center' },
+      { text: 'LIVE STREAM TONIGHT', fontFamily: 'DM Mono', fontSize: 22, bold: true, letterSpacing: 4, fill: '#22D3EE', align: 'center' },
+    ],
+  },
+  {
+    id: 'pill-announcement',
+    name: 'Promo Pill',
+    category: 'Promo',
+    previewBg: '#FFFFFF',
+    lines: [
+      { text: 'LIMITED OFFER', fontFamily: 'DM Mono', fontSize: 22, bold: true, letterSpacing: 3, fill: '#FFFFFF', effect: 'background', effectBackground: '#7630D7', align: 'center' },
+      { text: 'Save 30% Annual', fontFamily: 'Outfit', fontSize: 64, bold: true, fill: '#0F172A', align: 'center' },
+    ],
+  },
+  {
+    id: 'quote-editorial',
+    name: 'Quote Lockup',
+    category: 'Editorial',
+    previewBg: '#F8FAFC',
+    lines: [
+      { text: '“Clarity is the ultimate luxury.”', fontFamily: 'Playfair Display', fontSize: 52, italic: true, fill: '#0F172A', align: 'center' },
+      { text: '— DESIGN MANIFESTO 2026', fontFamily: 'DM Mono', fontSize: 18, bold: true, letterSpacing: 4, fill: '#64748B', align: 'center' },
+    ],
+  },
+  {
+    id: 'echo-wave',
+    name: 'Echo Depth',
+    category: 'Social',
+    previewBg: '#1E293B',
+    lines: [
+      { text: 'LAUNCH DAY', fontFamily: 'Bebas Neue', fontSize: 92, bold: true, letterSpacing: 4, fill: '#38BDF8', effect: 'echo', effectColor: '#0284C7', align: 'center' },
+      { text: 'DOORS OPEN 09:00 WIB', fontFamily: 'Inter', fontSize: 24, bold: true, letterSpacing: 3, fill: '#FFFFFF', align: 'center' },
+    ],
+  },
+  {
+    id: 'script-welcome',
+    name: 'Script Greeting',
+    category: 'Editorial',
+    previewBg: '#FFF1F2',
+    lines: [
+      { text: 'Thank You', fontFamily: 'Great Vibes', fontSize: 92, fill: '#9F1239', align: 'center' },
+      { text: 'FOR JOINING OUR JOURNEY', fontFamily: 'Cinzel', fontSize: 22, bold: true, letterSpacing: 5, fill: '#44403C', align: 'center' },
+    ],
+  },
+  {
+    id: 'podcast-title',
+    name: 'Podcast Title',
+    category: 'Social',
+    previewBg: '#111827',
+    lines: [
+      { text: 'EPISODE 42', fontFamily: 'DM Mono', fontSize: 20, bold: true, letterSpacing: 4, fill: '#0F172A', effect: 'background', effectBackground: '#F59E0B', align: 'left' },
+      { text: 'Building Profitable Teams', fontFamily: 'Outfit', fontSize: 64, bold: true, fill: '#FFFFFF', align: 'left' },
+    ],
+  },
+  {
+    id: 'diskon-id',
+    name: 'Diskon Gajian',
+    category: 'Promo',
+    previewBg: '#052E16',
+    lines: [
+      { text: 'DISKON GAJIAN', fontFamily: 'Outfit', fontSize: 74, bold: true, fill: '#FDE047', effect: 'shadow', effectColor: '#000000', align: 'center' },
+      { text: 'Cashback Hingga Rp 100.000', fontFamily: 'Poppins', fontSize: 28, bold: true, fill: '#FFFFFF', align: 'center' },
+    ],
+  },
+  {
+    id: 'outline-bold',
+    name: 'Outlined Punch',
+    category: 'Promo',
+    previewBg: '#FEF3C7',
+    lines: [
+      { text: 'NEW ARRIVAL', fontFamily: 'Archivo Black', fontSize: 72, bold: true, fill: '#EA580C', effect: 'outline', effectColor: '#1C1917', align: 'center' },
+      { text: 'Shop the spring drop now', fontFamily: 'DM Sans', fontSize: 26, bold: true, fill: '#292524', align: 'center' },
+    ],
+  },
+  {
+    id: 'section-divider',
+    name: 'Deck Section',
+    category: 'Business',
+    previewBg: '#0B132B',
+    lines: [
+      { text: '01 · EXECUTIVE SUMMARY', fontFamily: 'DM Mono', fontSize: 20, bold: true, letterSpacing: 4, fill: '#02C0CC', align: 'left' },
+      { text: 'Strategic Growth Priorities', fontFamily: 'Outfit', fontSize: 68, bold: true, fill: '#FFFFFF', align: 'left' },
+    ],
+  },
+  {
+    id: 'handwritten-note',
+    name: 'Casual Note',
+    category: 'Editorial',
+    previewBg: '#F0FDF4',
+    lines: [
+      { text: 'Pro Tip!', fontFamily: 'Caveat', fontSize: 82, bold: true, fill: '#059669', align: 'center' },
+      { text: 'Save this slide for your next meeting', fontFamily: 'Poppins', fontSize: 24, fill: '#1F2937', align: 'center' },
+    ],
+  },
+]
+
 // ── Color palettes ───────────────────────────────────────────
 
 export const BRAND = {

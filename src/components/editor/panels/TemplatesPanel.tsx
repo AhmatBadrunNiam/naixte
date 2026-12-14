@@ -1,13 +1,16 @@
 'use client'
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Search, Sparkles, Clock, X, Check, Gem, BadgeCheck, BookMarked, Trash2, Braces } from 'lucide-react'
-import { TEMPLATES, type TemplateDef } from '@/lib/templates'
+import { Search, Sparkles, Clock, X, Check, Gem, BadgeCheck, BookMarked, Trash2, Braces, Palette, Type, Layers, Shuffle, SlidersHorizontal } from 'lucide-react'
+import { TEMPLATES, BASE_TEMPLATES, type TemplateDef } from '@/lib/templates'
+import { isVariantSlug, matchTemplateFormat, matchTemplateQuery, type TemplateFormatFilter } from '@/lib/templates/helpers'
 import { fillTemplateFields } from '@/lib/templates/fields'
+import { CURATED_STYLE_PACKS, CURATED_FONT_SETS, type CuratedStylePack } from '@/lib/canva-styles'
 import { useEditorStore } from '@/store/editor-store'
 import { DesignPreview } from '@/components/design-preview'
 import { ensureDocumentFonts } from '@/lib/fonts/loader'
 import { cn } from '@/lib/utils'
+import { toast } from '@/hooks/use-toast'
 import { TEMPLATE_CATEGORIES, type PageData } from '@/lib/types'
 import { NaixteTemplateDetail, safeInsertTemplatePages } from '@/naixte/components/NaixteTemplateDetail'
 import { NaixteDbTemplatesSection } from '@/naixte/components/NaixteDbTemplatesSection'
@@ -24,10 +27,31 @@ interface UserTemplateRecord {
   createdAt: string
 }
 
+const FORMAT_CHIPS: { id: TemplateFormatFilter; label: string }[] = [
+  { id: 'all', label: 'All sizes' },
+  { id: 'fit', label: 'Fits canvas' },
+  { id: '16:9', label: '16:9' },
+  { id: '1:1', label: '1:1' },
+  { id: '4:5', label: '4:5' },
+  { id: '9:16', label: '9:16' },
+  { id: 'a4', label: 'A4' },
+]
+
 export function TemplatesPanel() {
   const applyTemplate = useEditorStore((s) => s.applyTemplate)
+  const applyCuratedStyle = useEditorStore((s) => s.applyCuratedStyle)
   const pages = useEditorStore((s) => s.pages)
+  const canvasWidth = useEditorStore((s) => s.width)
+  const canvasHeight = useEditorStore((s) => s.height)
+  const readOnly = useEditorStore((s) => s.readOnly)
+  const [panelTab, setPanelTab] = useState<'templates' | 'styles'>('templates')
+  const [styleTab, setStyleTab] = useState<'all' | 'colors' | 'fonts'>('all')
+  const [activeStyle, setActiveStyle] = useState<{ id: string; step: number } | null>(null)
   const [category, setCategory] = useState('all')
+  const [format, setFormat] = useState<TemplateFormatFilter>('all')
+  const [multiPageOnly, setMultiPageOnly] = useState(false)
+  const [smartOnly, setSmartOnly] = useState(false)
+  const [showVariants, setShowVariants] = useState(false)
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [preview, setPreview] = useState<TemplateDef | null>(null)
@@ -47,24 +71,47 @@ export function TemplatesPanel() {
 
   // brief skeleton on first open (canva templates load with skeletons)
   useEffect(() => {
-    const t = setTimeout(() => setLoading(false), 350)
+    const t = setTimeout(() => setLoading(false), 260)
     return () => clearTimeout(t)
   }, [])
 
   const list = useMemo(
     () =>
-      TEMPLATES.filter((t) => {
-        const inCat = category === 'all' || t.category === category
-        const q = query.trim().toLowerCase()
-        const inQuery = !q || t.name.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)
-        return inCat && inQuery
+      (showVariants ? TEMPLATES : BASE_TEMPLATES).filter((t) => {
+        if (!showVariants && isVariantSlug(t.slug)) return false
+        if (category !== 'all' && t.category !== category) return false
+        if (!matchTemplateFormat(t, format, { width: canvasWidth, height: canvasHeight })) return false
+        if (multiPageOnly && t.pages.length <= 1) return false
+        if (smartOnly && !t.fields?.length) return false
+        return matchTemplateQuery(t, query)
       }),
-    [category, query]
+    [category, format, canvasWidth, canvasHeight, multiPageOnly, smartOnly, showVariants, query]
   )
 
-  const recommended = useMemo(() => TEMPLATES.slice(0, 4), [])
+  const recommended = useMemo(() => BASE_TEMPLATES.filter((t) => t.pages.length > 1 || t.badge === 'premium').slice(0, 6), [])
   const premiumList = useMemo(() => list.filter((t) => t.badge === 'premium'), [list])
-  const hasPremiumSection = !query && category === 'all'
+  const hasFiltersActive = Boolean(query.trim()) || category !== 'all' || format !== 'all' || multiPageOnly || smartOnly || showVariants
+  const hasPremiumSection = !hasFiltersActive
+
+  const handleStylePick = (pack: CuratedStylePack, mode: 'all' | 'colors' | 'fonts', scope: 'page' | 'deck' = 'page') => {
+    if (readOnly) return
+    const nextStep = scope === 'page' && mode !== 'fonts' && activeStyle?.id === pack.id ? (activeStyle.step + 1) % 4 : 0
+    const touched = applyCuratedStyle(pack, { scope, mode, shuffleStep: nextStep })
+    setActiveStyle({ id: pack.id, step: nextStep })
+    if (!touched) {
+      toast({ title: `Style "${pack.name}" already matches this page` })
+      return
+    }
+    toast({
+      title:
+        scope === 'deck'
+          ? `Applied "${pack.name}" to ${touched} slides`
+          : nextStep > 0
+            ? `Shuffled "${pack.name}" palette`
+            : `Applied "${pack.name}"`,
+      description: 'Press Ctrl+Z to undo.',
+    })
+  }
 
   const designHasContent = pages.some((p) => p.elements.length > 0)
 
@@ -124,44 +171,246 @@ export function TemplatesPanel() {
     <div className="flex flex-col h-full bg-[#16181D] text-[#EDEEF2]">
       <div className="px-4 pt-4 pb-3 border-b border-white/[0.07] shrink-0">
         <div className="flex items-center justify-between">
-          <h3 className="font-bold text-sm">Templates</h3>
-          {/* v0.7: the promise — every template, free forever */}
+          <h3 className="font-bold text-sm">Design</h3>
           <span className="flex items-center gap-1 text-[10px] font-bold text-[#00E5A0] bg-[#00E5A0]/10 border border-[#00E5A0]/25 rounded-full px-2 py-0.5">
-            <BadgeCheck size={11} /> 100% free forever
+            <BadgeCheck size={11} /> {TEMPLATES.length} free
           </span>
         </div>
-        <div className="flex items-center gap-2 h-9 rounded-lg bg-white/[0.06] border border-white/10 px-2.5 mt-2.5">
-          <Search size={13} className="text-white/40 shrink-0" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="bg-transparent outline-none text-[12px] text-white w-full placeholder:text-white/35"
-            placeholder="Search templates"
-            aria-label="Search templates"
-          />
-          {query && (
-            <button onClick={() => setQuery('')} aria-label="Clear search" className="text-white/40 hover:text-white">
-              <X size={12} />
+
+        {/* Canva-style Templates | Styles top tab switcher */}
+        <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-lg bg-white/[0.05] p-0.5 border border-white/[0.07]">
+          <button
+            onClick={() => setPanelTab('templates')}
+            className={cn(
+              'h-7 rounded-md text-[11.5px] font-semibold transition-colors cursor-pointer',
+              panelTab === 'templates' ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white'
+            )}
+          >
+            Templates ({list.length})
+          </button>
+          <button
+            onClick={() => setPanelTab('styles')}
+            className={cn(
+              'h-7 rounded-md text-[11.5px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1',
+              panelTab === 'styles' ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white'
+            )}
+          >
+            <Palette size={12} /> Styles ({CURATED_STYLE_PACKS.length})
+          </button>
+        </div>
+
+        {panelTab === 'templates' ? (
+          <>
+            <div className="flex items-center gap-2 h-9 rounded-lg bg-white/[0.06] border border-white/10 px-2.5 mt-2.5">
+              <Search size={13} className="text-white/40 shrink-0" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="bg-transparent outline-none text-[12px] text-white w-full placeholder:text-white/35"
+                placeholder="Search carousel, BOD, 16:9, A4, invoice..."
+                aria-label="Search templates"
+              />
+              {query && (
+                <button onClick={() => setQuery('')} aria-label="Clear search" className="text-white/40 hover:text-white">
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            {/* Category chips */}
+            <div className="cv-tabscroll -mx-4 mt-2.5 flex gap-1.5 overflow-x-auto px-4">
+              {[{ id: 'all', label: 'All' }, ...TEMPLATE_CATEGORIES.map((c) => ({ id: c.id, label: c.label }))].map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setCategory(c.id)}
+                  className={cn(
+                    'shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium border transition-colors cursor-pointer',
+                    category === c.id ? 'bg-[#7630D7] text-white border-transparent' : 'border-white/12 text-white/60 hover:border-white/30 hover:text-white'
+                  )}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            {/* Aspect-ratio & format filter chips */}
+            <div className="cv-tabscroll -mx-4 mt-2 flex gap-1 overflow-x-auto px-4">
+              {FORMAT_CHIPS.map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => setFormat(f.id)}
+                  className={cn(
+                    'shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                    format === f.id ? 'bg-[#02C0CC]/20 text-[#67E8F9] border-[#02C0CC]/50' : 'border-white/10 text-white/50 hover:text-white'
+                  )}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            {/* Quick facet pills: Multi-page, Smart fields, Originals vs All Variants */}
+            <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+              <button
+                onClick={() => setMultiPageOnly((v) => !v)}
+                className={cn(
+                  'rounded-md px-2 py-0.5 text-[10px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1',
+                  multiPageOnly ? 'bg-[#7630D7]/25 border-[#7630D7] text-purple-200' : 'border-white/10 text-white/50 hover:text-white'
+                )}
+              >
+                <Layers size={10} /> Multi-page
+              </button>
+              <button
+                onClick={() => setSmartOnly((v) => !v)}
+                className={cn(
+                  'rounded-md px-2 py-0.5 text-[10px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1',
+                  smartOnly ? 'bg-[#02C0CC]/20 border-[#02C0CC]/50 text-[#67E8F9]' : 'border-white/10 text-white/50 hover:text-white'
+                )}
+              >
+                <Braces size={10} /> Smart fields
+              </button>
+              <button
+                onClick={() => setShowVariants((v) => !v)}
+                className={cn(
+                  'ml-auto rounded-md px-2 py-0.5 text-[10px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1',
+                  showVariants ? 'bg-amber-500/20 border-amber-400/50 text-amber-200' : 'border-white/10 text-white/50 hover:text-white'
+                )}
+                title="Show computed Aurora colourway and Ink typography variants"
+              >
+                <SlidersHorizontal size={10} /> {showVariants ? `All ${TEMPLATES.length}` : 'Originals'}
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="mt-2.5 grid grid-cols-3 gap-1">
+            {(
+              [
+                { id: 'all', label: 'Combos' },
+                { id: 'colors', label: 'Palettes' },
+                { id: 'fonts', label: 'Font sets' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setStyleTab(t.id)}
+                className={cn(
+                  'h-7 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer',
+                  styleTab === t.id ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white' : 'border-white/10 text-white/55 hover:text-white'
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {panelTab === 'styles' ? (
+        <div className="flex-1 overflow-y-auto cv-scroll-dark p-4 space-y-3">
+          <div className="flex items-center justify-between text-[11px] text-white/50">
+            <span>{styleTab === 'fonts' ? 'Click any pairing to update typography' : 'Click a style; click again to shuffle'}</span>
+            {activeStyle && pages.length > 1 && (
+              <button
+                disabled={readOnly}
+                onClick={() => {
+                  const pack = CURATED_STYLE_PACKS.find((p) => p.id === activeStyle.id)
+                  if (pack) handleStylePick(pack, styleTab, 'deck')
+                }}
+                className="text-[#67E8F9] hover:text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <Layers size={11} /> All {pages.length} slides
+              </button>
+            )}
+          </div>
+
+          {styleTab === 'fonts' ? (
+            <div className="space-y-2">
+              {CURATED_FONT_SETS.map((fs) => {
+                const synthPack: CuratedStylePack = {
+                  ...CURATED_STYLE_PACKS[0],
+                  id: `font:${fs.id}`,
+                  name: fs.name,
+                  headingFont: fs.headingFont,
+                  bodyFont: fs.bodyFont,
+                }
+                const isSelected = activeStyle?.id === synthPack.id
+                return (
+                  <button
+                    key={fs.id}
+                    disabled={readOnly}
+                    onClick={() => handleStylePick(synthPack, 'fonts', 'page')}
+                    className={cn(
+                      'w-full rounded-xl border p-3 text-left transition-all cursor-pointer disabled:opacity-40',
+                      isSelected ? 'border-[#02C0CC] bg-[#02C0CC]/10' : 'border-white/10 bg-white/[0.03] hover:border-[#7630D7]'
+                    )}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-[#02C0CC]">{fs.mood}</span>
+                      <Type size={12} className="text-white/40" />
+                    </div>
+                    <div className="mt-1 text-[16px] font-bold text-white leading-tight" style={{ fontFamily: fs.headingFont }}>
+                      {fs.name}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-white/60" style={{ fontFamily: fs.bodyFont }}>
+                      {fs.headingFont} + {fs.bodyFont}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5">
+              {CURATED_STYLE_PACKS.map((pack) => {
+                const isSelected = activeStyle?.id === pack.id
+                return (
+                  <button
+                    key={pack.id}
+                    disabled={readOnly}
+                    onClick={() => handleStylePick(pack, styleTab, 'page')}
+                    className={cn(
+                      'rounded-xl border p-2 text-left transition-all cursor-pointer disabled:opacity-40',
+                      isSelected ? 'border-[#02C0CC] bg-[#02C0CC]/10' : 'border-white/10 bg-white/[0.03] hover:border-[#7630D7]'
+                    )}
+                  >
+                    {styleTab === 'all' && (
+                      <div className="rounded-lg p-2 mb-2 border border-white/10" style={{ background: pack.background }}>
+                        <div className="text-[13px] font-bold truncate leading-tight" style={{ color: pack.ink, fontFamily: pack.headingFont }}>
+                          Aa {pack.name.split(' ')[0]}
+                        </div>
+                        <div className="text-[10px] truncate mt-0.5" style={{ color: pack.accent, fontFamily: pack.bodyFont }}>
+                          {pack.mood} style
+                        </div>
+                      </div>
+                    )}
+                    <div className="flex h-6 w-full overflow-hidden rounded-md border border-white/10">
+                      {[pack.background, pack.surface, pack.accent, pack.accent2, pack.ink].map((c, idx) => (
+                        <span key={idx} className="flex-1 h-full" style={{ background: c }} />
+                      ))}
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-semibold text-white/90 truncate">{pack.name}</span>
+                      {isSelected && <Shuffle size={10} className="text-[#02C0CC] shrink-0" />}
+                    </div>
+                    <div className="text-[9.5px] text-white/45 truncate">
+                      {styleTab === 'colors' ? pack.mood : `${pack.headingFont} · ${pack.bodyFont}`}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {activeStyle && pages.length > 1 && (
+            <button
+              disabled={readOnly}
+              onClick={() => {
+                const pack = CURATED_STYLE_PACKS.find((p) => p.id === activeStyle.id)
+                if (pack) handleStylePick(pack, styleTab, 'deck')
+              }}
+              className="w-full h-9 rounded-xl border border-[#02C0CC]/35 bg-[#02C0CC]/10 hover:bg-[#02C0CC]/20 text-[#67E8F9] text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <Layers size={13} /> Apply style to all {pages.length} slides
             </button>
           )}
         </div>
-        {/* v0.11.3: single-row swipeable chips — full-bleed scroll under the panel padding */}
-        <div className="cv-tabscroll -mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4">
-          {[{ id: 'all', label: 'All' }, ...TEMPLATE_CATEGORIES.map((c) => ({ id: c.id, label: c.label }))].map((c) => (
-            <button
-              key={c.id}
-              onClick={() => setCategory(c.id)}
-              className={cn(
-                'shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium border transition-colors',
-                category === c.id ? 'bg-[#7630D7] text-white border-transparent' : 'border-white/12 text-white/60 hover:border-white/30 hover:text-white'
-              )}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
+      ) : (
       <div className="flex-1 overflow-y-auto cv-scroll-dark p-4">
         {loading ? (
           <div className="grid grid-cols-2 gap-3">
@@ -247,6 +496,7 @@ export function TemplatesPanel() {
           </>
         )}
       </div>
+      )}
 
       {/* v0.17 (Wave 2): smart-template fill dialog */}
       {fillTarget && fillTarget.fields && (

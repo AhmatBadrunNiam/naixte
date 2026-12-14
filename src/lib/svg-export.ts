@@ -32,7 +32,7 @@ import type {
 import { svgImageFilterParts } from '@/lib/image-filters'
 import { computePowerClipImageRect } from '@/lib/canva-power-ops'
 import { chartPrimitives } from '@/lib/chart-geometry'
-import { arcForCurve, embedLayout, frameClipPathD, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
+import { arcForCurve, embedLayout, frameAperture, frameClipPathD, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
 import { layoutRichLines, normalizeSpans } from '@/lib/rich-text'
 import { capGeometry, resolveConnectorGeometry, strokeDashArray } from '@/lib/connectors'
 import type { PluginElement } from '@/lib/types'
@@ -938,21 +938,35 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       ctx.defs.push(`  <clipPath id="${clipId}"><path transform="translate(${fr.x} ${fr.y})" d="${d}" /></clipPath>`)
       const rotate = fr.rotation ? ` transform="rotate(${fr.rotation} ${fr.x} ${fr.y})"` : ''
       const href = fr.src ? safeHref(fr.src) : null
+      const ap = frameAperture(fr.frameShape, fr.width, fr.height)
+      const zoomMul = Math.max(1, Math.min(3, fr.imageScale ?? 1))
+      const panX = fr.imageOffsetX ?? 0
+      const panY = fr.imageOffsetY ?? 0
+      let bezel = ''
+      if (fr.frameShape === 'polaroid') {
+        bezel = `  <rect x="${fr.x}" y="${fr.y}" width="${fr.width}" height="${fr.height}" rx="6" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5" />\n`
+      } else if (fr.frameShape === 'phone') {
+        bezel = `  <rect x="${fr.x}" y="${fr.y}" width="${fr.width}" height="${fr.height}" rx="${Math.max(16, Math.round(Math.min(fr.width, fr.height) * 0.11))}" fill="#111827" stroke="#334155" stroke-width="3" />\n`
+      } else if (fr.frameShape === 'browser') {
+        bezel = `  <rect x="${fr.x}" y="${fr.y}" width="${fr.width}" height="${fr.height}" rx="10" fill="#1E293B" stroke="#334155" stroke-width="1.5" />\n`
+      }
       let content = ''
       if (href && fr.naturalWidth > 0 && fr.naturalHeight > 0) {
-        // cover-fit like the canvas renderer
-        const scale = Math.max(fr.width / fr.naturalWidth, fr.height / fr.naturalHeight)
+        const scale = Math.max(ap.w / fr.naturalWidth, ap.h / fr.naturalHeight) * zoomMul
         const dw = fr.naturalWidth * scale
         const dh = fr.naturalHeight * scale
-        const dx = fr.x + (fr.width - dw) / 2
-        const dy = fr.y + (fr.height - dh) / 2
+        const dx = fr.x + ap.x + (ap.w - dw) / 2 + panX
+        const dy = fr.y + ap.y + (ap.h - dh) / 2 + panY
         content = `  <image href="${esc(href)}" x="${dx.toFixed(1)}" y="${dy.toFixed(1)}" width="${dw.toFixed(1)}" height="${dh.toFixed(1)}" clip-path="url(#${clipId})" preserveAspectRatio="none" />`
       } else {
-        // empty frame placeholder — tinted shape + dashed outline
         content = `  <path transform="translate(${fr.x} ${fr.y})" d="${d}" fill="${esc(fr.fill)}" fill-opacity="0.16" stroke="rgba(255,255,255,0.85)" stroke-width="2" stroke-dasharray="8 6" />`
       }
+      const border =
+        fr.stroke && fr.stroke !== 'transparent' && fr.strokeWidth && fr.strokeWidth > 0
+          ? `\n  <path transform="translate(${fr.x} ${fr.y})" d="${d}" fill="none" stroke="${esc(fr.stroke)}" stroke-width="${fr.strokeWidth}" />`
+          : ''
       const open = `<g${rotate}${opacityAttr(fr)}${shadowAttrs(fr, ctx)}>`
-      return `${open}\n${content}\n  </g>`
+      return `${open}\n${bezel}${content}${border}\n  </g>`
     }
 
     case 'chart': {

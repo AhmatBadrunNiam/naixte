@@ -63,26 +63,120 @@ export function hexPoints(w: number, h: number): [number, number][] {
   ]
 }
 
+/** Inner photo aperture rect for bezel frames (polaroid, phone, laptop, browser). */
+export function frameAperture(shape: FrameShape, w: number, h: number): { x: number; y: number; w: number; h: number; r: number } {
+  if (shape === 'polaroid') {
+    const pad = Math.max(8, Math.round(Math.min(w, h) * 0.065))
+    const bottom = Math.max(28, Math.round(h * 0.2))
+    return { x: pad, y: pad, w: Math.max(10, w - pad * 2), h: Math.max(10, h - pad - bottom), r: 4 }
+  }
+  if (shape === 'phone') {
+    const pad = Math.max(6, Math.round(Math.min(w, h) * 0.055))
+    const top = Math.max(14, Math.round(h * 0.065))
+    const bot = Math.max(12, Math.round(h * 0.055))
+    return { x: pad, y: top, w: Math.max(10, w - pad * 2), h: Math.max(10, h - top - bot), r: Math.max(8, Math.round(Math.min(w, h) * 0.07)) }
+  }
+  if (shape === 'laptop') {
+    const screenW = w * 0.84
+    const screenH = h * 0.82
+    const pad = Math.max(6, Math.round(Math.min(screenW, screenH) * 0.05))
+    const sx = (w - screenW) / 2
+    return { x: sx + pad, y: pad, w: Math.max(10, screenW - pad * 2), h: Math.max(10, screenH - pad * 2), r: 4 }
+  }
+  if (shape === 'browser') {
+    const barH = Math.max(20, Math.round(h * 0.11))
+    return { x: 0, y: barH, w, h: Math.max(10, h - barH), r: 0 }
+  }
+  return { x: 0, y: 0, w, h, r: 0 }
+}
+
+/** Polygon points in element-local px for polygon-based frames. */
+export function framePolygonPoints(shape: FrameShape, w: number, h: number): [number, number][] | null {
+  switch (shape) {
+    case 'triangle':
+      return [[0, h], [w / 2, 0], [w, h]]
+    case 'hexagon':
+      return hexPoints(w, h)
+    case 'diamond':
+      return [[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2]]
+    case 'star': {
+      const pts: [number, number][] = []
+      const cx = w / 2
+      const cy = h / 2
+      const rx = w / 2
+      const ry = h / 2
+      for (let i = 0; i < 10; i += 1) {
+        const a = (i * Math.PI) / 5 - Math.PI / 2
+        const f = i % 2 === 0 ? 1 : 0.44
+        pts.push([cx + Math.cos(a) * rx * f, cy + Math.sin(a) * ry * f])
+      }
+      return pts
+    }
+    case 'heart': {
+      const pts: [number, number][] = []
+      const steps = 36
+      for (let i = 0; i < steps; i += 1) {
+        const t = (i / steps) * Math.PI * 2
+        const hx = 16 * Math.sin(t) ** 3
+        const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t))
+        pts.push([((hx + 16.5) / 33) * w, ((hy + 14.5) / 32) * h])
+      }
+      return pts
+    }
+    case 'blob': {
+      const pts: [number, number][] = []
+      const steps = 36
+      for (let i = 0; i < steps; i += 1) {
+        const t = (i / steps) * Math.PI * 2
+        const mod = 0.84 + 0.12 * Math.sin(3 * t + 0.6) + 0.06 * Math.cos(5 * t - 0.3)
+        pts.push([w / 2 + Math.cos(t) * (w / 2) * mod, h / 2 + Math.sin(t) * (h / 2) * mod])
+      }
+      return pts
+    }
+    case 'arch': {
+      const pts: [number, number][] = []
+      const rx = w / 2
+      const ry = Math.min(h * 0.48, w / 2)
+      const steps = 24
+      for (let i = 0; i <= steps; i += 1) {
+        const a = Math.PI + (i / steps) * Math.PI
+        pts.push([rx + Math.cos(a) * rx, ry + Math.sin(a) * ry])
+      }
+      pts.push([w, h], [0, h])
+      return pts
+    }
+    default:
+      return null
+  }
+}
+
+function roundedRectPathD(x: number, y: number, w: number, h: number, r: number): string {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2))
+  if (rr <= 0) return `M ${x} ${y} H ${x + w} V ${y + h} H ${x} Z`
+  return `M ${x + rr} ${y} H ${x + w - rr} Q ${x + w} ${y} ${x + w} ${y + rr} V ${y + h - rr} Q ${x + w} ${y + h} ${x + w - rr} ${y + h} H ${x + rr} Q ${x} ${y + h} ${x} ${y + h - rr} V ${y + rr} Q ${x} ${y} ${x + rr} ${y} Z`
+}
+
 /** SVG path data for a frame clip shape (local coords, origin = element x/y). */
 export function frameClipPathD(shape: FrameShape, w: number, h: number, r: number): string {
-  switch (shape) {
-    case 'ellipse':
-    case 'circle': {
-      const rx = shape === 'circle' ? Math.min(w, h) / 2 : w / 2
-      const ry = shape === 'circle' ? Math.min(w, h) / 2 : h / 2
-      // approximate an ellipse with two arcs
-      return `M 0 ${h / 2} A ${rx} ${ry} 0 0 1 ${w} ${h / 2} A ${rx} ${ry} 0 0 1 0 ${h / 2} Z`
-    }
-    case 'triangle':
-      return `M 0 ${h} L ${w / 2} 0 L ${w} ${h} Z`
-    case 'hexagon':
-      return hexPoints(w, h).map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ') + ' Z'
-    default: {
-      const rr = Math.min(r, w / 2, h / 2)
-      if (rr <= 0) return `M 0 0 H ${w} V ${h} H 0 Z`
-      return `M ${rr} 0 H ${w - rr} Q ${w} 0 ${w} ${rr} V ${h - rr} Q ${w} ${h} ${w - rr} ${h} H ${rr} Q 0 ${h} 0 ${h - rr} V ${rr} Q 0 0 ${rr} 0 Z`
-    }
+  if (shape === 'polaroid' || shape === 'phone' || shape === 'laptop' || shape === 'browser') {
+    const ap = frameAperture(shape, w, h)
+    return roundedRectPathD(ap.x, ap.y, ap.w, ap.h, ap.r)
   }
+  if (shape === 'squircle') {
+    return roundedRectPathD(0, 0, w, h, Math.min(w, h) * 0.28)
+  }
+  const poly = framePolygonPoints(shape, w, h)
+  if (poly) {
+    return poly.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ') + ' Z'
+  }
+  if (shape === 'ellipse' || shape === 'circle') {
+    const rx = shape === 'circle' ? Math.min(w, h) / 2 : w / 2
+    const ry = shape === 'circle' ? Math.min(w, h) / 2 : h / 2
+    const cx = w / 2
+    const cy = h / 2
+    return `M ${cx - rx} ${cy} A ${rx} ${ry} 0 0 1 ${cx + rx} ${cy} A ${rx} ${ry} 0 0 1 ${cx - rx} ${cy} Z`
+  }
+  return roundedRectPathD(0, 0, w, h, r)
 }
 
 // ── embeds ───────────────────────────────────────────────────

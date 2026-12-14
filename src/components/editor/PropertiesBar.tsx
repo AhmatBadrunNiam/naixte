@@ -18,7 +18,7 @@ import type { AudioElement, BlendMode, ChartElement, ChartSeries, ConnectorRouti
 import { effectiveDashStyle, effectiveEndCap, effectiveStartCap, toSmartPatch } from '@/lib/connectors'
 import { extractGroupColors } from '@/lib/canva-power-ops'
 import { parseSpreadsheetText } from '@/lib/editor-utils'
-import { FRAME_SHAPES, isGroup, CHART_KINDS, CHART_KIND_LABELS, createImageElement } from '@/lib/types'
+import { FRAME_SHAPES, FRAME_SHAPE_LABELS, isGroup, CHART_KINDS, CHART_KIND_LABELS, createImageElement } from '@/lib/types'
 import { readImageFile } from './add-element'
 import { pageHoldDuration } from '@/lib/animations'
 import { CHART_PALETTE, MAX_CHART_LABELS, MAX_CHART_SERIES, CHART_VALUE_LIMIT } from '@/lib/chart-geometry'
@@ -30,7 +30,7 @@ import { applyDesignAction } from '@/lib/design-actions'
 import { normalizeSpans } from '@/lib/rich-text'
 import { FontDropdown } from './toolbar/FontDropdown'
 import { ColorMenu } from './toolbar/ColorMenu'
-import { IMAGE_FILTER_PRESETS, applyPresetToImageData, isImageFilterId, clampFilterIntensity } from '@/lib/image-filters'
+import { IMAGE_FILTER_PRESETS, DUOTONE_PRESETS, applyPresetToImageData, isImageFilterId, clampFilterIntensity } from '@/lib/image-filters'
 import { MASK_SHAPES, MASK_SHAPE_LABELS, isMaskShape, maskPolygon } from '@/lib/shapes'
 import { useLoadedImage } from './canvas/use-loaded-image'
 import { ToolbarPopover, SliderRow, IconTile } from './toolbar/popover-kit'
@@ -1391,30 +1391,106 @@ function FrameToolbar({ frame, ids }: { frame: FrameElement; ids: string[] }) {
         <Upload size={14} /> <span className="text-[12px] hidden lg:inline">Fill</span>
         <input type="file" accept="image/*" className="hidden" onChange={onFill} />
       </label>
-      <ToolbarPopover trigger={(open) => (
+      <ToolbarPopover width={264} trigger={(open) => (
         <button className="cv-tbtn gap-1 !px-2.5" data-active={open} aria-label="Frame shape" title="Frame shape">
           <SquareDashed size={14} /> <span className="text-[12px] hidden lg:inline">Shape</span>
         </button>
       )}>
-        <div className="text-[12px] font-bold text-white/90 mb-2">Frame shape</div>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="text-[12px] font-bold text-white/90 mb-2">Frame shape (15)</div>
+        <div className="grid grid-cols-3 gap-1.5 max-h-[210px] overflow-y-auto cv-scroll-dark pr-0.5">
           {FRAME_SHAPES.map((fs: FrameShape) => (
             <button
               key={fs}
               onClick={() => update(ids, { frameShape: fs })}
               className={cn(
-                'h-9 rounded-lg text-[11px] font-medium capitalize border transition-colors',
-                frame.frameShape === fs ? 'bg-white/[0.16] border-white/30 text-white' : 'border-white/[0.09] text-white/75 hover:bg-white/[0.07]'
+                'h-8 rounded-lg text-[10.5px] font-medium border transition-colors truncate px-1.5 cursor-pointer',
+                frame.frameShape === fs ? 'bg-[#7630D7] border-transparent text-white' : 'border-white/[0.09] text-white/75 hover:bg-white/[0.07]'
               )}
-              aria-label={`Frame shape ${fs}`}
+              aria-label={`Frame shape ${FRAME_SHAPE_LABELS[fs]}`}
             >
-              {fs}
+              {FRAME_SHAPE_LABELS[fs]}
             </button>
           ))}
         </div>
         {frame.frameShape === 'rect' && (
           <div className="mt-2 border-t border-white/[0.08] pt-2">
-            <SliderRow label="Corner radius" value={frame.radius} min={0} max={Math.round(frame.width / 2)} step={1} onChange={(v) => useEditorStore.getState().updateElementsLive(ids, { radius: v })} onCommit={() => update(ids, { radius: frame.radius })} />
+            <SliderRow
+              label="Corner radius"
+              value={frame.radius}
+              min={0}
+              max={Math.round(frame.width / 2)}
+              step={1}
+              onChange={(v) => useEditorStore.getState().updateElementsLive(ids, { radius: v })}
+              onCommit={(v) => update(ids, { radius: v })}
+            />
+          </div>
+        )}
+        <div className="mt-2.5 border-t border-white/[0.08] pt-2.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-white/65">Frame border</span>
+            <ColorMenu
+              value={frame.stroke && frame.stroke !== 'transparent' ? frame.stroke : '#FFFFFF'}
+              onChange={(c, committed) =>
+                committed
+                  ? update(ids, { stroke: c, strokeWidth: frame.strokeWidth || 4 })
+                  : useEditorStore.getState().updateElementsLive(ids, { stroke: c, strokeWidth: frame.strokeWidth || 4 })
+              }
+              title="Frame border colour"
+            />
+          </div>
+          <SliderRow
+            label="Border width"
+            value={frame.strokeWidth ?? 0}
+            min={0}
+            max={24}
+            step={1}
+            onChange={(v) => useEditorStore.getState().updateElementsLive(ids, { strokeWidth: v, stroke: frame.stroke || '#FFFFFF' })}
+            onCommit={(v) => update(ids, { strokeWidth: v, stroke: frame.stroke || '#FFFFFF' })}
+            format={(v) => `${Math.round(v)}px`}
+          />
+        </div>
+        {frame.src && (
+          <div className="mt-2.5 border-t border-white/[0.08] pt-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-white/65">Image crop &amp; pan</span>
+              <button
+                type="button"
+                onClick={() => update(ids, { imageScale: 1, imageOffsetX: 0, imageOffsetY: 0 })}
+                className="text-[10px] text-[#02C0CC] hover:underline cursor-pointer"
+              >
+                Reset
+              </button>
+            </div>
+            <SliderRow
+              label="Zoom"
+              value={Math.round((frame.imageScale ?? 1) * 100)}
+              min={100}
+              max={250}
+              step={5}
+              onChange={(v) => useEditorStore.getState().updateElementsLive(ids, { imageScale: v / 100 })}
+              onCommit={(v) => update(ids, { imageScale: v / 100 })}
+              format={(v) => `${Math.round(v)}%`}
+            />
+            <SliderRow
+              label="Pan X"
+              value={Math.round(frame.imageOffsetX ?? 0)}
+              min={-200}
+              max={200}
+              step={2}
+              onChange={(v) => useEditorStore.getState().updateElementsLive(ids, { imageOffsetX: v })}
+              onCommit={(v) => update(ids, { imageOffsetX: v })}
+              format={(v) => `${Math.round(v)}px`}
+            />
+            <SliderRow
+              label="Pan Y"
+              value={Math.round(frame.imageOffsetY ?? 0)}
+              min={-200}
+              max={200}
+              step={2}
+              onChange={(v) => useEditorStore.getState().updateElementsLive(ids, { imageOffsetY: v })}
+              onCommit={(v) => update(ids, { imageOffsetY: v })}
+              format={(v) => `${Math.round(v)}px`}
+            />
           </div>
         )}
       </ToolbarPopover>
@@ -1700,68 +1776,206 @@ function MaskPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
 function ImageAdjustPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
   const update = useEditorStore((s) => s.updateElements)
   const updateLive = useEditorStore((s) => s.updateElementsLive)
+  const hasAnyAdjust =
+    (el.brightness ?? 0) !== 0 ||
+    (el.contrast ?? 0) !== 0 ||
+    (el.saturation ?? 0) !== 0 ||
+    (el.warmth ?? 0) !== 0 ||
+    (el.highlights ?? 0) !== 0 ||
+    (el.shadows ?? 0) !== 0 ||
+    (el.blurAmount ?? 0) > 0 ||
+    (el.vignetteAmount ?? 0) > 0
+
   return (
     <ToolbarPopover
-      width={252}
+      width={272}
       trigger={(open) => (
-        <button className="cv-tbtn gap-1 !px-2.5" data-active={open} aria-label="Adjust image" title="Adjust image">
+        <button className="cv-tbtn gap-1 !px-2.5" data-active={open || hasAnyAdjust} aria-label="Adjust image" title="Adjust image">
           <Sun size={14} /> <span className="text-[12px] hidden lg:inline">Adjust</span>
         </button>
       )}
     >
-      <SliderRow label="Brightness" value={el.brightness ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { brightness: v })} onCommit={() => update(ids, { brightness: el.brightness ?? 0 })} />
-      <SliderRow label="Contrast" value={el.contrast ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { contrast: v })} onCommit={() => update(ids, { contrast: el.contrast ?? 0 })} />
-      <SliderRow label="Saturation" value={el.saturation ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { saturation: v })} onCommit={() => update(ids, { saturation: el.saturation ?? 0 })} />
-      <div className="flex gap-1.5 mt-1 border-t border-white/[0.08] pt-2.5">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[12px] font-bold text-white/90">Photo adjust</span>
+        <button
+          type="button"
+          onClick={() => update(ids, { brightness: 6, contrast: 14, saturation: 12, warmth: 6, highlights: -6, shadows: 10 })}
+          className="h-6 px-2 rounded-md bg-[#02C0CC]/15 hover:bg-[#02C0CC]/25 border border-[#02C0CC]/35 text-[10.5px] font-semibold text-[#67E8F9] cursor-pointer"
+          title="Apply balanced studio enhancement"
+        >
+          Auto-Enhance
+        </button>
+      </div>
+      <div className="max-h-[260px] overflow-y-auto cv-scroll-dark pr-1 space-y-0.5">
+        <SliderRow label="Brightness" value={el.brightness ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { brightness: v })} onCommit={(v) => update(ids, { brightness: v })} />
+        <SliderRow label="Contrast" value={el.contrast ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { contrast: v })} onCommit={(v) => update(ids, { contrast: v })} />
+        <SliderRow label="Saturation" value={el.saturation ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { saturation: v })} onCommit={(v) => update(ids, { saturation: v })} />
+        <SliderRow label="Warmth" value={el.warmth ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { warmth: v })} onCommit={(v) => update(ids, { warmth: v })} />
+        <SliderRow label="Highlights" value={el.highlights ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { highlights: v })} onCommit={(v) => update(ids, { highlights: v })} />
+        <SliderRow label="Shadows" value={el.shadows ?? 0} min={-100} max={100} step={1} onChange={(v) => updateLive(ids, { shadows: v })} onCommit={(v) => update(ids, { shadows: v })} />
+        <SliderRow label="Blur" value={el.blurAmount ?? 0} min={0} max={100} step={1} onChange={(v) => updateLive(ids, { blurAmount: v })} onCommit={(v) => update(ids, { blurAmount: v })} />
+        <SliderRow label="Vignette" value={el.vignetteAmount ?? 0} min={0} max={100} step={1} onChange={(v) => updateLive(ids, { vignetteAmount: v })} onCommit={(v) => update(ids, { vignetteAmount: v })} />
+      </div>
+      <div className="flex gap-1.5 mt-2 border-t border-white/[0.08] pt-2.5">
         <TBtn onClick={() => update(ids, { flipH: !el.flipH })} dataActive={el.flipH} title="Flip horizontal" ariaLabel="Flip horizontal"><FlipHorizontal size={14} /></TBtn>
         <TBtn onClick={() => update(ids, { flipV: !el.flipV })} dataActive={el.flipV} title="Flip vertical" ariaLabel="Flip vertical"><FlipVertical size={14} /></TBtn>
-        <TBtn onClick={() => update(ids, { brightness: 0, contrast: 0, saturation: 0 })} title="Reset adjustments" ariaLabel="Reset adjustments"><RotateCcw size={14} /></TBtn>
+        <TBtn
+          onClick={() => update(ids, { brightness: 0, contrast: 0, saturation: 0, warmth: 0, highlights: 0, shadows: 0, blurAmount: 0, vignetteAmount: 0 })}
+          title="Reset adjustments"
+          ariaLabel="Reset adjustments"
+        >
+          <RotateCcw size={14} />
+        </TBtn>
         <TBtn onClick={() => useEditorStore.getState().setPanel('uploads')} title="Replace image" ariaLabel="Replace image"><Replace size={14} /></TBtn>
       </div>
     </ToolbarPopover>
   )
 }
 
-/** v0.14 (D4): the filter gallery — preset chips with live previews
- *  of the element's own image + an intensity slider. Replaces the old
- *  "Filter tint (soon)" stub. */
+/** v0.14+: 20-preset Canva filter gallery + Live Non-Destructive Duotone Studio. */
 function ImageFilterPopover({ el, ids }: { el: ImageElement; ids: string[] }) {
   const update = useEditorStore((s) => s.updateElements)
   const updateLive = useEditorStore((s) => s.updateElementsLive)
   const image = useLoadedImage(el.src)
+  const [tab, setTab] = useState<'filters' | 'duotone'>(() => (el.duotone ? 'duotone' : 'filters'))
   const active = isImageFilterId(el.filter) ? el.filter : 'none'
   const intensity = clampFilterIntensity(el.filterIntensity)
+  const duo = el.duotone ?? null
+
   return (
     <ToolbarPopover
-      width={268}
+      width={284}
       trigger={(open) => (
-        <button className="cv-tbtn gap-1 !px-2.5" data-active={open || active !== 'none'} aria-label="Filters" title="Filters">
+        <button className="cv-tbtn gap-1 !px-2.5" data-active={open || active !== 'none' || !!duo} aria-label="Filters and Duotone" title="Filters & Duotone">
           <Wand2 size={14} /> <span className="text-[12px] hidden lg:inline">Filters</span>
         </button>
       )}
     >
-      <div className="grid grid-cols-4 gap-1.5 mb-2.5">
-        {IMAGE_FILTER_PRESETS.map((p) => (
-          <button
-            key={p.id}
-            title={p.hint}
-            aria-label={`Filter ${p.label}`}
-            aria-pressed={active === p.id}
-            onClick={() => update(ids, { filter: p.id, filterIntensity: p.id === 'none' ? 100 : intensity })}
-            className={cn(
-              'rounded-lg overflow-hidden border transition-colors',
-              active === p.id ? 'border-[#7630D7] bg-white/[0.13]' : 'border-white/10 hover:border-white/25'
-            )}
-          >
-            <FilterThumb image={image} preset={p.id} intensity={intensity} />
-            <div className="text-[10px] text-white/80 py-1 text-center leading-none">{p.label}</div>
-          </button>
-        ))}
+      <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/[0.05] p-0.5 mb-2.5">
+        <button
+          type="button"
+          onClick={() => setTab('filters')}
+          className={cn(
+            'h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer',
+            tab === 'filters' ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white'
+          )}
+        >
+          Filters ({IMAGE_FILTER_PRESETS.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('duotone')}
+          className={cn(
+            'h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer',
+            tab === 'duotone' ? 'bg-[#7630D7] text-white' : 'text-white/60 hover:text-white'
+          )}
+        >
+          Duotone {duo ? '· On' : ''}
+        </button>
       </div>
-      {active !== 'none' && (
-        <SliderRow label="Intensity" value={intensity} min={0} max={100} step={1}
-          onChange={(v) => updateLive(ids, { filterIntensity: v })}
-          onCommit={() => update(ids, { filterIntensity: el.filterIntensity ?? 100 })} />
+
+      {tab === 'filters' ? (
+        <>
+          <div className="grid grid-cols-4 gap-1.5 mb-2.5 max-h-[240px] overflow-y-auto cv-scroll-dark pr-0.5">
+            {IMAGE_FILTER_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                title={p.hint}
+                aria-label={`Filter ${p.label}`}
+                aria-pressed={active === p.id}
+                onClick={() => update(ids, { filter: p.id, filterIntensity: p.id === 'none' ? 100 : intensity })}
+                className={cn(
+                  'rounded-lg overflow-hidden border transition-colors cursor-pointer',
+                  active === p.id ? 'border-[#7630D7] bg-white/[0.13]' : 'border-white/10 hover:border-white/25'
+                )}
+              >
+                <FilterThumb image={image} preset={p.id} intensity={intensity} />
+                <div className="text-[9.5px] text-white/80 py-1 text-center leading-none truncate px-0.5">{p.label}</div>
+              </button>
+            ))}
+          </div>
+          {active !== 'none' && (
+            <SliderRow
+              label="Intensity"
+              value={intensity}
+              min={0}
+              max={100}
+              step={1}
+              onChange={(v) => updateLive(ids, { filterIntensity: v })}
+              onCommit={(v) => update(ids, { filterIntensity: v })}
+            />
+          )}
+        </>
+      ) : (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => update(ids, { duotone: null })}
+              className={cn(
+                'h-9 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer',
+                !duo ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white' : 'border-white/10 text-white/65 hover:border-white/25'
+              )}
+            >
+              None
+            </button>
+            {DUOTONE_PRESETS.map((dp) => {
+              const isSelected = duo?.shadow === dp.shadow && duo?.highlight === dp.highlight
+              return (
+                <button
+                  key={dp.id}
+                  type="button"
+                  onClick={() => update(ids, { duotone: { shadow: dp.shadow, highlight: dp.highlight, intensity: duo?.intensity ?? 100 } })}
+                  className={cn(
+                    'h-9 rounded-lg border px-1.5 flex items-center gap-1.5 transition-colors cursor-pointer',
+                    isSelected ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white' : 'border-white/10 text-white/75 hover:border-white/25'
+                  )}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full shrink-0 border border-white/20"
+                    style={{ background: `linear-gradient(135deg, ${dp.shadow} 50%, ${dp.highlight} 50%)` }}
+                  />
+                  <span className="text-[10.5px] font-medium truncate">{dp.label}</span>
+                </button>
+              )
+            })}
+          </div>
+          {duo && (
+            <div className="border-t border-white/[0.08] pt-2.5 space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex items-center justify-between gap-1.5 rounded-lg bg-white/[0.04] border border-white/10 px-2 py-1 text-[10.5px] text-white/70">
+                  <span>Shadows</span>
+                  <input
+                    type="color"
+                    value={toHex6(duo.shadow, '#140B38')}
+                    onChange={(e) => update(ids, { duotone: { ...duo, shadow: e.target.value } })}
+                    className="h-5 w-6 bg-transparent border-0 cursor-pointer"
+                    aria-label="Duotone shadows colour"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1.5 rounded-lg bg-white/[0.04] border border-white/10 px-2 py-1 text-[10.5px] text-white/70">
+                  <span>Highlights</span>
+                  <input
+                    type="color"
+                    value={toHex6(duo.highlight, '#02C0CC')}
+                    onChange={(e) => update(ids, { duotone: { ...duo, highlight: e.target.value } })}
+                    className="h-5 w-6 bg-transparent border-0 cursor-pointer"
+                    aria-label="Duotone highlights colour"
+                  />
+                </label>
+              </div>
+              <SliderRow
+                label="Intensity"
+                value={duo.intensity ?? 100}
+                min={0}
+                max={100}
+                step={1}
+                onChange={(v) => updateLive(ids, { duotone: { ...duo, intensity: v } })}
+                onCommit={(v) => update(ids, { duotone: { ...duo, intensity: v } })}
+              />
+            </div>
+          )}
+        </div>
       )}
     </ToolbarPopover>
   )

@@ -1,112 +1,11 @@
 'use client'
 
-import { Copy, Crop, Frame, Grid3X3, Languages, Maximize2, Ruler, Sparkles, Wand2, X } from 'lucide-react'
-import { useEditorStore, currentPageData } from '@/store/editor-store'
+import { useState } from 'react'
+import { Copy, Crop, Frame, Grid3X3, Languages, Layers, Maximize2, Ruler, Shuffle, Sparkles, Wand2, X } from 'lucide-react'
+import { useEditorStore } from '@/store/editor-store'
+import { CURATED_STYLE_PACKS, type CuratedStylePack } from '@/lib/canva-styles'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
-
-interface PageStylePreset {
-  id: string
-  name: string
-  headingFont: string
-  bodyFont: string
-  bg: string
-  headingColor: string
-  bodyColor: string
-  accent: string
-  palette: [string, string, string, string]
-}
-
-const PAGE_STYLES: PageStylePreset[] = [
-  {
-    id: 'executive-navy',
-    name: 'Executive Navy',
-    headingFont: 'Montserrat',
-    bodyFont: 'Inter',
-    bg: '#FFFFFF',
-    headingColor: '#0F223D',
-    bodyColor: '#334155',
-    accent: '#C99A3B',
-    palette: ['#0F223D', '#C99A3B', '#334155', '#F1F5F9'],
-  },
-  {
-    id: 'warm-editorial',
-    name: 'Warm Editorial',
-    headingFont: 'Playfair Display',
-    bodyFont: 'Poppins',
-    bg: '#FAF7F2',
-    headingColor: '#231F20',
-    bodyColor: '#4A443F',
-    accent: '#A9C0A6',
-    palette: ['#FAF7F2', '#A9C0A6', '#E7C888', '#231F20'],
-  },
-  {
-    id: 'arsenal-coral',
-    name: 'Arsenal',
-    headingFont: 'Archivo Black',
-    bodyFont: 'Inter',
-    bg: '#F8FAFC',
-    headingColor: '#1E293B',
-    bodyColor: '#475569',
-    accent: '#E76F51',
-    palette: ['#1E293B', '#64748B', '#E76F51', '#F4A261'],
-  },
-  {
-    id: 'terracotta',
-    name: 'Terracotta',
-    headingFont: 'Playfair Display',
-    bodyFont: 'Poppins',
-    bg: '#FFFBF7',
-    headingColor: '#4A2511',
-    bodyColor: '#6B4423',
-    accent: '#C86D3B',
-    palette: ['#4A2511', '#C86D3B', '#E2A76F', '#F5E6D3'],
-  },
-  {
-    id: 'midnight-pro',
-    name: 'Midnight Pro',
-    headingFont: 'Montserrat',
-    bodyFont: 'Inter',
-    bg: '#0E1525',
-    headingColor: '#FFFFFF',
-    bodyColor: '#CBD5E1',
-    accent: '#02C0CC',
-    palette: ['#0E1525', '#1E293B', '#02C0CC', '#38BDF8'],
-  },
-  {
-    id: 'clean-blue',
-    name: 'Clean Blue',
-    headingFont: 'Poppins',
-    bodyFont: 'Inter',
-    bg: '#F4F8FC',
-    headingColor: '#0F172A',
-    bodyColor: '#334155',
-    accent: '#3CA0DB',
-    palette: ['#0F172A', '#3CA0DB', '#F5C542', '#E2E8F0'],
-  },
-  {
-    id: 'ishikawa-green',
-    name: 'Forest Green',
-    headingFont: 'Montserrat',
-    bodyFont: 'Poppins',
-    bg: '#FFFFFF',
-    headingColor: '#1A2E1A',
-    bodyColor: '#374151',
-    accent: '#53A548',
-    palette: ['#1A2E1A', '#53A548', '#81C784', '#ECFDF5'],
-  },
-  {
-    id: 'canvix-brand',
-    name: 'Canvix Vivid',
-    headingFont: 'Archivo Black',
-    bodyFont: 'Poppins',
-    bg: '#FFFFFF',
-    headingColor: '#1F142E',
-    bodyColor: '#4B5563',
-    accent: '#7630D7',
-    palette: ['#7630D7', '#02C0CC', '#FF5C8A', '#FFD166'],
-  },
-]
 
 function dispatchDialog(kind: 'resize' | 'magic-layers' | 'translate') {
   window.dispatchEvent(new CustomEvent('canvix:open-dialog', { detail: kind }))
@@ -123,32 +22,26 @@ export function EditPagePanel() {
   const showBleed = useEditorStore((s) => s.showBleed)
   const toggleBleed = useEditorStore((s) => s.toggleBleed)
   const currentPage = useEditorStore((s) => s.currentPage)
+  const pagesCount = useEditorStore((s) => s.pages.length)
+  const readOnly = useEditorStore((s) => s.readOnly)
   const duplicatePage = useEditorStore((s) => s.duplicatePage)
   const magicAnimateCurrentPage = useEditorStore((s) => s.magicAnimateCurrentPage)
+  const applyCuratedStyle = useEditorStore((s) => s.applyCuratedStyle)
+  const [activeStyle, setActiveStyle] = useState<{ id: string; step: number } | null>(null)
 
-  const applyPageStyle = (preset: PageStylePreset) => {
-    const store = useEditorStore.getState()
-    const page = currentPageData(store)
-    const nextElements = page.elements.map((el) => {
-      if (el.type === 'text') {
-        const isHeading = el.fontSize >= 36 || el.bold
-        return {
-          ...el,
-          fontFamily: isHeading ? preset.headingFont : preset.bodyFont,
-          fill: isHeading ? preset.headingColor : preset.bodyColor,
-          fillGradient: null,
-        }
-      }
-      if (el.type === 'line') {
-        return { ...el, stroke: preset.accent }
-      }
-      return el
+  const handleApplyStyle = (preset: CuratedStylePack, scope: 'page' | 'deck' = 'page') => {
+    if (readOnly) return
+    const nextStep = scope === 'page' && activeStyle?.id === preset.id ? (activeStyle.step + 1) % 4 : 0
+    const touched = applyCuratedStyle(preset, { scope, mode: 'all', shuffleStep: nextStep })
+    setActiveStyle({ id: preset.id, step: nextStep })
+    if (!touched) {
+      toast({ title: `Style "${preset.name}" already active` })
+      return
+    }
+    toast({
+      title: scope === 'deck' ? `Style "${preset.name}" applied to ${touched} slides` : nextStep > 0 ? `Shuffled "${preset.name}" palette` : `Style "${preset.name}" applied`,
+      description: 'Updated background, typography, shapes, tables & charts. Press Ctrl+Z to undo.',
     })
-    store.replaceCurrentPage(
-      { ...page, background: { type: 'solid', color: preset.bg }, elements: nextElements },
-      { autoVersionReason: false },
-    )
-    toast({ title: `Style "${preset.name}" applied`, description: 'Updated page background, typography, and accent tones.' })
   }
 
   const tools = [
@@ -265,25 +158,49 @@ export function EditPagePanel() {
         <div>
           <div className="flex items-center justify-between mb-2">
             <h4 className="text-[11px] font-semibold uppercase tracking-wide text-white/50">Styles</h4>
-            <span className="text-[10px] text-white/35">1-click re-theme</span>
+            <span className="text-[10px] text-white/40">Click again to shuffle</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            {PAGE_STYLES.map((st) => (
-              <button
-                key={st.id}
-                onClick={() => applyPageStyle(st)}
-                className="rounded-xl border border-white/10 bg-white/[0.03] p-2 text-left hover:border-[#7630D7] hover:bg-[#7630D7]/10 transition-all cursor-pointer"
-              >
-                <div className="flex h-10 w-full overflow-hidden rounded-lg border border-white/10">
-                  {st.palette.map((c, idx) => (
-                    <span key={idx} className="flex-1 h-full" style={{ background: c }} />
-                  ))}
-                </div>
-                <div className="mt-1.5 text-[11.5px] font-semibold text-white/90 truncate">{st.name}</div>
-                <div className="text-[9.5px] text-white/45 truncate">{st.headingFont} · {st.bodyFont}</div>
-              </button>
-            ))}
+            {CURATED_STYLE_PACKS.slice(0, 12).map((st) => {
+              const isSelected = activeStyle?.id === st.id
+              return (
+                <button
+                  key={st.id}
+                  disabled={readOnly}
+                  onClick={() => handleApplyStyle(st, 'page')}
+                  className={cn(
+                    'rounded-xl border p-2 text-left transition-all cursor-pointer disabled:opacity-40',
+                    isSelected
+                      ? 'border-[#02C0CC] bg-[#02C0CC]/10'
+                      : 'border-white/10 bg-white/[0.03] hover:border-[#7630D7] hover:bg-[#7630D7]/10'
+                  )}
+                >
+                  <div className="flex h-10 w-full overflow-hidden rounded-lg border border-white/10">
+                    {[st.background, st.surface, st.accent, st.accent2, st.ink].map((c, idx) => (
+                      <span key={idx} className="flex-1 h-full" style={{ background: c }} />
+                    ))}
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-1">
+                    <span className="text-[11.5px] font-semibold text-white/90 truncate">{st.name}</span>
+                    {isSelected && <Shuffle size={10} className="text-[#02C0CC] shrink-0" />}
+                  </div>
+                  <div className="text-[9.5px] text-white/45 truncate">{st.headingFont} · {st.bodyFont}</div>
+                </button>
+              )
+            })}
           </div>
+          {activeStyle && pagesCount > 1 && (
+            <button
+              disabled={readOnly}
+              onClick={() => {
+                const pack = CURATED_STYLE_PACKS.find((p) => p.id === activeStyle.id)
+                if (pack) handleApplyStyle(pack, 'deck')
+              }}
+              className="mt-2.5 w-full h-9 rounded-xl border border-[#02C0CC]/35 bg-[#02C0CC]/10 hover:bg-[#02C0CC]/20 text-[#67E8F9] text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Layers size={13} /> Apply to all {pagesCount} slides
+            </button>
+          )}
         </div>
       </div>
     </div>

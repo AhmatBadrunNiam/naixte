@@ -9,7 +9,7 @@ import { Ellipse, Group, Image as KonvaImage, Line, Path, Rect, Text, TextPath }
 import type { KonvaEventObject } from 'konva/lib/Node'
 import type { EmbedElement, FrameElement, TableElement, TextElement } from '@/lib/types'
 import { withAlpha } from '@/lib/types'
-import { arcForCurve, embedLayout, hexPoints, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
+import { arcForCurve, embedLayout, frameAperture, framePolygonPoints, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
 import { useLoadedImage } from './use-loaded-image'
 
 // ── curved text ──────────────────────────────────────────────
@@ -174,70 +174,161 @@ function polygonPath(ctx: Konva.Context, pts: [number, number][]) {
   ctx.closePath()
 }
 
+function roundedRectAt(ctx: Konva.Context, x: number, y: number, w: number, h: number, r: number) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2))
+  ctx.beginPath()
+  ctx.moveTo(x + rr, y)
+  ctx.lineTo(x + w - rr, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr)
+  ctx.lineTo(x + w, y + h - rr)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+  ctx.lineTo(x + rr, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr)
+  ctx.lineTo(x, y + rr)
+  ctx.quadraticCurveTo(x, y, x + rr, y)
+  ctx.closePath()
+}
+
 /** clip function for a frame shape (used by the Konva group) */
 function frameClip(el: FrameElement) {
   return (ctx: Konva.Context) => {
-    const { width: w, height: h } = el
-    switch (el.frameShape) {
-      case 'ellipse':
-      case 'circle': {
-        const rx = el.frameShape === 'circle' ? Math.min(w, h) / 2 : w / 2
-        const ry = el.frameShape === 'circle' ? Math.min(w, h) / 2 : h / 2
-        ctx.beginPath()
-        ctx.ellipse(w / 2, h / 2, rx, ry, 0, 0, Math.PI * 2, false)
-        ctx.closePath()
-        break
-      }
-      case 'triangle':
-        polygonPath(ctx, [[0, h], [w / 2, 0], [w, h]])
-        break
-      case 'hexagon':
-        polygonPath(ctx, hexPoints(w, h))
-        break
-      default:
-        roundedRectPath(ctx, w, h, el.radius)
+    const { width: w, height: h, frameShape } = el
+    if (frameShape === 'polaroid' || frameShape === 'phone' || frameShape === 'laptop' || frameShape === 'browser') {
+      const ap = frameAperture(frameShape, w, h)
+      roundedRectAt(ctx, ap.x, ap.y, ap.w, ap.h, ap.r)
+      return
     }
+    if (frameShape === 'squircle') {
+      roundedRectAt(ctx, 0, 0, w, h, Math.min(w, h) * 0.28)
+      return
+    }
+    const poly = framePolygonPoints(frameShape, w, h)
+    if (poly) {
+      polygonPath(ctx, poly)
+      return
+    }
+    if (frameShape === 'ellipse' || frameShape === 'circle') {
+      const rx = frameShape === 'circle' ? Math.min(w, h) / 2 : w / 2
+      const ry = frameShape === 'circle' ? Math.min(w, h) / 2 : h / 2
+      ctx.beginPath()
+      ctx.ellipse(w / 2, h / 2, rx, ry, 0, 0, Math.PI * 2, false)
+      ctx.closePath()
+      return
+    }
+    roundedRectPath(ctx, w, h, el.radius)
   }
+}
+
+/** Decorative outer bezel for Polaroid / Phone / Laptop / Browser frames */
+function frameBezel(el: FrameElement, sh: Record<string, unknown>) {
+  const { width: w, height: h, frameShape } = el
+  if (frameShape === 'polaroid') {
+    return <Rect width={w} height={h} cornerRadius={6} fill="#FFFFFF" stroke="#E2E8F0" strokeWidth={1.5} listening={false} {...sh} />
+  }
+  if (frameShape === 'phone') {
+    const r = Math.max(16, Math.round(Math.min(w, h) * 0.11))
+    const notchW = Math.max(36, Math.round(w * 0.3))
+    const notchH = Math.max(6, Math.round(h * 0.02))
+    return (
+      <Group listening={false}>
+        <Rect width={w} height={h} cornerRadius={r} fill="#111827" stroke="#334155" strokeWidth={3} {...sh} />
+        <Rect x={(w - notchW) / 2} y={Math.max(8, Math.round(h * 0.025))} width={notchW} height={notchH} cornerRadius={notchH / 2} fill="#334155" />
+      </Group>
+    )
+  }
+  if (frameShape === 'laptop') {
+    const screenW = w * 0.84
+    const screenH = h * 0.82
+    const sx = (w - screenW) / 2
+    const baseH = Math.max(10, h - screenH)
+    return (
+      <Group listening={false}>
+        <Rect x={sx} y={0} width={screenW} height={screenH} cornerRadius={[12, 12, 2, 2]} fill="#111827" stroke="#334155" strokeWidth={2} {...sh} />
+        <Rect x={0} y={screenH} width={w} height={baseH} cornerRadius={[2, 2, 10, 10]} fill="#CBD5E1" stroke="#94A3B8" strokeWidth={1} />
+        <Rect x={w * 0.42} y={screenH} width={w * 0.16} height={Math.max(4, baseH * 0.35)} cornerRadius={[0, 0, 4, 4]} fill="#94A3B8" />
+      </Group>
+    )
+  }
+  if (frameShape === 'browser') {
+    const barH = Math.max(20, Math.round(h * 0.11))
+    const dotR = Math.max(3, Math.min(5.5, barH * 0.2))
+    const cy = barH / 2
+    return (
+      <Group listening={false}>
+        <Rect width={w} height={h} cornerRadius={10} fill="#1E293B" stroke="#334155" strokeWidth={1.5} {...sh} />
+        <Ellipse x={14} y={cy} radiusX={dotR} radiusY={dotR} fill="#EF4444" />
+        <Ellipse x={14 + dotR * 3.2} y={cy} radiusX={dotR} radiusY={dotR} fill="#F59E0B" />
+        <Ellipse x={14 + dotR * 6.4} y={cy} radiusX={dotR} radiusY={dotR} fill="#22C55E" />
+        <Rect x={w * 0.22} y={barH * 0.25} width={w * 0.56} height={barH * 0.5} cornerRadius={barH * 0.25} fill="#0F172A" />
+      </Group>
+    )
+  }
+  return null
 }
 
 /** placeholder outline shape for an empty frame */
 function framePlaceholder(el: FrameElement) {
   const stroke = withAlpha('#FFFFFF', 0.85)
-  switch (el.frameShape) {
-    case 'ellipse':
-    case 'circle': {
-      const rx = el.frameShape === 'circle' ? Math.min(el.width, el.height) / 2 : el.width / 2
-      const ry = el.frameShape === 'circle' ? Math.min(el.width, el.height) / 2 : el.height / 2
-      return <Ellipse x={el.width / 2} y={el.height / 2} radiusX={rx} radiusY={ry} fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
-    }
-    case 'triangle':
-      return <Line points={[0, el.height, el.width / 2, 0, el.width, el.height]} closed fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
-    case 'hexagon': {
-      const pts = hexPoints(el.width, el.height)
-      return <Line points={pts.flat()} closed fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
-    }
-    default:
-      return <Rect width={el.width} height={el.height} cornerRadius={el.radius} fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
+  const { width: w, height: h, frameShape } = el
+  if (frameShape === 'polaroid' || frameShape === 'phone' || frameShape === 'laptop' || frameShape === 'browser') {
+    const ap = frameAperture(frameShape, w, h)
+    return <Rect x={ap.x} y={ap.y} width={ap.w} height={ap.h} cornerRadius={ap.r} fill={withAlpha(el.fill, 0.22)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
   }
+  if (frameShape === 'squircle') {
+    return <Rect width={w} height={h} cornerRadius={Math.min(w, h) * 0.28} fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
+  }
+  const poly = framePolygonPoints(frameShape, w, h)
+  if (poly) {
+    return <Line points={poly.flat()} closed fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
+  }
+  if (frameShape === 'ellipse' || frameShape === 'circle') {
+    const rx = frameShape === 'circle' ? Math.min(w, h) / 2 : w / 2
+    const ry = frameShape === 'circle' ? Math.min(w, h) / 2 : h / 2
+    return <Ellipse x={w / 2} y={h / 2} radiusX={rx} radiusY={ry} fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
+  }
+  return <Rect width={w} height={h} cornerRadius={el.radius} fill={withAlpha(el.fill, 0.16)} stroke={stroke} strokeWidth={2} dash={[8, 6]} />
+}
+
+function frameBorderOutline(el: FrameElement) {
+  if (!el.stroke || el.stroke === 'transparent' || !el.strokeWidth || el.strokeWidth <= 0) return null
+  const { width: w, height: h, frameShape } = el
+  if (frameShape === 'polaroid' || frameShape === 'phone' || frameShape === 'laptop' || frameShape === 'browser') {
+    const ap = frameAperture(frameShape, w, h)
+    return <Rect x={ap.x} y={ap.y} width={ap.w} height={ap.h} cornerRadius={ap.r} stroke={el.stroke} strokeWidth={el.strokeWidth} listening={false} />
+  }
+  if (frameShape === 'squircle') {
+    return <Rect width={w} height={h} cornerRadius={Math.min(w, h) * 0.28} stroke={el.stroke} strokeWidth={el.strokeWidth} listening={false} />
+  }
+  const poly = framePolygonPoints(frameShape, w, h)
+  if (poly) {
+    return <Line points={poly.flat()} closed stroke={el.stroke} strokeWidth={el.strokeWidth} listening={false} />
+  }
+  if (frameShape === 'ellipse' || frameShape === 'circle') {
+    const rx = frameShape === 'circle' ? Math.min(w, h) / 2 : w / 2
+    const ry = frameShape === 'circle' ? Math.min(w, h) / 2 : h / 2
+    return <Ellipse x={w / 2} y={h / 2} radiusX={rx} radiusY={ry} stroke={el.stroke} strokeWidth={el.strokeWidth} listening={false} />
+  }
+  return <Rect width={w} height={h} cornerRadius={el.radius} stroke={el.stroke} strokeWidth={el.strokeWidth} listening={false} />
 }
 
 function frameShadowShape(el: FrameElement, sh: Record<string, unknown>) {
-  switch (el.frameShape) {
-    case 'ellipse':
-    case 'circle': {
-      const rx = el.frameShape === 'circle' ? Math.min(el.width, el.height) / 2 : el.width / 2
-      const ry = el.frameShape === 'circle' ? Math.min(el.width, el.height) / 2 : el.height / 2
-      return <Ellipse x={el.width / 2} y={el.height / 2} radiusX={rx} radiusY={ry} fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
-    }
-    case 'triangle':
-      return <Line points={[0, el.height, el.width / 2, 0, el.width, el.height]} closed fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
-    case 'hexagon': {
-      const pts = hexPoints(el.width, el.height)
-      return <Line points={pts.flat()} closed fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
-    }
-    default:
-      return <Rect width={el.width} height={el.height} cornerRadius={el.radius} fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+  const { width: w, height: h, frameShape } = el
+  if (frameShape === 'polaroid' || frameShape === 'phone' || frameShape === 'laptop' || frameShape === 'browser') {
+    return null
   }
+  if (frameShape === 'squircle') {
+    return <Rect width={w} height={h} cornerRadius={Math.min(w, h) * 0.28} fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+  }
+  const poly = framePolygonPoints(frameShape, w, h)
+  if (poly) {
+    return <Line points={poly.flat()} closed fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+  }
+  if (frameShape === 'ellipse' || frameShape === 'circle') {
+    const rx = frameShape === 'circle' ? Math.min(w, h) / 2 : w / 2
+    const ry = frameShape === 'circle' ? Math.min(w, h) / 2 : h / 2
+    return <Ellipse x={w / 2} y={h / 2} radiusX={rx} radiusY={ry} fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
+  }
+  return <Rect width={w} height={h} cornerRadius={el.radius} fill="#000000" listening={false} perfectDrawEnabled={false} {...sh} />
 }
 
 export function FrameNode({ el, common }: { el: FrameElement; common: Record<string, unknown> }) {
@@ -246,23 +337,29 @@ export function FrameNode({ el, common }: { el: FrameElement; common: Record<str
     ? { shadowColor: el.shadow.color, shadowBlur: el.shadow.blur, shadowOffsetX: el.shadow.offsetX, shadowOffsetY: el.shadow.offsetY }
     : {}
 
-  // cover-fit the image inside the frame box
+  const ap = frameAperture(el.frameShape, el.width, el.height)
+  const zoomMul = Math.max(1, Math.min(3, el.imageScale ?? 1))
+  const panX = el.imageOffsetX ?? 0
+  const panY = el.imageOffsetY ?? 0
+
   let img: React.ReactNode = null
   if (image && el.naturalWidth > 0 && el.naturalHeight > 0) {
-    const scale = Math.max(el.width / el.naturalWidth, el.height / el.naturalHeight)
+    const scale = Math.max(ap.w / el.naturalWidth, ap.h / el.naturalHeight) * zoomMul
     const dw = el.naturalWidth * scale
     const dh = el.naturalHeight * scale
-    const dx = (el.width - dw) / 2
-    const dy = (el.height - dh) / 2
+    const dx = ap.x + (ap.w - dw) / 2 + panX
+    const dy = ap.y + (ap.h - dh) / 2 + panY
     img = <KonvaImage image={image} x={dx} y={dy} width={dw} height={dh} listening={false} />
   }
 
   return (
     <Group {...common} clip={undefined}>
       {el.shadow?.enabled && frameShadowShape(el, sh)}
+      {frameBezel(el, sh)}
       <Group clipFunc={frameClip(el)}>
         {img ?? framePlaceholder(el)}
       </Group>
+      {frameBorderOutline(el)}
     </Group>
   )
 }

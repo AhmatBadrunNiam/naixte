@@ -10,7 +10,8 @@ import { addChart, addEmbed, addFrame, addGraphic, addLine, addPhotoGrid, addPol
 import { useEditorStore } from '@/store/editor-store'
 import { cn } from '@/lib/utils'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { FRAME_SHAPES, type ChartKind } from '@/lib/types'
+import { FRAME_SHAPE_LABELS, type ChartKind, type FrameShape } from '@/lib/types'
+import { frameClipPathD } from '@/lib/v06-geometry'
 
 function GraphicIcon({ path }: { path: string }) {
   return (
@@ -381,19 +382,29 @@ export function ElementsPanel() {
         </div>
       </TabsContent>
 
-      {/* v0.6: frames (image-in-shape) */}
-      <TabsContent value="frames" className="flex-1 overflow-y-auto cv-scroll-dark p-4 mt-0">
-        <p className="text-[11px] text-white/45 leading-relaxed mb-3">
-          Drop an upload or photo onto a frame to fill it — the image is clipped to the shape.
+      {/* v0.6+: 15 Canva-style drop-to-fill photo frames */}
+      <TabsContent value="frames" className="flex-1 overflow-y-auto cv-scroll-dark p-4 mt-0 space-y-4">
+        <p className="text-[11px] text-white/45 leading-relaxed">
+          Drop an upload or photo onto any frame to clip it inside the shape. Adjust focal zoom and border from the toolbar.
         </p>
-        <SectionTitle>Shapes</SectionTitle>
-        <div className="grid grid-cols-3 gap-2">
-          {FRAME_SHAPES.map((fs) => (
-            <ShapeTile key={fs} label={fs === 'rect' ? 'Rectangle' : fs === 'ellipse' ? 'Ellipse' : fs === 'triangle' ? 'Triangle' : fs === 'hexagon' ? 'Hexagon' : 'Circle'} onClick={() => addFrame(fs)}>
-              <FrameIconFor shape={fs} />
-            </ShapeTile>
-          ))}
-        </div>
+        {(
+          [
+            { title: 'Basic', shapes: ['rect', 'circle', 'ellipse', 'squircle', 'arch'] as FrameShape[] },
+            { title: 'Organic & Badges', shapes: ['triangle', 'hexagon', 'diamond', 'star', 'heart', 'blob'] as FrameShape[] },
+            { title: 'Devices & Editorial', shapes: ['polaroid', 'phone', 'laptop', 'browser'] as FrameShape[] },
+          ] as const
+        ).map((grp) => (
+          <div key={grp.title}>
+            <SectionTitle>{grp.title}</SectionTitle>
+            <div className="grid grid-cols-3 gap-2">
+              {grp.shapes.map((fs) => (
+                <ShapeTile key={fs} label={FRAME_SHAPE_LABELS[fs]} onClick={() => addFrame(fs)}>
+                  <FrameIconFor shape={fs} />
+                </ShapeTile>
+              ))}
+            </div>
+          </div>
+        ))}
       </TabsContent>
 
       {/* Photo collage grids — multi-slot drop-to-fill FrameElement layouts */}
@@ -480,12 +491,24 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <h4 className="text-[11px] font-bold text-white/45 uppercase tracking-wide mb-2.5">{children}</h4>
 }
 
-function FrameIconFor({ shape }: { shape: string }) {
-  if (shape === 'ellipse') return <span className="h-6 w-6 rounded-full border-2 border-dashed border-white/80" aria-hidden="true" />
-  if (shape === 'circle') return <span className="h-6 w-6 rounded-full border-2 border-dashed border-[#7630D7]" aria-hidden="true" />
-  if (shape === 'triangle') return <span className="w-0 h-0 border-l-[14px] border-r-[14px] border-b-[24px] border-l-transparent border-r-transparent border-b-white/60" aria-hidden="true" />
-  if (shape === 'hexagon') return <Hexagon size={26} strokeWidth={1.8} className="text-white/80" />
-  return <Frame size={26} strokeWidth={1.8} className="text-white/80" />
+function FrameIconFor({ shape }: { shape: FrameShape }) {
+  const w = shape === 'phone' ? 56 : shape === 'laptop' || shape === 'browser' ? 88 : 76
+  const h = shape === 'laptop' ? 62 : shape === 'browser' ? 66 : shape === 'phone' ? 86 : 76
+  const d = frameClipPathD(shape, w, h, 10)
+  return (
+    <svg viewBox={`-6 -6 ${w + 12} ${h + 12}`} className="h-7 w-7" aria-hidden="true">
+      {(shape === 'polaroid' || shape === 'phone' || shape === 'browser') && (
+        <rect x={0} y={0} width={w} height={h} rx={shape === 'phone' ? 10 : 6} fill="rgba(255,255,255,0.1)" stroke="rgba(255,255,255,0.5)" strokeWidth={3} />
+      )}
+      {shape === 'laptop' && (
+        <>
+          <rect x={7} y={0} width={w - 14} height={h * 0.82} rx={5} fill="rgba(255,255,255,0.1)" stroke="rgba(255,255,255,0.5)" strokeWidth={3} />
+          <rect x={0} y={h * 0.82} width={w} height={h * 0.18} rx={3} fill="rgba(255,255,255,0.55)" />
+        </>
+      )}
+      <path d={d} fill="rgba(2, 192, 204, 0.24)" stroke="rgba(255, 255, 255, 0.85)" strokeWidth={3.5} strokeDasharray="6 4" />
+    </svg>
+  )
 }
 
 function EmbedComposer() {
