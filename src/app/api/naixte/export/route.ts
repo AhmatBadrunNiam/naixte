@@ -10,6 +10,7 @@ import { ZipWriter } from '@/lib/pptx/zip-writer'
 import {
   exportDesignHeadlessPptx,
   exportDesignHeadlessSvg,
+  inlineServerMediaForPages,
   verifyExportSignature,
 } from '@/naixte/headless-export'
 import { renderSlideToPng } from '@/naixte/media-vision'
@@ -147,13 +148,14 @@ async function __naixte_export_get(req: NextRequest) {
       })
     }
 
-    // SVG format: single slide (or 1-page deck) returns image/svg+xml; multi-slide without slide param returns .zip of SVGs
-    if (slideNum || allPages.length === 1) {
+    // SVG format: inline /api/media/... assets so exported SVGs are self-contained everywhere
+    const inlinedSvgPages = await inlineServerMediaForPages(allPages)
+    if (slideNum || inlinedSvgPages.length === 1) {
       const idx = slideNum ?? 1
       const { singleSvg } = exportDesignHeadlessSvg({
         designWidth: design.width,
         designHeight: design.height,
-        pages: allPages,
+        pages: inlinedSvgPages,
         slideNumber: idx,
       })
       return new NextResponse(singleSvg ?? '', {
@@ -171,7 +173,7 @@ async function __naixte_export_get(req: NextRequest) {
     const { svgs } = exportDesignHeadlessSvg({
       designWidth: design.width,
       designHeight: design.height,
-      pages: allPages,
+      pages: inlinedSvgPages,
     })
     const zip = new ZipWriter()
     for (let i = 0; i < svgs.length; i++) {

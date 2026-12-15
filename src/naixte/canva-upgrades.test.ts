@@ -35,6 +35,12 @@ import {
   replaceTextInPages,
 } from '@/lib/canva-power-ops'
 import { ZipWriter } from '@/lib/pptx/zip-writer'
+import { PdfWriter, pdfTextString } from '@/lib/pdf/pdf-writer'
+import { PdfImageEmbedder } from '@/lib/pdf/image-embed'
+import { exportDesignToPptx } from '@/lib/pptx-export'
+import { svgImageFilterParts } from '@/lib/image-filters'
+import { enhanceRaster, lanczosUpscale } from '@/lib/upscale'
+import { createImageElement } from '@/lib/types'
 
 describe('Canva parity upgrades', () => {
   beforeEach(() => {
@@ -707,7 +713,7 @@ describe('Canva parity upgrades', () => {
     expect(useEditorStore.getState().pages[0].hidden).toBeUndefined()
     useEditorStore.setState({ readOnly: false })
 
-    // 5. Multi-page ZIP packaging via ZipWriter
+    // 5. Multi-page ZIP packaging via ZipWriter (with UTF-8 flag 0x0800)
     const zip = new ZipWriter()
     await zip.addText('deck-page-1.svg', '<svg xmlns="http://www.w3.org/2000/svg"></svg>')
     await zip.addBytes('deck-page-2.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), { store: true })
@@ -717,5 +723,127 @@ describe('Canva parity upgrades', () => {
     expect(archive[1]).toBe(0x4b) // 'K'
     expect(archive[2]).toBe(0x03)
     expect(archive[3]).toBe(0x04)
+    // Local file header flags at offset 6..7 must include UTF-8 bit 0x0800
+    expect(archive[6] | (archive[7] << 8)).toBe(0x0800)
+  })
+
+  it('produces valid non-corrupt PDF image streams, valid OOXML PPTX rels/order, valid SVG kernelMatrix, and working Lanczos-3 + enhanceRaster', async () => {
+    // 1. PDF image stream dictionary must NEVER emit double `<< <<` syntax
+    const pdf = new PdfWriter()
+    const embedder = new PdfImageEmbedder(pdf)
+    const rgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 255])
+    await embedder.embedCanvas({ width: 2, height: 2, data: rgba })
+    const root = pdf.addObject('<< /Type /Catalog >>')
+    const pdfStr = new TextDecoder('latin1').decode(pdf.finalize(root))
+    expect(pdfStr).not.toContain('<< <<')
+    expect(pdfStr).toContain('/Type /XObject /Subtype /Image /Width 2 /Height 2')
+    expect(pdfStr).toContain('/SMask ')
+
+    // Astral Unicode (emoji) in /Title emits valid even-length UTF-16BE surrogate pair hex
+    const emojiTitle = pdfTextString('Banner 🚀 Mutu')
+    expect(emojiTitle).toMatch(/^<FEFF[0-9A-F]+>$/)
+    expect((emojiTitle.length - 2) % 4).toBe(0)
+
+    // 2. PPTX OOXML integrity: valid rId2/rId3 image rels, .jpg extension for JPEG, closed </a:blip>,
+    //    <a:solidFill> before <a:latin>, <a:prstDash> before <a:round/>, and notesSlide relationship
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6QAAAABJRU5ErkJggg=='
+    const tinyJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=='
+    const pptxPage: PageData = {
+      id: 'p-pptx-ooxml',
+      background: { type: 'solid', color: '#E30613' },
+      notes: 'Speaker note for slide 1',
+      elements: [
+        createShapeElement('rect', {
+          x: 20,
+          y: 20,
+          width: 300,
+          height: 120,
+          fill: '#FFFFFF',
+          stroke: '#C81022',
+          strokeWidth: 3,
+          strokeDash: 'dashed',
+          cornerRadii: [18, 18, 18, 18],
+        }),
+        createTextElement({ text: 'KEBIJAKAN MUTU ≥ 90%', x: 40, y: 40, width: 260, height: 60, fill: '#1E1E1E', fontFamily: 'Montserrat', bold: true }),
+        createImageElement(tinyPng, 1, 1, { x: 40, y: 160, width: 100, height: 100, opacity: 0.85 }),
+        createImageElement(tinyJpg, 1, 1, { x: 160, y: 160, width: 100, height: 100, opacity: 1 }),
+      ],
+    }
+    const pptxRes = await exportDesignToPptx({
+      designWidth: 1920,
+      designHeight: 1278,
+      pages: [pptxPage],
+      title: 'Kebijakan Mutu',
+    })
+    const pptxBytes = new Uint8Array(await pptxRes.blob.arrayBuffer())
+    // Extract entries from ZIP (all entries are small or stored/deflated; use Node zlib for verification)
+    const zlib = await import('node:zlib')
+    const entries = new Map<string, string>()
+    let off = 0
+    const dv = new DataView(pptxBytes.buffer, pptxBytes.byteOffset, pptxBytes.byteLength)
+    while (off + 30 <= pptxBytes.length && dv.getUint32(off, true) === 0x04034b50) {
+      const method = dv.getUint16(off + 8, true)
+      const csize = dv.getUint32(off + 18, true)
+      const nlen = dv.getUint16(off + 26, true)
+      const xlen = dv.getUint16(off + 28, true)
+      const name = new TextDecoder().decode(pptxBytes.subarray(off + 30, off + 30 + nlen))
+      const dataStart = off + 30 + nlen + xlen
+      const raw = pptxBytes.subarray(dataStart, dataStart + csize)
+      if (name.endsWith('.xml') || name.endsWith('.rels')) {
+        const plain = method === 8 ? zlib.inflateRawSync(raw) : raw
+        entries.set(name, new TextDecoder().decode(plain))
+      }
+      off = dataStart + csize
+    }
+    const slideXml = entries.get('ppt/slides/slide1.xml') ?? ''
+    const slideRels = entries.get('ppt/slides/_rels/slide1.xml.rels') ?? ''
+    expect(slideRels).toContain('Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"')
+    expect(slideRels).toContain('Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"')
+    expect(slideRels).toContain('Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.jpg"')
+    expect(slideRels).toContain('relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"')
+    expect(slideRels).not.toContain('Id="media/')
+    expect(slideXml).not.toContain('</a:blip<a:stretch>')
+    expect(slideXml).toContain('</a:blip><a:stretch>')
+    expect(slideXml).toContain('<a:prstDash val="dash"/><a:round/></a:ln>')
+    const rPrStart = slideXml.indexOf('<a:rPr ')
+    const rPrEnd = slideXml.indexOf('</a:rPr>', rPrStart)
+    const rPrSnippet = slideXml.slice(rPrStart, rPrEnd)
+    expect(rPrSnippet.indexOf('<a:solidFill>')).toBeGreaterThan(-1)
+    expect(rPrSnippet.indexOf('<a:latin ')).toBeGreaterThan(rPrSnippet.indexOf('<a:solidFill>'))
+
+    // 3. SVG filter uses valid `kernelMatrix` (never `kernel=`) and supports warmth + duotone
+    const defs: string[] = []
+    let fid = 0
+    const flt = svgImageFilterParts(
+      { filter: 'sharpen', filterIntensity: 80, warmth: 25, duotone: { shadow: '#112233', highlight: '#FFEECC', intensity: 60 } },
+      { nextId: (p) => `${p}${++fid}`, defs: (s) => defs.push(s) },
+      { x: 0, y: 0, w: 100, h: 100 }
+    )
+    expect(flt.attr).toContain('filter="url(#')
+    const defXml = defs.join('\n')
+    expect(defXml).toContain('kernelMatrix=')
+    expect(defXml).not.toContain(' kernel=')
+
+    // 4. Lanczos-3 4x upscale + deterministic on-device enhanceRaster preserve alpha and boost contrast/clarity
+    const srcW = 4
+    const srcH = 4
+    const srcBuf = new Uint8ClampedArray(srcW * srcH * 4)
+    for (let y = 0; y < srcH; y++) {
+      for (let x = 0; x < srcW; x++) {
+        const i = (y * srcW + x) * 4
+        const v = (x + y) % 2 === 0 ? 70 : 185
+        srcBuf[i] = v
+        srcBuf[i + 1] = v
+        srcBuf[i + 2] = v
+        srcBuf[i + 3] = x === 0 && y === 0 ? 0 : 255
+      }
+    }
+    const up = lanczosUpscale({ data: srcBuf, width: srcW, height: srcH }, 4)
+    expect(up.width).toBe(16)
+    expect(up.height).toBe(16)
+    const enh = enhanceRaster({ data: srcBuf, width: srcW, height: srcH })
+    expect(enh.data[3]).toBe(0) // transparent pixel stays transparent
+    expect(enh.data[4]).toBeGreaterThan(185) // bright pixel boosted by contrast/clarity
+    expect(enh.data[8]).toBeLessThan(70) // dark pixel deepened cleanly
   })
 })

@@ -32,6 +32,7 @@ import type {
   TextSpan,
 } from '@/lib/types'
 import { normalizeSpans } from '@/lib/rich-text'
+import { imageHasFilters } from '@/lib/image-filters'
 import { polygonPoints, starPointsEx, stretchPts, type Pt } from '@/lib/shapes'
 import { effectiveDashStyle, resolveConnectorGeometry } from '@/lib/connectors'
 import { fitFontSize } from '@/lib/text-fit'
@@ -187,9 +188,15 @@ function shapeXml(s: ShapeElement, id: number, ctx: SlideMapContext): string | n
   let geom = ''
   const origin: 'topleft' | 'center' = s.type === 'ellipse' || s.type === 'star' || s.type === 'polygon' ? 'center' : 'topleft'
   if (s.type === 'rect') {
-    geom =
+    const effRadius =
       s.cornerRadius > 0
-        ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${Math.min(50000, Math.round((s.cornerRadius / Math.max(1, Math.min(s.width, s.height))) * 100000))}"/></a:avLst></a:prstGeom>`
+        ? s.cornerRadius
+        : s.cornerRadii
+          ? Math.max(...s.cornerRadii)
+          : 0
+    geom =
+      effRadius > 0
+        ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${Math.min(50000, Math.round((effRadius / Math.max(1, Math.min(s.width, s.height))) * 100000))}"/></a:avLst></a:prstGeom>`
         : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
   } else if (s.type === 'ellipse') {
     geom = '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>'
@@ -212,7 +219,9 @@ function shapeXml(s: ShapeElement, id: number, ctx: SlideMapContext): string | n
         : ''
   const stroke =
     s.strokeWidth > 0
-      ? strokeLn(s.stroke, s.strokeWidth).replace('</a:ln>', `${dashXml}</a:ln>`)
+      ? dashXml
+        ? strokeLn(s.stroke, s.strokeWidth).replace('<a:round/></a:ln>', `${dashXml}<a:round/></a:ln>`)
+        : strokeLn(s.stroke, s.strokeWidth)
       : '<a:ln><a:noFill/></a:ln>'
   let txBody = '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>'
   if (s.text) {
@@ -352,7 +361,8 @@ function runXml(text: string, style: RunStyle, el: TextElement, fontSizePx: numb
     .join(' ')
   const font = `<a:latin typeface="${xesc(el.fontFamily)}"/><a:ea typeface="${xesc(el.fontFamily)}"/><a:cs typeface="${xesc(el.fontFamily)}"/>`
   const fill = solidFill(style.color && parseColor(style.color) ? style.color : el.fillGradient ? el.fillGradient.from : el.fill, { opacity: el.opacity })
-  return `<a:r><a:rPr ${rPr} dirty="0">${font}${fill}</a:rPr><a:t>${xesc(text)}</a:t></a:r>`
+  // OOXML CT_TextCharacterProperties requires <a:solidFill> BEFORE <a:latin>/<a:ea>/<a:cs>
+  return `<a:r><a:rPr ${rPr} dirty="0">${fill}${font}</a:rPr><a:t>${xesc(text)}</a:t></a:r>`
 }
 
 /** Split a text + span list into paragraphs of styled runs. */
@@ -479,17 +489,25 @@ function stickerXml(s: StickerElement, id: number): string {
   )
 }
 
-async function imageXml(im: ImageElement, id: number, ctx: SlideMapContext, imageRels: Map<string, string>): Promise<string | null> {
+async function imageXml(
+  im: ImageElement,
+  id: number,
+  ctx: SlideMapContext,
+  registerImageRel: (part: string) => string,
+): Promise<string | null> {
   // masked / filtered / shadowed images ride the raster path
   if (im.maskShape && im.maskShape !== 'none') return null
-  if (im.brightness || im.contrast || im.saturation || (im.filter && im.filter !== 'none') || (im.tintColor && (im.tintOpacity ?? 1) > 0) || ((im.borderWidth ?? 0) > 0 && im.borderColor) || im.shadow?.enabled) return null
+  if (
+    imageHasFilters(im) ||
+    (im.tintColor && (im.tintOpacity ?? 1) > 0) ||
+    ((im.borderWidth ?? 0) > 0 && im.borderColor) ||
+    im.shadow?.enabled
+  ) {
+    return null
+  }
   const part = await ctx.media.imagePart(im.src)
   if (!part) return null
-  let rid = imageRels.get(part)
-  if (!rid) {
-    rid = `rId${imageRels.size + 1}`
-    imageRels.set(part, rid)
-  }
+  const rid = registerImageRel(part)
   const geom =
     im.radius > 0
       ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${Math.min(50000, Math.round((im.radius / Math.max(1, Math.min(im.width, im.height))) * 100000))}"/></a:avLst></a:prstGeom>`
@@ -498,7 +516,7 @@ async function imageXml(im: ImageElement, id: number, ctx: SlideMapContext, imag
   return (
     `<p:pic>` +
     `<p:nvPicPr><p:cNvPr id="${id}" name="${xesc(im.name || `Image ${id}`)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
-    `<p:blipFill><a:blip r:embed="${rid}"${alpha ? `>${alpha}</a:blip` : '/>'}` +
+    `<p:blipFill><a:blip r:embed="${rid}"${alpha ? `>${alpha}</a:blip>` : '/>'}` +
     `<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
     `<p:spPr>` +
     xfrmXml(im, 'topleft', im.flipH, im.flipV) +
@@ -511,7 +529,12 @@ async function imageXml(im: ImageElement, id: number, ctx: SlideMapContext, imag
 
 // ── the raster fallback (the PDF rasterStrip pattern) ────────
 
-async function rasterXml(el: AnyElement, id: number, ctx: SlideMapContext, imageRels: Map<string, string>): Promise<string | null> {
+async function rasterXml(
+  el: AnyElement,
+  id: number,
+  ctx: SlideMapContext,
+  registerImageRel: (part: string) => string,
+): Promise<string | null> {
   if (typeof document === 'undefined') return null
   try {
     const { buildKonvaNode } = await import('@/lib/video-export')
@@ -545,11 +568,7 @@ async function rasterXml(el: AnyElement, id: number, ctx: SlideMapContext, image
       const bytes = new Uint8Array(await blob.arrayBuffer())
       const part = await ctx.media.registerRaster(bytes)
       if (!part) return null
-      let rid = imageRels.get(part)
-      if (!rid) {
-        rid = `rId${imageRels.size + 1}`
-        imageRels.set(part, rid)
-      }
+      const rid = registerImageRel(part)
       return (
         `<p:pic>` +
         `<p:nvPicPr><p:cNvPr id="${id}" name="${xesc(el.name || `Element ${id}`)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
@@ -630,6 +649,15 @@ export async function mapSlide(
   ctx: SlideMapContext,
 ): Promise<MappedSlide> {
   const imageRels = new Map<string, string>()
+  const partToRid = new Map<string, string>()
+  const registerImageRel = (part: string): string => {
+    const existing = partToRid.get(part)
+    if (existing) return existing
+    const rid = `rId${imageRels.size + 2}` // rId1 is reserved for slideLayout1.xml
+    partToRid.set(part, rid)
+    imageRels.set(rid, part)
+    return rid
+  }
   const soundRels = new Map<string, string>()
   const shapes: string[] = []
   const animated: AnimatedShape[] = []
@@ -638,10 +666,20 @@ export async function mapSlide(
   let hasSound = false
   const t = pageTransform(page, designW, designH)
 
-  const background =
-    page.background.type === 'gradient'
-      ? `<p:bg><p:bgPr>${gradFillXml(page.background, 1)}<a:effectLst/></p:bgPr></p:bg>`
-      : `<p:bg><p:bgPr>${solidFill(page.background.type === 'solid' ? page.background.color : (page.background.fallbackColor ?? '#FFFFFF'))}<a:effectLst/></p:bgPr></p:bg>`
+  let background: string
+  if (page.background.type === 'gradient') {
+    background = `<p:bg><p:bgPr>${gradFillXml(page.background, 1)}<a:effectLst/></p:bgPr></p:bg>`
+  } else if (page.background.type === 'image') {
+    const bgPart = await ctx.media.imagePart(page.background.src)
+    if (bgPart) {
+      const bgRid = registerImageRel(bgPart)
+      background = `<p:bg><p:bgPr><a:blipFill><a:blip r:embed="${bgRid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>`
+    } else {
+      background = `<p:bg><p:bgPr>${solidFill(page.background.fallbackColor ?? '#FFFFFF')}<a:effectLst/></p:bgPr></p:bg>`
+    }
+  } else {
+    background = `<p:bg><p:bgPr>${solidFill(page.background.color)}<a:effectLst/></p:bgPr></p:bg>`
+  }
 
   void designW
   void designH
@@ -674,7 +712,7 @@ export async function mapSlide(
         if (sk.svg) native = false
         else xml = stickerXml(sk, id)
       } else if (el.type === 'image') {
-        xml = await imageXml(el as ImageElement, id, ctx, imageRels)
+        xml = await imageXml(el as ImageElement, id, ctx, registerImageRel)
       } else if (el.type === 'group') {
         // children are page-absolute (svg-export parity) — recurse
         await walk((el as { children: AnyElement[] }).children)
@@ -683,7 +721,7 @@ export async function mapSlide(
         native = false
       }
       if (!xml || !native) {
-        const r = await rasterXml(el, id, ctx, imageRels)
+        const r = await rasterXml(el, id, ctx, registerImageRel)
         if (r) {
           shapes.push(r)
           rasters++

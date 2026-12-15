@@ -64,15 +64,45 @@ export async function captureStage(opts: {
   try {
     // Ensure any stale clip on the live layer is cleared before rendering.
     layer.clip(null)
-    return layer.toDataURL({
-      x: rect.x,
-      y: rect.y,
-      width: rect.width,
-      height: rect.height,
-      pixelRatio: opts.pixelScale / zoom,
-      mimeType: opts.mimeType ?? 'image/png',
-      quality: opts.quality ?? 0.92,
-    })
+    const mimeType = opts.mimeType ?? 'image/png'
+    const quality = opts.quality ?? 0.92
+
+    const renderAtScale = (scale: number): string => {
+      // Avoid float off-by-1 truncation in Konva's SceneCanvas (Math.floor(rect.width * ratio))
+      const targetW = Math.max(1, Math.round(pageWidth * scale))
+      const exactRatio = (targetW + 0.01) / Math.max(1e-6, rect.width)
+      return layer.toDataURL({
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        pixelRatio: exactRatio,
+        mimeType,
+        quality,
+      })
+    }
+
+    const isValidDataUrl = (u: string): boolean =>
+      typeof u === 'string' && u.startsWith('data:image/') && u.length > 64
+
+    const maxSide = 16384
+    const maxSafeScale = Math.min(opts.pixelScale, maxSide / Math.max(1, pageWidth, pageHeight))
+    let out = renderAtScale(maxSafeScale)
+
+    // If the GPU/browser rejected a huge offscreen canvas (e.g. 4× on Safari/low-VRAM)
+    // and returned "data:,", retry gracefully at a safe 16 MP cap instead of emitting a 0-byte file.
+    if (!isValidDataUrl(out)) {
+      const areaCapScale = Math.sqrt(16_000_000 / Math.max(1, pageWidth * pageHeight))
+      const fallbackScale = Math.max(1, Math.min(maxSafeScale * 0.7, areaCapScale))
+      if (fallbackScale < maxSafeScale) {
+        out = renderAtScale(fallbackScale)
+      }
+    }
+
+    if (!isValidDataUrl(out)) {
+      throw new Error('Could not render canvas image (canvas may be too large or contain a blocked external image).')
+    }
+    return out
   } finally {
     if (gridNodes.length || bgNodes.length) {
       gridNodes.forEach((n) => n.show())

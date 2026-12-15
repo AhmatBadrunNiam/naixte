@@ -39,13 +39,39 @@ function sanitizeFilename(name: string): string {
   return (name || 'naixte-design').trim().toLowerCase().replace(/[^a-z0-9-_ ]/g, '').replace(/\s+/g, '-') || 'naixte-design'
 }
 
+function dataUrlToBlob(dataUrl: string): Blob {
+  const comma = dataUrl.indexOf(',')
+  if (!dataUrl.startsWith('data:') || comma < 0) {
+    throw new Error('Export produced invalid image data.')
+  }
+  const header = dataUrl.slice(5, comma)
+  const mime = header.split(';')[0] || 'application/octet-stream'
+  const bytes = dataUrlToUint8Array(dataUrl)
+  if (!bytes.length) {
+    throw new Error('Export produced an empty file. Try a lower resolution scale.')
+  }
+  return new Blob([bytes as BlobPart], { type: mime })
+}
+
 function triggerDownload(url: string, filename: string) {
+  let href = url
+  let revoke = false
+  // Chromium rejects/corrupts <a href="data:..."> above ~2 MB (common for 2x-4x PNGs).
+  // Always convert data URLs to Blob object URLs before triggering the download.
+  if (url.startsWith('data:')) {
+    const blob = dataUrlToBlob(url)
+    href = URL.createObjectURL(blob)
+    revoke = true
+  }
   const a = document.createElement('a')
-  a.href = url
+  a.href = href
   a.download = filename
   document.body.appendChild(a)
   a.click()
   a.remove()
+  if (revoke) {
+    setTimeout(() => URL.revokeObjectURL(href), 60_000)
+  }
 }
 
 function dataUrlToUint8Array(dataUrl: string): Uint8Array {
@@ -432,6 +458,9 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             quality: format === 'jpg' || format === 'webp' ? quality / 100 : WEBP_QUALITY,
             transparentBg: format === 'png' && transparentBg,
           })
+          if (!url || !url.startsWith('data:image/') || url.length < 64) {
+            throw new Error('Browser canvas could not encode this resolution. Try 2× or 3× quality.')
+          }
           // honest-degradation guard: if the browser handed back PNG
           // bytes despite the webp request, refuse rather than save a
           // mislabelled file (the Safari fallback path)

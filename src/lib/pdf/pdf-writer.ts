@@ -51,17 +51,10 @@ export function pdfEscapeLiteral(s: string): string {
 export function pdfTextString(s: string): string {
   if (/^[\x20-\x7e]*$/.test(s)) return `(${pdfEscapeLiteral(s)})`
   let hex = 'FEFF'
+  // JS strings are already UTF-16 code units, so emitting each 16-bit code unit
+  // directly produces spec-compliant UTF-16BE (including surrogate pairs for emoji).
   for (let i = 0; i < s.length; i++) {
-    const u = s.charCodeAt(i)
-    if (u >= 0xd800 && u <= 0xdbff && i + 1 < s.length) {
-      const lo = s.charCodeAt(i + 1)
-      if (lo >= 0xdc00 && lo <= 0xdfff) {
-        hex += ((u - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000).toString(16).padStart(4, '0')
-        i++
-        continue
-      }
-    }
-    hex += u.toString(16).padStart(4, '0')
+    hex += s.charCodeAt(i).toString(16).padStart(4, '0')
   }
   return `<${hex.toUpperCase()}>`
 }

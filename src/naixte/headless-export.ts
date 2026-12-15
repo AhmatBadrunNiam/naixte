@@ -363,17 +363,20 @@ export async function exportDesignHeadlessPptx(opts: {
   for (let i = 0; i < n; i++) {
     const slide = mapped[i]
     await zip.addText(`ppt/slides/slide${i + 1}.xml`, slide.xml)
+    const hasNotes = Boolean(pages[i].notes?.trim())
+    const notesRel = hasNotes
+      ? `<Relationship Id="rId${slide.imageRels.size + slide.soundRels.size + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${i + 1}.xml"/>`
+      : ''
     const rels =
-      slide.imageRels.size === 0
-        ? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`
-        : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>` +
-          [...slide.imageRels.entries()]
-            .map(([rid, part]) => `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../${part}"/>`)
-            .join('') +
-          `</Relationships>`
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>` +
+      [...slide.imageRels.entries()]
+        .map(([rid, part]) => `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../${part}"/>`)
+        .join('') +
+      notesRel +
+      `</Relationships>`
     await zip.addText(`ppt/slides/_rels/slide${i + 1}.xml.rels`, rels)
-    if (pages[i].notes?.trim()) {
+    if (hasNotes) {
       await zip.addText(`ppt/notesSlides/notesSlide${i + 1}.xml`, notesSlideXml(pages[i].notes!.trim()))
       await zip.addText(`ppt/notesSlides/_rels/notesSlide${i + 1}.xml.rels`, notesSlideRelsXml(i + 1))
     }
@@ -385,6 +388,74 @@ export async function exportDesignHeadlessPptx(opts: {
 
   const bytes = await zip.finalize()
   return { bytes, pages: n, natives, notes }
+}
+
+/** Resolve relative `/api/media/<id>` URLs in pages to self-contained data URLs on the server. */
+export async function inlineServerMediaForPages(pages: PageData[]): Promise<PageData[]> {
+  const ids = new Set<string>()
+  const scan = (val: unknown): void => {
+    if (!val || typeof val !== 'object') return
+    const v = val as {
+      src?: string
+      background?: { type?: unknown; src?: string } | null
+      imageFill?: { src?: string } | null
+      children?: unknown[]
+      elements?: unknown[]
+    }
+    for (const s of [v.src, v.background?.type === 'image' ? v.background.src : undefined, v.imageFill?.src]) {
+      if (typeof s === 'string') {
+        const m = s.match(/^\/api\/media\/([a-zA-Z0-9_-]+)/)
+        if (m) ids.add(m[1])
+      }
+    }
+    if (Array.isArray(v.children)) v.children.forEach(scan)
+    if (Array.isArray(v.elements)) v.elements.forEach(scan)
+  }
+  for (const p of pages) scan(p)
+  if (!ids.size) return pages
+
+  const dataMap = new Map<string, string>()
+  await Promise.all(
+    [...ids].map(async (id) => {
+      try {
+        const rows = await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
+          `SELECT mime, bytes FROM "Media" WHERE id = $1 LIMIT 1`,
+          id
+        )
+        const asset = rows[0]
+        if (asset?.bytes && asset.bytes.length <= 12 * 1024 * 1024) {
+          const mime = asset.mime || 'image/png'
+          dataMap.set(`/api/media/${id}`, `data:${mime};base64,${Buffer.from(asset.bytes).toString('base64')}`)
+        }
+      } catch {
+        /* keep relative url */
+      }
+    })
+  )
+  if (!dataMap.size) return pages
+
+  const copy = JSON.parse(JSON.stringify(pages)) as PageData[]
+  const rewrite = (val: unknown): void => {
+    if (!val || typeof val !== 'object') return
+    const v = val as {
+      src?: string
+      background?: { type?: unknown; src?: string } | null
+      imageFill?: { src?: string } | null
+      children?: unknown[]
+      elements?: unknown[]
+    }
+    if (typeof v.src === 'string' && dataMap.has(v.src)) v.src = dataMap.get(v.src)!
+    if (v.background?.type === 'image' && typeof v.background.src === 'string' && dataMap.has(v.background.src)) {
+      v.background.src = dataMap.get(v.background.src)!
+    }
+    if (v.imageFill && typeof v.imageFill.src === 'string' && dataMap.has(v.imageFill.src)) {
+      v.imageFill.src = dataMap.get(v.imageFill.src)!
+    }
+    if (Array.isArray(v.children)) v.children.forEach(rewrite)
+    if (Array.isArray(v.elements)) v.elements.forEach(rewrite)
+  }
+  for (const p of copy) rewrite(p)
+  return copy
 }
 
 export function exportDesignHeadlessSvg(opts: {

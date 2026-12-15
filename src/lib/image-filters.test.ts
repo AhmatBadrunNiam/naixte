@@ -316,7 +316,7 @@ describe('svgImageFilterParts — approximation primitives', () => {
     svgImageFilterParts({ filter: 'sharpen', filterIntensity: 80 }, s, bounds)
     const m = defs.join('\n')
     expect(m).toContain('feConvolveMatrix')
-    expect(m).toContain('kernel="0 -0.72 0 -0.72 3.88 -0.72 0 -0.72 0"')
+    expect(m).toContain('kernelMatrix="0 -0.72 0 -0.72 3.88 -0.72 0 -0.72 0"')
   })
 
   it('grayscale/warm/cool/vintage emit color matrices (linear = exact)', () => {

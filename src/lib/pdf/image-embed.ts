@@ -92,7 +92,7 @@ export class PdfImageEmbedder {
     let extra = ''
     if (hasAlpha && alphaZ) {
       const sm = this.pdf.addStreamObject(
-        `<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode >>`,
+        `/Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode`,
         alphaZ,
       )
       smask = ` /SMask ${this.pdf.ref(sm)}`
@@ -105,7 +105,7 @@ export class PdfImageEmbedder {
     }
     void extra
     const obj = this.pdf.addStreamObject(
-      `<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode${smask} >>`,
+      `/Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode${smask}`,
       objData,
     )
     return { objNum: obj, width: canvas.width, height: canvas.height }
@@ -131,7 +131,7 @@ export class PdfImageEmbedder {
     if (isJpeg && dims && fits) {
       // passthrough — the bytes are already DCT-coded
       const obj = this.pdf.addStreamObject(
-        `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode >>`,
+        `/Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`,
         bytes,
       )
       return { objNum: obj, width: dims.width, height: dims.height }

@@ -425,10 +425,11 @@ function rewriteComposite(data: Uint8Array, gidMap: Map<number, number>): Uint8A
   for (;;) {
     if (++guard > 64 || src + 4 > data.length) break
     const flags = (data[src] << 8) | data[src + 1]
+    const cleanFlags = flags & ~0x0100 // strip WE_HAVE_INSTRUCTIONS (subset omits fpgm/prep/cvt)
     const oldGid = (data[src + 2] << 8) | data[src + 3]
     const newGid = gidMap.get(oldGid) ?? 0
-    out[dst] = data[src]
-    out[dst + 1] = data[src + 1]
+    out[dst] = (cleanFlags >> 8) & 0xff
+    out[dst + 1] = cleanFlags & 0xff
     out[dst + 2] = (newGid >> 8) & 0xff
     out[dst + 3] = newGid & 0xff
     src += 4
@@ -649,7 +650,17 @@ export function subsetTtf(bytes: Uint8Array, codepoints: Iterable<number>): Subs
   const os2Orig = orig('OS/2')
   if (os2Orig) parts.push({ tag: 'OS/2', data: os2Orig })
   const postOrig = orig('post')
-  if (postOrig) parts.push({ tag: 'post', data: postOrig })
+  if (postOrig && postOrig.length >= 32) {
+    // Emit format 3.0 post table (header-only, no glyph-name table) so maxp.numGlyphs
+    // never mismatches an un-subsetted format 2.0 glyph list in strict PDF viewers.
+    const post3 = new Uint8Array(32)
+    post3.set(postOrig.subarray(0, 32), 0)
+    post3[0] = 0x00
+    post3[1] = 0x03
+    post3[2] = 0x00
+    post3[3] = 0x00
+    parts.push({ tag: 'post', data: post3 })
+  }
   parts.sort((a, b) => (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
 
   const numTables = parts.length

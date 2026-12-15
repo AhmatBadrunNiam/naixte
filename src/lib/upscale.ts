@@ -66,14 +66,15 @@ function resampleAxis(
   const out = new Uint8ClampedArray(dstW * dstH * 4)
   // scale factor: source pixels per destination pixel
   const scale = srcLen / dstLen
-  // kernel support in SOURCE pixels (at least 1 so pure upscales keep a
-  // meaningful window; downscales widen it proportionally)
-  const support = Math.max(1, 3 * scale)
-  // weight lookup discretised to 1/256 source px — the kernel is smooth
-  // and symmetric, a shared table keeps the loop allocation-light
+  // True Lanczos-3 kernel support in SOURCE pixels:
+  // - upscaling (scale <= 1): filterScale = 1, support = 3 source px (6-tap Lanczos-3)
+  // - downscaling (scale > 1): filterScale = scale, support = 3 * scale (anti-aliased)
+  const filterScale = Math.max(1, scale)
+  const support = 3 * filterScale
+  // weight lookup across [0..3] kernel domain — shared table keeps loop allocation-light
   const TABLE_N = 1024
   const table = new Float32Array(TABLE_N + 1)
-  for (let i = 0; i <= TABLE_N; i++) table[i] = lanczos3((i / TABLE_N) * support)
+  for (let i = 0; i <= TABLE_N; i++) table[i] = lanczos3((i / TABLE_N) * 3)
 
   const srcStride = src.width * 4
   const dstStride = dstW * 4
@@ -83,20 +84,20 @@ function resampleAxis(
     const centre = (d + 0.5) * scale - 0.5
     const lo = Math.max(0, Math.ceil(centre - support))
     const hi = Math.min(srcLen - 1, Math.floor(centre + support))
-    const taps: { idx: number; w: number }[] = []
+    const taps: { idx: number; w: number; dist: number }[] = []
     let wsum = 0
     for (let s = lo; s <= hi; s++) {
       const dist = Math.abs(s - centre)
       const w = dist >= support ? 0 : table[Math.min(TABLE_N, Math.round((dist / support) * TABLE_N))]
       if (w !== 0) {
-        taps.push({ idx: s, w })
+        taps.push({ idx: s, w, dist })
         wsum += w
       }
     }
     if (wsum === 0) {
       // degenerate window (can't happen with support ≥1, but stay safe):
       // nearest neighbour
-      taps.push({ idx: Math.min(srcLen - 1, Math.max(0, Math.round(centre))), w: 1 })
+      taps.push({ idx: Math.min(srcLen - 1, Math.max(0, Math.round(centre))), w: 1, dist: 0 })
       wsum = 1
     }
     for (let other = 0; other < (horizontal ? src.height : src.width); other++) {
@@ -107,6 +108,7 @@ function resampleAxis(
       let g = 0
       let b = 0
       let a = 0
+      let aPosSum = 0
       for (const t of taps) {
         const srcBase = horizontal
           ? other * srcStride + t.idx * 4
@@ -118,15 +120,21 @@ function resampleAxis(
         r += src.data[srcBase] * (av / 255) * w
         g += src.data[srcBase + 1] * (av / 255) * w
         b += src.data[srcBase + 2] * (av / 255) * w
-        a += av * w
+        // Use the central lobe (dist < filterScale) for alpha so hard
+        // cut-out boundaries stay crisp without 2-3px ringing halos inside opaque areas.
+        if (t.dist < filterScale && w > 0) {
+          a += av * w
+          aPosSum += w
+        }
       }
-      if (a > 0.0001) {
+      const alphaOut = aPosSum > 0 ? a / aPosSum : 0
+      if (alphaOut > 0.0001) {
         // unpremultiply
-        out[dstBase] = r / (a / 255)
-        out[dstBase + 1] = g / (a / 255)
-        out[dstBase + 2] = b / (a / 255)
+        out[dstBase] = r / (alphaOut / 255)
+        out[dstBase + 1] = g / (alphaOut / 255)
+        out[dstBase + 2] = b / (alphaOut / 255)
       }
-      out[dstBase + 3] = a
+      out[dstBase + 3] = alphaOut
     }
   }
   return { data: out, width: dstW, height: dstH }
@@ -172,4 +180,107 @@ export function lanczosResize(src: Raster, dstW: number, dstH: number): Raster {
   const mid = resampleAxis(src, w, src.height, true)
   // vertical pass: w×H → w×h
   return resampleAxis(mid, w, h, false)
+}
+
+/**
+ * Deterministic on-device photo enhancement (pure RGBA buffer):
+ *  1. Gentle 1%/99% percentile contrast & black/white point balance
+ *  2. Mild vibrance lift for dull images
+ *  3. Edge-aware 3×3 unsharp mask for crisp detail & clarity
+ * Preserves alpha channel cleanly; works offline on any image.
+ */
+export function enhanceRaster(src: Raster, opts: { sharpenAmount?: number; contrastBlend?: number } = {}): Raster {
+  const { width, height, data } = src
+  if (width < 1 || height < 1) throw new Error('enhance: empty raster')
+  if (data.length < width * height * 4) throw new Error('enhance: data/size mismatch')
+
+  const sharpenAmount = opts.sharpenAmount ?? 0.45
+  const contrastBlend = opts.contrastBlend ?? 0.55
+
+  // 1. Build luma histogram on opaque/semi-opaque pixels
+  const hist = new Uint32Array(256)
+  let opaqueCount = 0
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 16) continue
+    const luma = Math.round(0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2])
+    hist[luma]++
+    opaqueCount++
+  }
+
+  let lo = 0
+  let hi = 255
+  if (opaqueCount > 16) {
+    const loCut = opaqueCount * 0.01
+    const hiCut = opaqueCount * 0.99
+    let acc = 0
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v]
+      if (acc <= loCut) lo = v
+      if (acc <= hiCut) hi = v
+    }
+  }
+  const span = Math.max(24, hi - lo)
+  const stretchGain = 255 / span
+
+  // 2. Tone balance + subtle vibrance into intermediate buffer
+  const toned = new Uint8ClampedArray(data.length)
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3]
+    toned[i + 3] = a
+    if (a === 0) continue
+    let r = data[i]
+    let g = data[i + 1]
+    let b = data[i + 2]
+    if (span < 245) {
+      const sr = Math.max(0, Math.min(255, (r - lo) * stretchGain))
+      const sg = Math.max(0, Math.min(255, (g - lo) * stretchGain))
+      const sb = Math.max(0, Math.min(255, (b - lo) * stretchGain))
+      r = r + (sr - r) * contrastBlend
+      g = g + (sg - g) * contrastBlend
+      b = b + (sb - b) * contrastBlend
+    }
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    const satBoost = 1.08
+    toned[i] = Math.max(0, Math.min(255, luma + (r - luma) * satBoost))
+    toned[i + 1] = Math.max(0, Math.min(255, luma + (g - luma) * satBoost))
+    toned[i + 2] = Math.max(0, Math.min(255, luma + (b - luma) * satBoost))
+  }
+
+  // 3. 3×3 Gaussian blur unsharp mask (skip if tiny image)
+  if (width < 3 || height < 3 || sharpenAmount <= 0) {
+    return { data: toned, width, height }
+  }
+  const out = new Uint8ClampedArray(toned.length)
+  const stride = width * 4
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - 1) * stride
+    const y1 = y * stride
+    const y2 = Math.min(height - 1, y + 1) * stride
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - 1) * 4
+      const x1 = x * 4
+      const x2 = Math.min(width - 1, x + 1) * 4
+      const idx = y1 + x1
+      out[idx + 3] = toned[idx + 3]
+      if (toned[idx + 3] === 0) continue
+      for (let c = 0; c < 3; c++) {
+        const blur =
+          (toned[y0 + x0 + c] +
+            2 * toned[y0 + x1 + c] +
+            toned[y0 + x2 + c] +
+            2 * toned[y1 + x0 + c] +
+            4 * toned[y1 + x1 + c] +
+            2 * toned[y1 + x2 + c] +
+            toned[y2 + x0 + c] +
+            2 * toned[y2 + x1 + c] +
+            toned[y2 + x2 + c]) /
+          16
+        const detail = toned[idx + c] - blur
+        // Threshold tiny noise (< 2) while sharpening real edges cleanly
+        const sharpened = Math.abs(detail) > 2 ? toned[idx + c] + detail * sharpenAmount : toned[idx + c]
+        out[idx + c] = Math.max(0, Math.min(255, Math.round(sharpened)))
+      }
+    }
+  }
+  return { data: out, width, height }
 }

@@ -142,6 +142,19 @@ function collectMediaSrcs(pages: { elements: unknown[] }[]): Set<string> {
  * image: a fetch that fails leaves the original relative src, which
  * safeHref still accepts. Called by ExportDialog before serializing.
  */
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+  }
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize)
+    binary += String.fromCharCode(...slice)
+  }
+  return btoa(binary)
+}
+
 export async function inlineMediaImages<T extends { elements: unknown[] }>(pages: T[]): Promise<T[]> {
   const srcs = Array.from(collectMediaSrcs(pages))
   if (!srcs.length) return pages
@@ -152,10 +165,10 @@ export async function inlineMediaImages<T extends { elements: unknown[] }>(pages
         const res = await fetch(src)
         if (!res.ok) return
         const blob = await res.blob()
-        if (blob.size > 8 * 1024 * 1024) return // cap inlined size
-        // Buffer-based data URL — no FileReader (node/worker safe)
-        const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
-        dataUrl.set(src, `data:${blob.type || 'application/octet-stream'};base64,${b64}`)
+        if (blob.size > 12 * 1024 * 1024) return // cap inlined size
+        const bytes = new Uint8Array(await blob.arrayBuffer())
+        const b64 = bytesToBase64(bytes)
+        dataUrl.set(src, `data:${blob.type || 'image/png'};base64,${b64}`)
       } catch {
         // leave the relative src — safeHref accepts it
       }

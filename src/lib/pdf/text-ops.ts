@@ -258,6 +258,25 @@ export function collectTextFaces(pages: { elements: unknown[] }[]): Map<string, 
         textFacesOf(map, t)
         return
       }
+      case 'rect':
+      case 'ellipse':
+      case 'triangle':
+      case 'star':
+      case 'polygon':
+      case 'path': {
+        const s = el as { text?: string; fontFamily?: string; bold?: boolean }
+        if (s.text) {
+          noteText(map, { family: s.fontFamily ?? 'Poppins', bold: !!s.bold, italic: false }, s.text)
+        }
+        return
+      }
+      case 'line': {
+        const l = el as { label?: string }
+        if (l.label) {
+          noteText(map, { family: 'Poppins', bold: true, italic: false }, l.label)
+        }
+        return
+      }
       case 'table': {
         const tb = el as TableElement
         const cellCount = tb.cells?.length ?? 0
@@ -603,6 +622,13 @@ export function drawTextElement(
         return cp > 0xfffe || entry.subset!.codepointToGid.has(cp)
       }).length
       if (cps.length > 0 && mapped / cps.length < 0.75) return null
+    } else if (entry?.kind === 'std14' && typeof document !== 'undefined') {
+      // In browser exports, fall back to crisp raster strip when std14 WinAnsi
+      // cannot encode symbols like ≥ / ≤ (otherwise WinAnsi prints literal '?').
+      for (const ch of run.text) {
+        const cp = ch.codePointAt(0)!
+        if (cp !== 0x09 && cp !== 0x0a && cp !== 0x0d && winAnsiByte(cp) === null) return null
+      }
     }
     const ops = fonts.drawRun({
       x: el.x + run.x,

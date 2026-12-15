@@ -124,12 +124,12 @@ export class ZipWriter {
 
     for (const e of this.entries) {
       const nameBytes = enc.encode(e.name)
-      // local file header: sig · ver · flags(0) · method · time · date ·
+      // local file header: sig · ver · flags(0x0800 UTF-8) · method · time · date ·
       // crc · csize · usize · namelen · extralen(0)
       const local = cat([
         u32(0x04034b50),
         u16(e.method === 8 ? 20 : 10),
-        u16(0),
+        u16(0x0800),
         u16(e.method),
         u16(e.time),
         u16(e.date),
@@ -146,7 +146,7 @@ export class ZipWriter {
           u32(0x02014b50),
           u16(20), // version made by
           u16(e.method === 8 ? 20 : 10),
-          u16(0),
+          u16(0x0800),
           u16(e.method),
           u16(e.time),
           u16(e.date),

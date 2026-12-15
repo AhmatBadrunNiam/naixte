@@ -596,25 +596,37 @@ export function svgImageFilterParts(
   const b = el.brightness ?? 0
   const c = el.contrast ?? 0
   const s = el.saturation ?? 0
-  const needBase = b !== 0 || c !== 0 || s !== 0
+  const warmth = el.warmth ?? 0
+  const highlights = el.highlights ?? 0
+  const shadows = el.shadows ?? 0
+  const blurAmount = el.blurAmount ?? 0
+  const vignetteAmount = el.vignetteAmount ?? 0
+  const duotone = el.duotone && (el.duotone.intensity ?? 0) > 0 ? el.duotone : null
+  const needBase = b !== 0 || c !== 0 || s !== 0 || highlights !== 0 || shadows !== 0
+  const needWarmth = warmth !== 0
   const needPreset = preset !== 'none' && t > 0 && preset !== 'vignette'
-  const needVignette = preset === 'vignette' && t > 0
+  const needVignette = (preset === 'vignette' && t > 0) || vignetteAmount > 0
+  const needExtraBlur = blurAmount > 0
   const tintRgb = parseTintHex(el.tintColor)
   const tintT = tintRgb ? clampTintOpacity(el.tintOpacity) : 0
   const needTint = tintRgb !== null && tintT > 0
 
-  if (!needBase && !needPreset && !needVignette && !needTint) return { attr: '', overlay: '' }
+  if (!needBase && !needWarmth && !needPreset && !needVignette && !needExtraBlur && !duotone && !needTint) {
+    return { attr: '', overlay: '' }
+  }
 
   const id = sink.nextId('imgf')
   const primitives: string[] = []
 
   if (needBase) {
-    const adjust = Math.pow((c + 100) / 100, 2)
+    const effContrast = Math.max(-100, Math.min(100, c + (highlights - shadows) * 0.25))
+    const effBrightness = Math.max(-100, Math.min(100, b + (highlights + shadows) * 0.18))
+    const adjust = Math.pow((effContrast + 100) / 100, 2)
     // Brighten + Contrast fold into one linear transfer per channel
     // (normalized 0..1): v' = slope·v + intercept with
     //   slope = ((c+100)/100)², intercept = 0.5 - 0.5·slope + b/100
     const slope = adjust
-    const intercept = 0.5 - 0.5 * adjust + b / 100
+    const intercept = 0.5 - 0.5 * adjust + effBrightness / 100
     primitives.push(
       `    <feComponentTransfer>\n` +
         ['R', 'G', 'B']
@@ -686,7 +698,7 @@ export function svgImageFilterParts(
     const k = round(0.9 * t)
     const center = round(1 + 4 * 0.9 * t)
     primitives.push(
-      `    <feConvolveMatrix order="3" preserveAlpha="true" edgeMode="duplicate" divisor="1" kernel="0 ${-k} 0 ${-k} ${center} ${-k} 0 ${-k} 0" />`
+      `    <feConvolveMatrix order="3" preserveAlpha="true" edgeMode="duplicate" divisor="1" kernelMatrix="0 ${-k} 0 ${-k} ${center} ${-k} 0 ${-k} 0" />`
     )
   } else if (COLOR_GRADE_PRESETS.has(preset)) {
     const g = COLOR_GRADE_PRESETS.get(preset)!
@@ -716,6 +728,38 @@ export function svgImageFilterParts(
     )
   }
 
+  if (needWarmth) {
+    const wShift = Math.max(-1, Math.min(1, warmth / 100))
+    const m = [
+      round(1 + 0.14 * wShift), 0, 0, 0, round(0.03 * wShift),
+      0, round(1 + 0.03 * wShift), 0, 0, 0,
+      0, 0, round(1 - 0.14 * wShift), 0, round(-0.03 * wShift),
+      0, 0, 0, 1, 0,
+    ]
+    primitives.push(`    <feColorMatrix type="matrix" values="${m.join(' ')}" />`)
+  }
+  if (needExtraBlur) {
+    const sigma = round((blurAmount / 100) * 12)
+    if (sigma > 0) primitives.push(`    <feGaussianBlur stdDeviation="${sigma}" edgeMode="duplicate" />`)
+  }
+  if (duotone) {
+    const sh = parseTintHex(duotone.shadow)
+    const hi = parseTintHex(duotone.highlight)
+    const dt = Math.max(0, Math.min(1, (duotone.intensity ?? 0) / 100))
+    if (sh && hi && dt > 0) {
+      const k = 1 - dt
+      const dr = (hi[0] - sh[0]) / 255
+      const dg = (hi[1] - sh[1]) / 255
+      const db = (hi[2] - sh[2]) / 255
+      const m = [
+        round(k + dt * 0.299 * dr), round(dt * 0.587 * dr), round(dt * 0.114 * dr), 0, round((dt * sh[0]) / 255),
+        round(dt * 0.299 * dg), round(k + dt * 0.587 * dg), round(dt * 0.114 * dg), 0, round((dt * sh[1]) / 255),
+        round(dt * 0.299 * db), round(dt * 0.587 * db), round(k + dt * 0.114 * db), 0, round((dt * sh[2]) / 255),
+        0, 0, 0, 1, 0,
+      ]
+      primitives.push(`    <feColorMatrix type="matrix" values="${m.join(' ')}" />`)
+    }
+  }
   if (needTint && tintRgb) {
     const k = 1 - tintT
     const m = [

@@ -96,6 +96,7 @@ async function __naixte_post(req: NextRequest) {
         prompt,
         images: [{ url: image }],
         size,
+        ...(ctx.model ? { model: ctx.model } : {}),
         ...(sourceEntId ? { source_image_ent_id: sourceEntId } : {}),
       } as unknown as Parameters<typeof ctx.zai.images.generations.edit>[0])
 

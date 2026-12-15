@@ -36,6 +36,7 @@ import type {
   TextElement,
 } from '@/lib/types'
 import { chartPrimitives } from '@/lib/chart-geometry'
+import { imageHasFilters } from '@/lib/image-filters'
 import { embedLayout, frameClipPathD, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
 import { isMaskShape, maskPolygon, polygonPoints, starPointsEx, stretchPts, scalePts } from '@/lib/shapes'
 import { capGeometry, resolveConnectorGeometry, strokeDashArray } from '@/lib/connectors'
@@ -455,7 +456,7 @@ export class VectorPageRenderer {
     } else if (page.background.type === 'image') {
       parts.push(`${pdfRgb(page.background.fallbackColor ?? '#FFFFFF')} rg 0 0 ${pdfNum(this.designW)} ${pdfNum(this.designH)} re f`)
       const img = await this.embedImage(page.background.src, this.designW, this.designH)
-      if (img) parts.push(`q ${pdfNum(this.designW)} 0 0 ${pdfNum(this.designH)} 0 0 cm ${img.name} Do Q`)
+      if (img) parts.push(`q ${pdfNum(this.designW)} 0 0 ${pdfNum(this.designH)} 0 0 cm /${img.name} Do Q`)
     }
     for (const el of (page.elements ?? []) as AnyElement[]) {
       if (!el || el.visible === false) continue
@@ -789,10 +790,7 @@ export class VectorPageRenderer {
 
   private async renderImage(im: ImageElement): Promise<string | null> {
     const filtered =
-      (im.brightness ?? 0) !== 0 ||
-      (im.contrast ?? 0) !== 0 ||
-      (im.saturation ?? 0) !== 0 ||
-      Boolean(im.filter && im.filter !== 'none') ||
+      imageHasFilters(im) ||
       Boolean(im.tintColor && (im.tintOpacity ?? 1) > 0) ||
       Boolean((im.borderWidth ?? 0) > 0 && im.borderColor)
     if (im.shadow?.enabled || filtered) return this.rasterStrip(im)

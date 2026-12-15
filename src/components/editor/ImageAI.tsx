@@ -77,6 +77,9 @@ async function toSendableImage(src: string): Promise<string> {
 function loadImage(src: string, timeoutMs = 15_000): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new window.Image()
+    if (!src.startsWith('data:')) {
+      img.crossOrigin = 'anonymous'
+    }
     const timer = setTimeout(() => {
       img.src = ''
       reject(new Error('Decoding the image timed out — try a different image.'))
@@ -91,6 +94,25 @@ function loadImage(src: string, timeoutMs = 15_000): Promise<HTMLImageElement> {
     }
     img.src = src
   })
+}
+
+/** Validate a dataURL and upload large PNGs (>350 KB) into /api/media so autosave stays fast and reliable. */
+async function persistProcessedImage(dataUrl: string, filename: string): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 64) {
+    throw new Error('Browser could not encode the processed image. Try a smaller target resolution.')
+  }
+  if (dataUrl.length <= 350_000) return dataUrl
+  try {
+    const res = await fetch(dataUrl)
+    const blob = await res.blob()
+    const { uploadMediaFile, mediaSrc } = await import('@/lib/media/media-client')
+    const file = new File([blob], filename, { type: blob.type || 'image/png' })
+    const handle = await uploadMediaFile(file)
+    return mediaSrc(handle.id)
+  } catch {
+    // Offline or quota fallback — keep inline dataUrl
+    return dataUrl
+  }
 }
 
 /**
@@ -460,31 +482,84 @@ export function MagicEraserPopover({ el }: { el: ImageElement }) {
   )
 }
 
-/** Canva "Image Upscaler / enhancer" — one-click AI photo enhance.
- *  v0.26: shows elapsed time while the provider works — big photos can
- *  take 30 s+, and a bare spinner with no signal reads as "stuck". */
+/** Canva "Image Upscaler / enhancer" — one-click photo enhance (AI provider with instant on-device fallback). */
 export function EnhanceButton({ el }: { el: ImageElement }) {
   const [busy, setBusy] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
     if (!busy) return
-    // no sync setState in the effect body — the tick callback is the
-    // only setter, and `run()` resets elapsed before flipping busy
     const started = Date.now()
     const t = setInterval(() => setElapsed(Math.round((Date.now() - started) / 1000)), 1000)
     return () => clearInterval(t)
   }, [busy])
+
+  const runLocalEnhance = async (): Promise<void> => {
+    const { enhanceRaster } = await import('@/lib/upscale')
+    const sendable = await toSendableImage(el.src)
+    const img = await loadImage(sendable)
+    const w = img.naturalWidth
+    const h = img.naturalHeight
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) throw new Error('Canvas is unavailable')
+    ctx.drawImage(img, 0, 0, w, h)
+    const inData = ctx.getImageData(0, 0, w, h)
+    const enhanced = enhanceRaster({ data: inData.data, width: w, height: h })
+    ctx.putImageData(toImageData(enhanced.data, enhanced.width, enhanced.height), 0, 0)
+    const outUrl = canvas.toDataURL('image/png')
+    const finalSrc = await persistProcessedImage(outUrl, `${(el.name || 'image').replace(/[^a-z0-9-_]/gi, '_')}-enhanced.png`)
+    useEditorStore.getState().updateElements([el.id], {
+      src: finalSrc,
+      naturalWidth: w,
+      naturalHeight: h,
+    })
+  }
+
   const run = async () => {
+    if (busy) return
     setElapsed(0)
     setBusy(true)
-    const ok = await runImageAI(el, { mode: 'enhance' }, (msg) =>
-      toast({ title: 'Enhance image', description: msg, variant: 'destructive' })
-    )
-    setBusy(false)
-    if (ok) toast({ title: 'Image enhanced', description: 'Sharper, cleaner photo swapped in. Ctrl+Z to undo.' })
+    try {
+      const preferredEngine = getImageToolsEngine()
+      if (preferredEngine === 'provider') {
+        const r = await editViaProvider(el, { mode: 'enhance' })
+        if (r.ok && r.dataUrl) {
+          const dims = await imageSize(r.dataUrl)
+          const w = r.width || dims.w
+          const h = r.height || dims.h
+          const newHeight = Math.max(4, Math.round(el.width * (h / Math.max(1, w))))
+          const finalSrc = await persistProcessedImage(r.dataUrl, `${(el.name || 'image').replace(/[^a-z0-9-_]/gi, '_')}-enhanced.png`)
+          useEditorStore.getState().updateElements([el.id], {
+            src: finalSrc,
+            naturalWidth: w,
+            naturalHeight: h,
+            height: newHeight,
+            aiEntId: r.entId,
+          })
+          toast({ title: 'Image enhanced', description: 'AI-enhanced photo swapped in. Ctrl+Z to undo.' })
+          return
+        }
+      }
+      // On-device clarity + tone-balance enhancement works offline on any uploaded/stock image
+      await runLocalEnhance()
+      toast({
+        title: 'Image enhanced',
+        description: 'Clarity, sharpness, and tone balanced on this device. Ctrl+Z to undo.',
+      })
+    } catch (e) {
+      toast({
+        title: 'Enhance image',
+        description: e instanceof Error ? e.message : 'Could not enhance this image.',
+        variant: 'destructive',
+      })
+    } finally {
+      setBusy(false)
+    }
   }
   return (
-    <button className={btnBase} onClick={() => void run()} disabled={busy} title="Enhance image — sharpen & clean up with AI" aria-label="Enhance image" data-testid="enhance-button">
+    <button className={btnBase} onClick={() => void run()} disabled={busy} title="Enhance image — sharpen & balance clarity" aria-label="Enhance image" data-testid="enhance-button">
       {busy ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
       <span className="text-[12px] hidden 2xl:inline">{busy ? `Enhancing… ${elapsed}s` : 'Enhance'}</span>
       {busy && <span className="text-[12px] lg:hidden">{elapsed}s</span>}
@@ -623,7 +698,11 @@ async function lanczosTo(dataUrl: string, targetW: number, targetH: number): Pro
   canvas.width = out.width
   canvas.height = out.height
   ctx.putImageData(toImageData(out.data, out.width, out.height), 0, 0)
-  return { dataUrl: canvas.toDataURL('image/png'), width: out.width, height: out.height }
+  const outUrl = canvas.toDataURL('image/png')
+  if (!outUrl || !outUrl.startsWith('data:image/') || outUrl.length < 64) {
+    throw new Error('Output resolution exceeds browser canvas limit. Try 2× instead.')
+  }
+  return { dataUrl: outUrl, width: out.width, height: out.height }
 }
 
 /**
@@ -684,9 +763,6 @@ export function UpscaleButton({ el }: { el: ImageElement }) {
       let providerEntId: string | undefined
 
       if (engine === 'provider') {
-        // The provider re-renders at ~1 MP — only worth the call when it
-        // actually adds pixels over the source. Above that, Lanczos alone
-        // is the honest enlargement (and the toast says so).
         if (src.width * src.height < 1_000_000) {
           const r = await editViaProvider(el, { mode: 'upscale' })
           if (r.ok) {
@@ -697,44 +773,34 @@ export function UpscaleButton({ el }: { el: ImageElement }) {
               providerEntId = r.entId
             }
           } else if (r.code === 'NO_PROVIDER' || r.code === 'FEATURE_DISABLED') {
-            // nothing configured server-side — the deterministic pass IS
-            // the tool; say so instead of failing
-            fellBackNote = ' No AI provider configured — enlarged on this device.'
+            fellBackNote = ' No AI provider configured; enlarged with Lanczos-3 on this device.'
           } else if (r.code === 'SOURCE_NOT_EDITABLE') {
-            setError(
-              'This provider only edits images it generated itself. Switch the engine to This device — Lanczos enlarges any image.',
-            )
-            return
+            fellBackNote = ' Provider only edits AI generations; enlarged with Lanczos-3 on this device.'
           } else {
-            const reason = providerReason(r.detail)
-            setError(reason ? `${r.error ?? 'The edit failed.'} — ${reason.slice(0, 220)}` : (r.error ?? 'The edit failed. Please try again.'))
-            return
+            fellBackNote = ' AI provider unavailable; enlarged with Lanczos-3 on this device.'
           }
         } else {
-          fellBackNote = ' Already above the provider re-render size — enlarged on this device.'
+          fellBackNote = ' Already above provider size; enlarged with Lanczos-3 on this device.'
         }
       }
 
-      // deterministic finish — land on the advertised multiple of the base
-      const target = usedProvider
-        ? { width: Math.min(8192, base.width * f), height: Math.min(8192, base.height * f) }
-        : origTarget
+      // Always land on the exact advertised target dimensions (never double-multiply base * f)
+      const target = origTarget
       const out = await lanczosTo(base.dataUrl, target.width, target.height)
+      const finalSrc = await persistProcessedImage(out.dataUrl, `${(el.name || 'image').replace(/[^a-z0-9-_]/gi, '_')}-${f}x.png`)
       const newHeight = Math.max(4, Math.round(el.width * (out.height / Math.max(1, out.width))))
       update([el.id], {
-        src: out.dataUrl,
+        src: finalSrc,
         naturalWidth: out.width,
         naturalHeight: out.height,
         height: newHeight,
-        // refresh the provider handle when the provider re-rendered the
-        // image — the result is the new provider-owned editable
         ...(providerEntId ? { aiEntId: providerEntId } : {}),
       })
       toast({
         title: `Upscaled ${f}×`,
         description:
-          `${base.width}×${base.height} → ${out.width}×${out.height}px` +
-          `${usedProvider ? ' (provider re-render + Lanczos finish)' : ''}.${fellBackNote} Ctrl+Z to undo.`,
+          `${src.width}×${src.height} → ${out.width}×${out.height}px` +
+          `${usedProvider ? ' (AI detail + Lanczos-3)' : ' (Lanczos-3)'}.${fellBackNote} Ctrl+Z to undo.`,
       })
       setOpen(false)
     } catch (e) {

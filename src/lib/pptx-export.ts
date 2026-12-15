@@ -93,16 +93,27 @@ class MediaBag implements PptxMediaBag {
   private sounds = new Map<string, { name: string; bytes: Uint8Array } | null>()
   private sfxIo?: PptxExportOptions['sfxIo']
 
-  private async bytesFor(src: string): Promise<Uint8Array | null> {
-    // JPEG data URLs pass through byte-identical (no re-encode —
-    // the PDF embedder's DCTDecode posture)
-    if (src.startsWith('data:image/jpeg;base64,')) {
+  private async bytesFor(src: string): Promise<{ bytes: Uint8Array; ext: 'jpg' | 'png' } | null> {
+    // JPEG data URLs pass through byte-identical under a .jpg part name
+    if (/^data:image\/jpe?g;base64,/i.test(src)) {
       try {
         const b64 = src.slice(src.indexOf(',') + 1)
         const bin = atob(b64)
         const out = new Uint8Array(bin.length)
         for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-        return out
+        return { bytes: out, ext: 'jpg' }
+      } catch {
+        return null
+      }
+    }
+    // PNG data URLs pass through byte-identical (works in Node/headless tests too!)
+    if (/^data:image\/png;base64,/i.test(src)) {
+      try {
+        const b64 = src.slice(src.indexOf(',') + 1)
+        const bin = atob(b64)
+        const out = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+        return { bytes: out, ext: 'png' }
       } catch {
         return null
       }
@@ -119,16 +130,16 @@ class MediaBag implements PptxMediaBag {
     ctx.drawImage(img, 0, 0)
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), 'image/png'))
     if (!blob) return null
-    return new Uint8Array(await blob.arrayBuffer())
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), ext: 'png' }
   }
 
   async imagePart(src: string): Promise<string | null> {
     const hit = this.parts.get(src)
     if (hit) return hit.name
-    const bytes = await this.bytesFor(src)
-    if (!bytes) return null
-    const name = `media/image${++this.counter}.png`
-    this.parts.set(src, { name, bytes })
+    const res = await this.bytesFor(src)
+    if (!res) return null
+    const name = `media/image${++this.counter}.${res.ext}`
+    this.parts.set(src, { name, bytes: res.bytes })
     return name
   }
 
@@ -280,20 +291,23 @@ export async function exportDesignToPptx(opts: PptxExportOptions): Promise<PptxE
   for (let i = 0; i < n; i++) {
     const slide = mapped[i]
     await zip.addText(`ppt/slides/slide${i + 1}.xml`, slide.xml)
+    const hasNotes = Boolean(opts.pages[i].notes?.trim())
+    const notesRel = hasNotes
+      ? `<Relationship Id="rId${slide.imageRels.size + slide.soundRels.size + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${i + 1}.xml"/>`
+      : ''
     const rels =
-      slide.imageRels.size === 0 && slide.soundRels.size === 0
-        ? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`
-        : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>` +
-          [...slide.imageRels.entries()]
-            .map(([rid, part]) => `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../${part}"/>`)
-            .join('') +
-          [...slide.soundRels.entries()]
-            .map(([rid, part]) => `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio" Target="../${part}"/>`)
-            .join('') +
-          `</Relationships>`
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>` +
+      [...slide.imageRels.entries()]
+        .map(([rid, part]) => `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../${part}"/>`)
+        .join('') +
+      [...slide.soundRels.entries()]
+        .map(([rid, part]) => `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio" Target="../${part}"/>`)
+        .join('') +
+      notesRel +
+      `</Relationships>`
     await zip.addText(`ppt/slides/_rels/slide${i + 1}.xml.rels`, rels)
-    if (opts.pages[i].notes?.trim()) {
+    if (hasNotes) {
       await zip.addText(`ppt/notesSlides/notesSlide${i + 1}.xml`, notesSlideXml(opts.pages[i].notes!.trim()))
       await zip.addText(`ppt/notesSlides/_rels/notesSlide${i + 1}.xml.rels`, notesSlideRelsXml(i + 1))
     }

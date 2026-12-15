@@ -150,7 +150,10 @@ export async function collectImages(pages: PageData[]): Promise<Map<string, HTML
       } else if (el.type === 'group') walk(el.children)
     }
   }
-  for (const p of pages) walk(p.elements)
+  for (const p of pages) {
+    if (p.background?.type === 'image' && p.background.src) sources.push(p.background.src)
+    walk(p.elements)
+  }
   // v0.22: 60 → 150 — sticker-heavy decks stack many small SVG
   // data-URLs (each decodes to a ~120px bitmap, cheap next to photos)
   const unique = [...new Set(sources)].slice(0, 150)
@@ -1675,6 +1678,23 @@ export async function createRenderSession(
           })
         : new Konva.Rect({ width: pw, height: pgh, fill: bg.type === 'image' ? (bg.fallbackColor ?? '#FFFFFF') : bg.color })
     layer.add(bgRect)
+    if (bg.type === 'image' && bg.src) {
+      const bgImg = images.get(bg.src)
+      if (bgImg && bgImg.naturalWidth > 0 && bgImg.naturalHeight > 0) {
+        const sc = Math.max(pw / bgImg.naturalWidth, pgh / bgImg.naturalHeight)
+        const dw = bgImg.naturalWidth * sc
+        const dh = bgImg.naturalHeight * sc
+        layer.add(
+          new Konva.Image({
+            image: bgImg,
+            x: (pw - dw) / 2,
+            y: (pgh - dh) / 2,
+            width: dw,
+            height: dh,
+          })
+        )
+      }
+    }
     bgForPage.set(index, bgRect)
     stage.add(layer)
 
