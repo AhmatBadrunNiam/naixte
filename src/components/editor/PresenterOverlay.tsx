@@ -14,6 +14,7 @@ import {
   Highlighter,
   LayoutGrid,
   Maximize2,
+  Minimize2,
   Monitor,
   NotebookPen,
   Pen,
@@ -21,6 +22,7 @@ import {
   Play,
   Radio,
   RotateCcw,
+  Send,
   Snowflake,
   Square,
   Timer,
@@ -64,11 +66,13 @@ function formatElapsed(ms: number): string {
  */
 export function PresenterOverlay() {
   const open = useEditorStore((s) => s.presentOpen)
+  const designId = useEditorStore((s) => s.designId) ?? ''
   const paused = useEditorStore((s) => s.pausedPresentation)
   if (!open) return null
+  // Key by designId + session startedAt (never by paused.index, so slide shifts never remount!)
   return (
     <PresenterOverlayInner
-      key={`presenter-${paused?.index ?? 0}-${paused?.startedAt ?? 0}`}
+      key={`presenter-${designId}-${paused?.startedAt ?? 0}`}
     />
   )
 }
@@ -121,15 +125,21 @@ function PresenterOverlayInner() {
   const [quickEditOpen, setQuickEditOpen] = useState(false)
   const [allSlidesGridOpen, setAllSlidesGridOpen] = useState(false)
   const [filmstripMode, setFilmstripMode] = useState<'edit' | 'jump'>('edit')
-  const [blankMode, setBlankMode] = useState<BlankMode>('none')
+  const [blankMode, setBlankMode] = useState<BlankMode>(paused?.blankMode ?? 'none')
   const [pointerTool, setPointerTool] = useState<'advance' | 'laser' | 'pen' | 'highlighter'>('advance')
   const [inkColor, setInkColor] = useState('#EF4444')
   const [zoomed, setZoomed] = useState(false)
+  const [isFs, setIsFs] = useState(false)
+  const [jumpDigits, setJumpDigits] = useState('')
+  const jumpTimerRef = useRef<number | null>(null)
   const [laser, setLaser] = useState<PresenterLaserPoint>({ x: 0.5, y: 0.5, visible: false })
-  const [activeStroke, setActiveStroke] = useState<PresenterInkStroke | null>(null)
+  const [activeStrokeEntry, setActiveStrokeEntry] = useState<{ pageId: string; stroke: PresenterInkStroke } | null>(null)
   const [audienceConnected, setAudienceConnected] = useState(Boolean(paused?.audienceOpen))
   const [liveSync, setLiveSync] = useState(paused?.liveSync ?? true)
-  const [pausedSyncPages, setPausedSyncPages] = useState<typeof pages | null>(null)
+  const [pausedSyncPages, setPausedSyncPages] = useState<typeof pages | null>(() =>
+    paused?.liveSync === false ? pages : null
+  )
+  const [pausedAtVersion, setPausedAtVersion] = useState(version)
 
   const [startedAt, setStartedAt] = useState<number>(() => paused?.startedAt || Date.now())
   const [elapsed, setElapsed] = useState<number>(() => (paused?.startedAt ? Date.now() - paused.startedAt : 0))
@@ -147,14 +157,23 @@ function PresenterOverlayInner() {
     step: number
     playKey: number
     blankMode: BlankMode
+    inkStrokes: PresenterInkStroke[]
   } | null>(null)
 
   const page = pages[safeIndex]
   const pageInk = useMemo(() => (page ? storedInkMap?.[page.id] ?? [] : []), [storedInkMap, page])
+  const activeStroke = activeStrokeEntry && page && activeStrokeEntry.pageId === page.id ? activeStrokeEntry.stroke : null
   const ps = useMemo(
     () => (page ? pageSize(page, width, height) : { width, height }),
     [page, width, height]
   )
+
+  // Track browser fullscreen state cleanly
+  useEffect(() => {
+    const onFs = () => setIsFs(Boolean(document.fullscreenElement))
+    document.addEventListener('fullscreenchange', onFs)
+    return () => document.removeEventListener('fullscreenchange', onFs)
+  }, [])
 
   const enterEditOnSlide = useCallback(
     (editSlideIdx: number) => {
@@ -168,39 +187,44 @@ function PresenterOverlayInner() {
       } else {
         if (!st.splitView) st.openSameDesignSplit()
       }
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
       pausePresentationToEdit({
         index: origLiveIdx,
         editPageIndex: origTargetIdx,
         step,
-        startedAt,
+        startedAt: running ? startedAt : Date.now() - elapsed,
         liveSync: false, // keep Monitor 2 rock-solid uninterrupted while Operator edits
         audienceOpen: audienceConnected,
+        blankMode,
       })
       toast({
         title: `Edit Slide ${origTargetIdx + 1} di Multi-Screen (Presentasi Live di Slide ${origLiveIdx + 1})`,
         description: 'Presentasi tetap aman berjalan; klik PgUp/PgDn atau Monitor 2 tetap berpindah normal.',
       })
     },
-    [visibleEntries, rawPages.length, pausePresentationToEdit, safeIndex, step, startedAt, audienceConnected]
+    [visibleEntries, rawPages.length, pausePresentationToEdit, safeIndex, step, startedAt, running, elapsed, audienceConnected, blankMode]
   )
 
   // Esc pauses cleanly into Full Editor on current slide instead of destroying session
   const pauseToEditor = useCallback(() => {
     const origLiveIdx = visibleEntries[safeIndex]?.origIdx ?? safeIndex
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
     pausePresentationToEdit({
       index: origLiveIdx,
       step,
-      startedAt,
+      startedAt: running ? startedAt : Date.now() - elapsed,
       liveSync,
       audienceOpen: audienceConnected,
+      blankMode,
     })
     toast({
       title: `Presentasi aktif di Slide ${origLiveIdx + 1} (Mode Editor)`,
       description: 'Menu Live Presenter tetap tampil di atas agar remote PPT & Monitor 2 tetap jalan aman.',
     })
-  }, [visibleEntries, pausePresentationToEdit, safeIndex, step, startedAt, liveSync, audienceConnected])
+  }, [visibleEntries, pausePresentationToEdit, safeIndex, step, startedAt, running, elapsed, liveSync, audienceConnected, blankMode])
 
   const endCompletely = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
     if (channelRef.current && designId) {
       postPresenterMessage(channelRef.current, { kind: 'CLOSE_AUDIENCE', designId })
     }
@@ -208,6 +232,10 @@ function PresenterOverlayInner() {
   }, [designId, endPresentationSession])
 
   const handleEscape = useCallback(() => {
+    if (jumpDigits) {
+      setJumpDigits('')
+      return
+    }
     if (allSlidesGridOpen) {
       setAllSlidesGridOpen(false)
       return
@@ -217,7 +245,7 @@ function PresenterOverlayInner() {
       return
     }
     pauseToEditor()
-  }, [allSlidesGridOpen, quickEditOpen, pauseToEditor])
+  }, [jumpDigits, allSlidesGridOpen, quickEditOpen, pauseToEditor])
 
   usePlaybackKeys(next, prev, handleEscape)
 
@@ -227,9 +255,16 @@ function PresenterOverlayInner() {
       setBlankMode('none')
       return
     }
-    setFrozenSnapshot({ pages, index: safeIndex, step, playKey: stage.playKey, blankMode: 'frozen' })
+    setFrozenSnapshot({
+      pages,
+      index: safeIndex,
+      step,
+      playKey: stage.playKey,
+      blankMode: 'frozen',
+      inkStrokes: activeStroke ? [...pageInk, activeStroke] : pageInk,
+    })
     setBlankMode('frozen')
-  }, [blankMode, pages, safeIndex, step, stage.playKey])
+  }, [blankMode, pages, safeIndex, step, stage.playKey, pageInk, activeStroke])
 
   const toggleBlank = useCallback((mode: 'black' | 'white') => {
     setFrozenSnapshot(null)
@@ -256,36 +291,79 @@ function PresenterOverlayInner() {
     [designId]
   )
 
-  // PowerPoint hotkeys: N=Notes, E=Quick Edit, F=Freeze, B=Blackout, W=Whiteout, L=Laser, P=Pen, H=Highlighter, C=Clear Ink, Z=Zoom, G=Grid
+  // PowerPoint hotkeys: N=Notes, E=Quick Edit, F=Freeze, B=Blackout, W=Whiteout,
+  // L=Laser, P=Pen, H=Highlighter, C=Clear Ink, Z=Zoom, G=Grid, 0-9 + Enter = Jump to slide N
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return
-      if ((e.target as HTMLElement | null)?.closest?.('textarea, input, select')) return
+      const target = e.target as HTMLElement | null
+      if (target?.closest?.('textarea, input, select') || target?.isContentEditable) return
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault()
+        setJumpDigits((prevDigits) => (prevDigits + e.key).slice(0, 3))
+        if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current)
+        jumpTimerRef.current = window.setTimeout(() => setJumpDigits(''), 2000)
+        return
+      }
+      if (e.key === 'Enter' && jumpDigits) {
+        e.preventDefault()
+        e.stopPropagation()
+        const targetSlide = parseInt(jumpDigits, 10)
+        setJumpDigits('')
+        if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current)
+        if (Number.isFinite(targetSlide) && targetSlide >= 1 && targetSlide <= pages.length) {
+          goTo(targetSlide - 1)
+        }
+        return
+      }
       const k = e.key.toLowerCase()
-      if (k === 'n') setNotesOpen((v) => !v)
-      else if (k === 'e' && !readOnly) setQuickEditOpen((v) => !v)
-      else if (k === 'f') toggleFreeze()
-      else if (k === 'b' || e.key === '.') toggleBlank('black')
-      else if (k === 'w') toggleBlank('white')
-      else if (k === 'l') {
+      if (k === 'n') {
+        e.preventDefault()
+        setNotesOpen((v) => !v)
+      } else if (k === 'e' && !readOnly) {
+        e.preventDefault()
+        setQuickEditOpen((v) => !v)
+      } else if (k === 'f') {
+        e.preventDefault()
+        toggleFreeze()
+      } else if (k === 'b' || e.key === '.') {
+        e.preventDefault()
+        toggleBlank('black')
+      } else if (k === 'w') {
+        e.preventDefault()
+        toggleBlank('white')
+      } else if (k === 'l') {
+        e.preventDefault()
         setPointerTool((t) => {
           const nextTool = t === 'laser' ? 'advance' : 'laser'
           if (nextTool !== 'laser') emitLaser({ x: 0.5, y: 0.5, visible: false })
           return nextTool
         })
       } else if (k === 'p') {
+        e.preventDefault()
         setInkColor('#EF4444')
         setPointerTool((t) => (t === 'pen' ? 'advance' : 'pen'))
       } else if (k === 'h') {
+        e.preventDefault()
         setInkColor('#FACC15')
         setPointerTool((t) => (t === 'highlighter' ? 'advance' : 'highlighter'))
-      } else if (k === 'c') clearCurrentInk()
-      else if (k === 'z') setZoomed((z) => !z)
-      else if (k === 'g') setAllSlidesGridOpen((g) => !g)
+      } else if (k === 'c') {
+        e.preventDefault()
+        clearCurrentInk()
+      } else if (k === 'z') {
+        e.preventDefault()
+        setZoomed((z) => !z)
+      } else if (k === 'g') {
+        e.preventDefault()
+        setAllSlidesGridOpen((g) => !g)
+      }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [readOnly, toggleFreeze, toggleBlank, clearCurrentInk, emitLaser])
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current)
+    }
+  }, [readOnly, toggleFreeze, toggleBlank, clearCurrentInk, emitLaser, jumpDigits, pages.length, goTo])
 
   // Wall-clock + elapsed timer tick
   useEffect(() => {
@@ -307,6 +385,8 @@ function PresenterOverlayInner() {
     [pageInk, activeStroke]
   )
 
+  // Structural sync payload excludes live 60Hz `activeStroke` so drawing never
+  // structured-clones the entire `pages[]` deck across BroadcastChannel at 60fps!
   const syncPayload = useMemo(
     () =>
       designId
@@ -324,15 +404,35 @@ function PresenterOverlayInner() {
             width,
             height,
             timestamp: Date.now(),
-            inkStrokes: combinedInk,
+            inkStrokes: pageInk,
           }
         : null,
-    [designId, safeIndex, fromIndex, step, stage.playKey, version, stage.withTransition, blankMode, liveSync, pausedSyncPages, pages, width, height, combinedInk]
+    [designId, safeIndex, fromIndex, step, stage.playKey, version, stage.withTransition, blankMode, liveSync, pausedSyncPages, pages, width, height, pageInk]
   )
   const syncPayloadRef = useRef(syncPayload)
   useEffect(() => {
     syncPayloadRef.current = syncPayload
   }, [syncPayload])
+
+  // Lightweight 60Hz ink broadcast (strokes only, zero deck serialization!)
+  useEffect(() => {
+    if (!designId || !channelRef.current) return
+    postPresenterMessage(channelRef.current, {
+      kind: 'INK_UPDATE',
+      designId,
+      inkStrokes: combinedInk,
+    })
+  }, [designId, combinedInk])
+
+  // Sync Operator zoom state (Z) to Monitor 2
+  useEffect(() => {
+    if (!designId || !channelRef.current) return
+    postPresenterMessage(channelRef.current, {
+      kind: 'ZOOM_UPDATE',
+      designId,
+      zoomed,
+    })
+  }, [designId, zoomed])
 
   // Persistent BroadcastChannel connection (never torn down across slide/step changes!)
   useEffect(() => {
@@ -365,6 +465,8 @@ function PresenterOverlayInner() {
       } else if (msg.kind === 'AUDIENCE_NAV') {
         if (msg.delta > 0) navRef.current.next()
         else navRef.current.prev()
+      } else if (msg.kind === 'BLANK_UPDATE') {
+        setBlankMode(msg.blankMode)
       }
     }
 
@@ -390,6 +492,30 @@ function PresenterOverlayInner() {
     if (!syncPayload || !channelRef.current) return
     postPresenterMessage(channelRef.current, syncPayload)
   }, [syncPayload])
+
+  const pushManualSync = useCallback(() => {
+    setPausedSyncPages(pages)
+    setPausedAtVersion(version)
+    if (channelRef.current && designId) {
+      postPresenterMessage(channelRef.current, {
+        kind: 'SYNC_STATE',
+        designId,
+        index: safeIndex,
+        fromIndex: null,
+        step,
+        playKey: stage.playKey,
+        pagesVersion: version,
+        withTransition: false,
+        blankMode,
+        pages,
+        width,
+        height,
+        timestamp: Date.now(),
+        inkStrokes: combinedInk,
+      })
+    }
+    toast({ title: 'Perubahan slide dikirim ke Monitor 2' })
+  }, [pages, version, designId, safeIndex, step, stage.playKey, blankMode, width, height, combinedInk])
 
   const handleOpenDualScreen = () => {
     if (!designId) return
@@ -423,7 +549,8 @@ function PresenterOverlayInner() {
     const key = `${safeIndex}:${elId}`
     const nextText = drafts[key]
     if (nextText === undefined || readOnly) return
-    useEditorStore.getState().setCurrentPage(safeIndex)
+    const origIdx = visibleEntries[safeIndex]?.origIdx ?? safeIndex
+    useEditorStore.getState().setCurrentPage(origIdx)
     updateElements([elId], { text: nextText })
     setDrafts((prevMap) => {
       const copy = { ...prevMap }
@@ -444,8 +571,9 @@ function PresenterOverlayInner() {
   const audienceCheckData =
     blankMode === 'frozen' && frozenSnapshot
       ? frozenSnapshot
-      : { pages, index: safeIndex, step, playKey: stage.playKey, blankMode }
+      : { pages, index: safeIndex, step, playKey: stage.playKey, blankMode, inkStrokes: combinedInk }
   const audiencePage = audienceCheckData.pages[audienceCheckData.index] ?? page
+  const hasUnsyncedChanges = !liveSync && version > pausedAtVersion
 
   const getNormCoords = (e: React.MouseEvent<HTMLDivElement>): { x: number; y: number } => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -490,6 +618,16 @@ function PresenterOverlayInner() {
             {audienceConnected ? <Radio size={13} className="text-emerald-400 animate-pulse" /> : <ExternalLink size={13} />}
             <span>{audienceConnected ? 'Monitor 2 Aktif' : 'Buka Monitor 2'}</span>
           </button>
+          {hasUnsyncedChanges && (
+            <button
+              type="button"
+              onClick={pushManualSync}
+              className="inline-flex items-center gap-1 h-8 px-2 rounded-lg text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 cursor-pointer"
+              title="Ada editan yang belum tayang ke Monitor 2 — klik untuk kirim sekarang"
+            >
+              <Send size={11} /> Kirim Perubahan
+            </button>
+          )}
 
           <div className="h-5 w-px bg-white/10 mx-0.5" />
 
@@ -723,10 +861,10 @@ function PresenterOverlayInner() {
               if (document.fullscreenElement) void document.exitFullscreen()
               else void document.documentElement.requestFullscreen()
             }}
-            aria-label="Fullscreen"
-            title="Fullscreen"
+            aria-label={isFs ? 'Keluar Fullscreen' : 'Fullscreen'}
+            title={isFs ? 'Keluar Fullscreen' : 'Fullscreen'}
           >
-            <Maximize2 size={15} />
+            {isFs ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </Button>
           <button
             type="button"
@@ -841,12 +979,15 @@ function PresenterOverlayInner() {
               onMouseDown={(e) => {
                 if ((pointerTool === 'pen' || pointerTool === 'highlighter') && page) {
                   const pt = getNormCoords(e)
-                  setActiveStroke({
-                    id: `ink_${Date.now().toString(36)}`,
-                    tool: pointerTool,
-                    color: inkColor,
-                    width: pointerTool === 'highlighter' ? 14 : 3,
-                    points: [pt.x, pt.y],
+                  setActiveStrokeEntry({
+                    pageId: page.id,
+                    stroke: {
+                      id: `ink_${Date.now().toString(36)}`,
+                      tool: pointerTool,
+                      color: inkColor,
+                      width: pointerTool === 'highlighter' ? 14 : 3,
+                      points: [pt.x, pt.y],
+                    },
                   })
                 }
               }}
@@ -854,41 +995,72 @@ function PresenterOverlayInner() {
                 if (pointerTool === 'laser') {
                   const pt = getNormCoords(e)
                   emitLaser({ x: pt.x, y: pt.y, visible: true })
-                } else if (activeStroke && (pointerTool === 'pen' || pointerTool === 'highlighter')) {
+                } else if (activeStroke && page && (pointerTool === 'pen' || pointerTool === 'highlighter')) {
                   const pt = getNormCoords(e)
-                  setActiveStroke((prevS) =>
-                    prevS ? { ...prevS, points: [...prevS.points, pt.x, pt.y] } : prevS
+                  setActiveStrokeEntry((prevS) =>
+                    prevS && prevS.pageId === page.id
+                      ? { ...prevS, stroke: { ...prevS.stroke, points: [...prevS.stroke.points, pt.x, pt.y] } }
+                      : prevS
                   )
                 }
               }}
               onMouseUp={() => {
                 if (activeStroke && page && designId) {
-                  setPresenterPageInk(designId, page.id, [...pageInk, activeStroke])
-                  setActiveStroke(null)
+                  if (activeStroke.points.length >= 4) {
+                    setPresenterPageInk(designId, page.id, [...pageInk, activeStroke])
+                  }
+                  setActiveStrokeEntry(null)
                 }
               }}
               onMouseLeave={() => {
                 if (pointerTool === 'laser') emitLaser({ x: laser.x, y: laser.y, visible: false })
                 if (activeStroke && page && designId) {
-                  setPresenterPageInk(designId, page.id, [...pageInk, activeStroke])
-                  setActiveStroke(null)
+                  if (activeStroke.points.length >= 4) {
+                    setPresenterPageInk(designId, page.id, [...pageInk, activeStroke])
+                  }
+                  setActiveStrokeEntry(null)
                 }
               }}
             >
-              {page && <TransitionStage page={page} designWidth={width} designHeight={height} {...stage} />}
+              {page && (
+                <TransitionStage
+                  page={page}
+                  designWidth={width}
+                  designHeight={height}
+                  silent={audienceConnected}
+                  {...stage}
+                />
+              )}
 
-              {/* Live Ink Overlay */}
+              {/* Whiteboard / Blackout Surface on Operator stage (below ink & laser so drawing works on Whiteboard!) */}
+              {blankMode === 'black' && (
+                <div className="pointer-events-none absolute inset-0 bg-black/92 z-15 flex items-end justify-end p-3">
+                  <span className="rounded bg-amber-500/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                    BLACKOUT (B untuk kembali)
+                  </span>
+                </div>
+              )}
+              {blankMode === 'white' && (
+                <div className="pointer-events-none absolute inset-0 bg-white z-15 flex items-end justify-end p-3">
+                  <span className="rounded bg-black/10 px-2 py-0.5 text-[10px] font-semibold text-black/60">
+                    WHITEBOARD (Pena / Stabilo aktif · W untuk kembali)
+                  </span>
+                </div>
+              )}
+
+              {/* Live Ink Overlay (uniform aspect-ratio stroke width, above Whiteboard!) */}
               {combinedInk.length > 0 && (
                 <svg
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
+                  viewBox={`0 0 ${ps.width} ${ps.height}`}
                   className="pointer-events-none absolute inset-0 w-full h-full z-20"
                 >
                   {combinedInk.map((st) => {
+                    if (st.points.length < 4) return null
                     const d = st.points.reduce((acc, v, i) => {
-                      const c = (v * 100).toFixed(2)
+                      const c = (v * (i % 2 === 0 ? ps.width : ps.height)).toFixed(1)
                       return i % 2 === 0 ? `${acc}${i === 0 ? 'M' : ' L'}${c}` : `${acc},${c}`
                     }, '')
+                    const unit = Math.min(ps.width, ps.height)
                     return (
                       <path
                         key={st.id}
@@ -896,7 +1068,7 @@ function PresenterOverlayInner() {
                         fill="none"
                         stroke={st.color}
                         strokeOpacity={st.tool === 'highlighter' ? 0.42 : 0.95}
-                        strokeWidth={st.tool === 'highlighter' ? 2.4 : 0.55}
+                        strokeWidth={st.tool === 'highlighter' ? unit * 0.028 : unit * 0.006}
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
@@ -913,6 +1085,12 @@ function PresenterOverlayInner() {
                 />
               )}
             </div>
+
+            {jumpDigits && (
+              <div className="pointer-events-none absolute bottom-4 right-4 z-40 rounded-lg border border-[#02C0CC]/60 bg-[#0F111A]/95 px-3 py-1.5 text-xs font-mono font-bold text-cyan-200 shadow-xl">
+                Ke Slide: {jumpDigits} <span className="text-white/50 font-sans font-normal">(Enter)</span>
+              </div>
+            )}
 
             {(pages.length > 1 || steps > 0) && (
               <>
@@ -1134,6 +1312,44 @@ function PresenterOverlayInner() {
                 ) : audiencePage ? (
                   <PreviewStage page={audiencePage} designWidth={width} designHeight={height} animated={false} />
                 ) : null}
+                {/* Overlay live/frozen ink + laser on Audience check monitor too */}
+                {audienceCheckData.inkStrokes.length > 0 && audiencePage && (() => {
+                  const aps = pageSize(audiencePage, width, height)
+                  const unit = Math.min(aps.width, aps.height)
+                  return (
+                    <svg
+                      viewBox={`0 0 ${aps.width} ${aps.height}`}
+                      className="pointer-events-none absolute inset-0 w-full h-full z-20"
+                    >
+                      {audienceCheckData.inkStrokes.map((st) => {
+                        if (st.points.length < 4) return null
+                        const d = st.points.reduce((acc, v, i) => {
+                          const c = (v * (i % 2 === 0 ? aps.width : aps.height)).toFixed(1)
+                          return i % 2 === 0 ? `${acc}${i === 0 ? 'M' : ' L'}${c}` : `${acc},${c}`
+                        }, '')
+                        return (
+                          <path
+                            key={st.id}
+                            d={d}
+                            fill="none"
+                            stroke={st.color}
+                            strokeOpacity={st.tool === 'highlighter' ? 0.42 : 0.95}
+                            strokeWidth={st.tool === 'highlighter' ? unit * 0.028 : unit * 0.006}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        )
+                      })}
+                    </svg>
+                  )
+                })()}
+                {pointerTool === 'laser' && laser.visible && blankMode !== 'frozen' && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-2 h-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-500 ring-1 ring-white z-30"
+                    style={{ left: `${laser.x * 100}%`, top: `${laser.y * 100}%` }}
+                  />
+                )}
               </div>
             </div>
 

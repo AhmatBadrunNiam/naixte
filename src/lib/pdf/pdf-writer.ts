@@ -179,9 +179,15 @@ export class PdfWriter {
 // Only the metadata we embed images with is read — pixels are
 // passed through untouched (DCTDecode).
 
-/** Returns { width, height } from JPEG SOF bytes, or null when
- * the stream is not a JPEG we recognize (caller falls back). */
-export function parseJpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+/** Returns { width, height, components, precision, progressive } from JPEG SOF bytes,
+ *  or null when the stream is not a JPEG we recognize (caller falls back). */
+export function parseJpegInfo(bytes: Uint8Array): {
+  width: number
+  height: number
+  components: number
+  precision: number
+  progressive: boolean
+} | null {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
   let i = 2
   // bound the scan — SOF appears within the header segment chain
@@ -200,16 +206,26 @@ export function parseJpegSize(bytes: Uint8Array): { width: number; height: numbe
     const segLen = (bytes[i + 2] << 8) | bytes[i + 3]
     // SOF0..SOF15 except DHT (C4), JPG (C8), DAC (CC)
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      if (i + 9 > bytes.length || segLen < 8) return null
+      if (i + 10 > bytes.length || segLen < 8) return null
+      const precision = bytes[i + 4]
       const height = (bytes[i + 5] << 8) | bytes[i + 6]
       const width = (bytes[i + 7] << 8) | bytes[i + 8]
-      if (width > 0 && height > 0) return { width, height }
+      const components = bytes[i + 9]
+      if (width > 0 && height > 0) {
+        return { width, height, components, precision, progressive: marker === 0xc2 }
+      }
       return null
     }
     if (marker === 0xda) return null // SOS before SOF — malformed
     i += 2 + segLen
   }
   return null
+}
+
+/** Returns { width, height } from JPEG SOF bytes, or null when unrecognized. */
+export function parseJpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const info = parseJpegInfo(bytes)
+  return info ? { width: info.width, height: info.height } : null
 }
 
 // ── shared geometry/format helpers used by the page mappers ──

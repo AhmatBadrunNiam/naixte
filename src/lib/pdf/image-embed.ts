@@ -21,7 +21,7 @@
 // dictionary emission) is pure and unit-tested.
 // ─────────────────────────────────────────────────────────────
 
-import { parseJpegSize, pdfNum, PdfWriter } from './pdf-writer'
+import { parseJpegInfo, pdfNum, PdfWriter } from './pdf-writer'
 
 export interface EmbeddedImage {
   objNum: number
@@ -124,14 +124,17 @@ export class PdfImageEmbedder {
     if (!decoded) return null
     const { bytes, mime } = decoded
     const isJpeg = mime === 'image/jpeg' || mime === 'image/jpg'
-    const dims = isJpeg ? parseJpegSize(bytes) : null
+    const dims = isJpeg ? parseJpegInfo(bytes) : null
     const fits = dims
       ? (!opts.maxW || dims.width <= opts.maxW) && (!opts.maxH || dims.height <= opts.maxH)
       : false
-    if (isJpeg && dims && fits) {
-      // passthrough — the bytes are already DCT-coded
+    if (isJpeg && dims && fits && dims.precision === 8 && (dims.components === 3 || dims.components === 1) && !dims.progressive) {
+      // passthrough — baseline 8-bit RGB or Grayscale JPEG is valid DCTDecode directly.
+      // CMYK (4-component), 12-bit, or progressive JPEGs fall through to the canvas RGB path
+      // so strict PDF viewers (Foxit, Acrobat) never report "Insufficient data for an image".
+      const cs = dims.components === 1 ? '/DeviceGray' : '/DeviceRGB'
       const obj = this.pdf.addStreamObject(
-        `/Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`,
+        `/Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace ${cs} /BitsPerComponent 8 /Filter /DCTDecode`,
         bytes,
       )
       return { objNum: obj, width: dims.width, height: dims.height }

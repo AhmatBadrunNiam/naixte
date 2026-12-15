@@ -29,7 +29,10 @@ export function contentTypesXml(slides: string[], notesSlides: string[], opts: {
     partOverride('/ppt/slideLayouts/slideLayout1.xml', 'application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml'),
     partOverride('/ppt/theme/theme1.xml', 'application/vnd.openxmlformats-officedocument.theme+xml'),
     ...(hasNotesMaster
-      ? [partOverride('/ppt/notesMasters/notesMaster1.xml', 'application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml')]
+      ? [
+          partOverride('/ppt/notesMasters/notesMaster1.xml', 'application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml'),
+          partOverride('/ppt/theme/theme2.xml', 'application/vnd.openxmlformats-officedocument.theme+xml'),
+        ]
       : []),
     partOverride('/docProps/core.xml', 'application/vnd.openxmlformats-package.core-properties+xml'),
     partOverride('/docProps/app.xml', 'application/vnd.openxmlformats-officedocument.extended-properties+xml'),
@@ -95,7 +98,7 @@ export function presentationXml(
             (f.faces.regular ? `<p:regular r:id="${f.faces.regular}"/>` : '') +
             (f.faces.bold ? `<p:bold r:id="${f.faces.bold}"/>` : '') +
             (f.faces.italic ? `<p:italic r:id="${f.faces.italic}"/>` : '') +
-            (f.faces.bi ? `<p:bi r:id="${f.faces.bi}"/>` : '') +
+            (f.faces.bi ? `<p:boldItalic r:id="${f.faces.bi}"/>` : '') +
             `</p:embeddedFont>`,
         )
         .join('')}</p:embeddedFontLst>`
@@ -104,7 +107,7 @@ export function presentationXml(
     XML_DECL +
     `<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" saveSubsetFonts="1">` +
     `<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>` +
-    (hasNotesMaster ? `<p:notesMasterIdLst><p:notesMasterId id="2147483649" r:id="rId${slideCount + 2}"/></p:notesMasterIdLst>` : '') +
+    (hasNotesMaster ? `<p:notesMasterIdLst><p:notesMasterId r:id="rId${slideCount + 2}"/></p:notesMasterIdLst>` : '') +
     `<p:sldIdLst>${ids}</p:sldIdLst>` +
     `<p:sldSz cx="${Math.round(widthPx * 9525)}" cy="${Math.round(heightPx * 9525)}"/>` +
     `<p:notesSz cx="${Math.round(heightPx * 9525)}" cy="${Math.round(widthPx * 9525)}"/>` +
@@ -136,7 +139,7 @@ export function slideLayoutXml(): string {
     `<p:cSld name="Blank">` +
     `<p:spTree>` +
     `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
-    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
+    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
     `</p:spTree>` +
     `</p:cSld>` +
     `<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>` +
@@ -158,7 +161,7 @@ export function slideMasterXml(): string {
     `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` +
     `<p:spTree>` +
     `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
-    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
+    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
     `</p:spTree>` +
     `</p:cSld>` +
     `<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>` +
@@ -230,18 +233,31 @@ export function themeXml(): string {
   )
 }
 
-/** Notes master (required once any notesSlide exists). */
+/** Notes master (required once any notesSlide exists).
+ *  Microsoft PowerPoint strictly requires a dedicated theme part (theme2.xml)
+ *  plus sldImg/body placeholders so notesSlide references resolve cleanly. */
 export function notesMasterXml(): string {
   return (
     XML_DECL +
     `<p:notesMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
     `<p:cSld>` +
+    `<p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>` +
     `<p:spTree>` +
     `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
-    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
+    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
+    `<p:sp>` +
+    `<p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr>` +
+    `<p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
+    `</p:sp>` +
+    `<p:sp>` +
+    `<p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>` +
+    `<p:spPr><a:xfrm><a:off x="685800" y="4572000"/><a:ext cx="5486400" cy="4114800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
+    `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>` +
+    `</p:sp>` +
     `</p:spTree>` +
     `</p:cSld>` +
     `<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>` +
+    `<p:notesStyle/>` +
     `</p:notesMaster>`
   )
 }
@@ -250,7 +266,7 @@ export function notesMasterRelsXml(): string {
   return (
     XML_DECL +
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-    rel('rId1', 'theme', '../theme/theme1.xml') +
+    rel('rId1', 'theme', '../theme/theme2.xml') +
     `</Relationships>`
   )
 }
@@ -266,13 +282,18 @@ export function notesSlideXml(text: string): string {
     `<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
     `<p:cSld><p:spTree>` +
     `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
-    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
+    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
     `<p:sp>` +
-    `<p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>` +
+    `<p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr>` +
     `<p:spPr/>` +
-    `<p:txBody><a:bodyPr/><a:lstStyle/><a:p/>${paras}</p:txBody>` +
+    `</p:sp>` +
+    `<p:sp>` +
+    `<p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>` +
+    `<p:spPr/>` +
+    `<p:txBody><a:bodyPr/><a:lstStyle/>${paras || '<a:p><a:endParaRPr lang="en-US"/></a:p>'}</p:txBody>` +
     `</p:sp>` +
     `</p:spTree></p:cSld>` +
+    `<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>` +
     `</p:notes>`
   )
 }

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Upload, Trash2, ImageIcon, Replace, Wallpaper, Music, Film, Loader2, Pencil } from 'lucide-react'
-import { replaceSelectedImage, addImageFromSrc, addAudioFromLibrary, addVideoFromLibrary, uploadImageToLibrary, addAudioFromFile, addVideoFromFile, probeImageSize } from '../add-element'
+import { replaceSelectedImage, addImageFromSrc, addAudioFromLibrary, addVideoFromLibrary, uploadImageToLibrary, addAudioFromFile, addVideoFromFile, probeImageSize, inferMediaKind } from '../add-element'
 import { createImageElement } from '@/lib/types'
 import { useEditorStore } from '@/store/editor-store'
 import { toast } from '@/hooks/use-toast'
@@ -79,14 +79,15 @@ export function UploadsPanel() {
   const handleFiles = async (files: FileList | null) => {
     if (!files?.length) return
     for (const file of Array.from(files)) {
-      const kind = file.type.startsWith('image/')
-        ? 'image'
-        : file.type.startsWith('audio/')
-          ? 'audio'
-          : file.type.startsWith('video/')
-            ? 'video'
-            : null
-      if (!kind) continue
+      const kind = inferMediaKind(file)
+      if (!kind) {
+        toast({
+          title: 'Unsupported file format',
+          description: `${file.name} is not a supported image, audio, or video file.`,
+          variant: 'destructive',
+        })
+        continue
+      }
       const key = `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       setMediaUploads((prev) => [...prev, { key, name: file.name, kind, ratio: 0 }])
       let failed = false
@@ -97,17 +98,26 @@ export function UploadsPanel() {
           const { src, w, h } = await uploadImageToLibrary(file, (ratio) => {
             setMediaUploads((prev) => prev.map((u) => (u.key === key ? { ...u, ratio } : u)))
           })
-          if (readOnly) {
+          // Read live editor state AFTER async upload completes (never stale closure)
+          const st = useEditorStore.getState()
+          const curPage = st.pages[st.currentPage]
+          const imgSelected = (curPage?.elements ?? []).some(
+            (e) => st.selectedIds.includes(e.id) && e.type === 'image'
+          )
+          if (st.readOnly) {
             toast({ title: 'Image uploaded to your library' })
-          } else if (hasImageSelected) {
+          } else if (curPage?.locked) {
+            toast({ title: 'Image uploaded to library', description: 'Unlock the current page to insert it onto the canvas.' })
+          } else if (imgSelected) {
             replaceSelectedImage(src, w, h)
             toast({ title: 'Image replaced' })
           } else {
             addImageFromSrc(src, w, h)
-            toast({ title: 'Image uploaded to your library' })
+            toast({ title: 'Image added to canvas' })
           }
         } else {
-          if (readOnly) {
+          const st = useEditorStore.getState()
+          if (st.readOnly) {
             toast({ title: 'Design is read-only', description: 'Switch to an editable design to insert media.' })
           } else {
             const add = kind === 'audio' ? addAudioFromFile : addVideoFromFile
@@ -141,11 +151,20 @@ export function UploadsPanel() {
   }
 
   const insertItem = async (item: LibraryItem) => {
-    if (readOnly) return
+    const stBefore = useEditorStore.getState()
+    if (stBefore.readOnly) return
+    if (stBefore.pages[stBefore.currentPage]?.locked) {
+      toast({ title: 'Page is locked', description: 'Unlock the current page to insert files.', variant: 'destructive' })
+      return
+    }
     try {
       if (item.mime.startsWith('image/')) {
         const { w, h } = await probeImageSize(`/api/media/${item.id}`)
-        if (hasImageSelected) {
+        const st = useEditorStore.getState()
+        const imgSelected = (st.pages[st.currentPage]?.elements ?? []).some(
+          (e) => st.selectedIds.includes(e.id) && e.type === 'image'
+        )
+        if (imgSelected) {
           replaceSelectedImage(`/api/media/${item.id}`, w, h)
           toast({ title: 'Image replaced' })
         } else {
@@ -242,6 +261,7 @@ export function UploadsPanel() {
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault()
+          e.stopPropagation()
           void handleFiles(e.dataTransfer.files)
         }}
       >
@@ -351,7 +371,7 @@ export function UploadsPanel() {
                         aria-label={hasImageSelected ? `Replace selected image with ${item.name ?? 'file'}` : `Add ${item.name ?? 'file'} to canvas`}
                       >
                         {isImage ? (
-                          <img src={`/api/media/${item.id}`} alt={item.name ?? 'Uploaded'} className="w-full h-full object-cover" loading="lazy" />
+                          <img src={`/api/media/${item.id}`} alt={item.name ?? 'Uploaded'} crossOrigin="anonymous" className="w-full h-full object-cover" loading="lazy" />
                         ) : (
                           <span className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-white/45">
                             {isAudio ? <Music size={20} strokeWidth={1.5} /> : <Film size={20} strokeWidth={1.5} />}

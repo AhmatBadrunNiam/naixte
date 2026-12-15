@@ -25,15 +25,46 @@ async function jsonFetch(url: string, init: RequestInit): Promise<{ status: numb
   return { status: res.status, json }
 }
 
+const EXT_TO_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  jfif: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  flac: 'audio/flac',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  avi: 'video/avi',
+}
+
+/** Resolve a usable MIME for upload init (Windows often sends empty file.type for WebP/AVIF/JFIF). */
+export function resolveUploadMime(file: Pick<File, 'type' | 'name'>): string {
+  const raw = (file.type || '').trim().toLowerCase()
+  if (raw && raw !== 'application/octet-stream') return raw
+  const ext = (file.name || '').split('.').pop()?.toLowerCase() ?? ''
+  return EXT_TO_MIME[ext] ?? (raw || 'application/octet-stream')
+}
+
 /** Upload a media file in chunks; onProgress reports 0..1. */
 export async function uploadMediaFile(
   file: File,
   onProgress?: (ratio: number) => void,
 ): Promise<UploadHandle> {
+  const declaredMime = resolveUploadMime(file)
   const init = await jsonFetch('/api/media', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mime: file.type || 'application/octet-stream', size: file.size, name: file.name }),
+    body: JSON.stringify({ mime: declaredMime, size: file.size, name: file.name }),
   })
   if (init.status !== 201 || !init.json?.id) {
     throw new Error(init.json?.error ?? `Upload rejected (${init.status})`)
@@ -68,7 +99,13 @@ export async function uploadMediaFile(
   })
   if (fin.status !== 200) throw new Error(fin.json?.error ?? 'Finalize failed')
 
-  return { id, size: file.size, mime: file.type || 'application/octet-stream' }
+  // When the server deduplicates identical bytes against an existing library item,
+  // it deletes the temp row `id` and returns `{ id: existingId, deduplicated: true }`.
+  // Always honor the finalized id so callers never reference the deleted row (404).
+  const finalId = typeof fin.json?.id === 'string' && fin.json.id ? (fin.json.id as string) : id
+  const finalMime =
+    typeof fin.json?.mime === 'string' && fin.json.mime ? (fin.json.mime as string) : declaredMime
+  return { id: finalId, size: file.size, mime: finalMime }
 }
 
 /** The element-facing src for a media id (same-origin, immutable cache). */

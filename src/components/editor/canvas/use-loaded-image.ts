@@ -15,24 +15,33 @@ import { useCallback, useSyncExternalStore } from 'react'
 interface CacheEntry {
   image: HTMLImageElement | null
   ready: boolean
+  failedAt?: number
   listeners: Set<() => void>
 }
 
 const cache = new Map<string, CacheEntry>()
+const RETRY_COOLDOWN_MS = 1500
 
 function load(src: string): CacheEntry {
-  let entry = cache.get(src)
-  if (entry) return entry
-  entry = { image: null, ready: false, listeners: new Set() }
+  const existing = cache.get(src)
+  if (existing) {
+    // Never permanently negative-cache transient image load failures;
+    // allow a fresh attempt once the short cooldown expires.
+    if (!existing.image && existing.ready && existing.failedAt && Date.now() - existing.failedAt >= RETRY_COOLDOWN_MS) {
+      cache.delete(src)
+    } else {
+      return existing
+    }
+  }
+  const entry: CacheEntry = { image: null, ready: false, listeners: new Set() }
   cache.set(src, entry)
 
-  const img = new window.Image()
-  img.crossOrigin = 'anonymous'
   const settle = (image: HTMLImageElement | null) => {
     const e = cache.get(src)
-    if (!e) return
+    if (!e || e !== entry) return
     e.image = image
     e.ready = true
+    e.failedAt = image ? undefined : Date.now()
     for (const fn of e.listeners) fn()
     e.listeners.clear()
     // keep at most ~300 decoded images; drop the oldest entries
@@ -41,9 +50,35 @@ function load(src: string): CacheEntry {
       if (oldest !== undefined && oldest !== src) cache.delete(oldest)
     }
   }
-  img.onload = () => settle(img)
-  img.onerror = () => settle(null)
-  img.src = src
+
+  const startFetch = (attempt: number) => {
+    const img = new window.Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      if (img.naturalWidth > 0 || img.width > 0) {
+        settle(img)
+      } else {
+        settle(null)
+      }
+    }
+    img.onerror = () => {
+      // Same-origin /api/media/ URLs can hit a brief race right after upload or
+      // a stale cache slot; retry once after a short delay before failing.
+      if (attempt === 0 && src.startsWith('/api/media/')) {
+        setTimeout(() => startFetch(1), 350)
+        return
+      }
+      settle(null)
+    }
+    img.src = attempt > 0 && src.startsWith('/api/media/')
+      ? `${src}${src.includes('?') ? '&' : '?'}_r=${Date.now()}`
+      : src
+    if (img.complete && img.naturalWidth > 0) {
+      settle(img)
+    }
+  }
+
+  startFetch(0)
   return entry
 }
 

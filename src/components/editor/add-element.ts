@@ -368,14 +368,16 @@ export async function downscaleForEmbed(src: string, maxEdge = 2048): Promise<{ 
 
 export function addImageFromSrc(src: string, naturalWidth: number, naturalHeight: number) {
   const state = useEditorStore.getState()
+  const nw = Number.isFinite(naturalWidth) && naturalWidth > 0 ? naturalWidth : 500
+  const nh = Number.isFinite(naturalHeight) && naturalHeight > 0 ? naturalHeight : 500
   const maxW = state.width * 0.7
   const maxH = state.height * 0.7
-  const scale = Math.min(maxW / naturalWidth, maxH / naturalHeight, 1)
-  const w = Math.round(naturalWidth * scale)
-  const h = Math.round(naturalHeight * scale)
+  const scale = Math.min(maxW / nw, maxH / nh, 1)
+  const w = Math.max(16, Math.round(nw * scale))
+  const h = Math.max(16, Math.round(nh * scale))
   const pos = placement(w, h, state.pages[state.currentPage].elements.length)
   state.addElement(
-    createImageElement(src, naturalWidth, naturalHeight, {
+    createImageElement(src, nw, nh, {
       ...pos,
       width: w,
       height: h,
@@ -383,10 +385,23 @@ export function addImageFromSrc(src: string, naturalWidth: number, naturalHeight
   )
 }
 
+/** Classify a File into image / audio / video even when Windows leaves file.type empty. */
+export function inferMediaKind(file: Pick<File, 'type' | 'name'>): 'image' | 'audio' | 'video' | null {
+  const t = (file.type || '').toLowerCase()
+  if (t.startsWith('image/')) return 'image'
+  if (t.startsWith('audio/')) return 'audio'
+  if (t.startsWith('video/')) return 'video'
+  const ext = (file.name || '').split('.').pop()?.toLowerCase() ?? ''
+  if (['png', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ext)) return 'image'
+  if (['mp3', 'm4a', 'aac', 'ogg', 'wav', 'flac'].includes(ext)) return 'audio'
+  if (['mp4', 'webm', 'mov', 'mkv', 'avi', 'ogv'].includes(ext)) return 'video'
+  return null
+}
+
 /** loads an image, downscales oversized sources, then adds it to the canvas */
 export function addImageFromFile(file: File): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
+    if (inferMediaKind(file) !== 'image') {
       reject(new Error('Not an image'))
       return
     }
@@ -399,11 +414,13 @@ export function addImageFromFile(file: File): Promise<void> {
       const src = String(reader.result)
       const img = new window.Image()
       img.onload = () => {
+        const iw = img.naturalWidth || 500
+        const ih = img.naturalHeight || 500
         void downscaleForEmbed(src).then(({ src: scaled, width, height }) => {
-          addImageFromSrc(scaled, width, height)
+          addImageFromSrc(scaled, width || iw, height || ih)
           resolve()
         }).catch(() => {
-          addImageFromSrc(src, img.naturalWidth, img.naturalHeight)
+          addImageFromSrc(src, iw, ih)
           resolve()
         })
       }
@@ -417,31 +434,33 @@ export function addImageFromFile(file: File): Promise<void> {
 
 /** replace the src of the currently selected image element (canva "Replace") */
 export function replaceSelectedImage(src: string, naturalWidth: number, naturalHeight: number) {
+  const nw = Number.isFinite(naturalWidth) && naturalWidth > 0 ? naturalWidth : 500
+  const nh = Number.isFinite(naturalHeight) && naturalHeight > 0 ? naturalHeight : 500
   const state = useEditorStore.getState()
   const sel = state.pages[state.currentPage].elements.filter((e) => state.selectedIds.includes(e.id) && e.type === 'image')
   if (!sel.length) {
-    addImageFromSrc(src, naturalWidth, naturalHeight)
+    addImageFromSrc(src, nw, nh)
     return
   }
   for (const el of sel) {
     const im = el as import('@/lib/types').ImageElement
     // keep the box, refit aspect if it distorts more than 15%
-    const boxRatio = im.width / im.height
-    const imgRatio = naturalWidth / naturalHeight
+    const boxRatio = im.width / Math.max(1, im.height)
+    const imgRatio = nw / nh
     let { width, height } = im
     if (Math.abs(boxRatio - imgRatio) / imgRatio > 0.15) {
-      const refit = Math.min(im.width / naturalWidth, im.height / naturalHeight)
-      width = Math.round(naturalWidth * refit)
-      height = Math.round(naturalHeight * refit)
+      const refit = Math.min(im.width / nw, im.height / nh)
+      width = Math.max(16, Math.round(nw * refit))
+      height = Math.max(16, Math.round(nh * refit))
     }
-    state.updateElements([im.id], { src, naturalWidth, naturalHeight, width, height })
+    state.updateElements([im.id], { src, naturalWidth: nw, naturalHeight: nh, width, height })
   }
 }
 
 /** load a File → {src, w, h} without touching the canvas */
 export function readImageFile(file: File): Promise<{ src: string; w: number; h: number }> {
   return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
+    if (inferMediaKind(file) !== 'image') {
       reject(new Error('Not an image'))
       return
     }
@@ -449,7 +468,7 @@ export function readImageFile(file: File): Promise<{ src: string; w: number; h: 
     reader.onload = () => {
       const src = String(reader.result)
       const img = new window.Image()
-      img.onload = () => resolve({ src, w: img.naturalWidth, h: img.naturalHeight })
+      img.onload = () => resolve({ src, w: img.naturalWidth || 500, h: img.naturalHeight || 500 })
       img.onerror = () => resolve({ src, w: 500, h: 500 })
       img.src = src
     }
@@ -460,13 +479,15 @@ export function readImageFile(file: File): Promise<{ src: string; w: number; h: 
 
 /** add an image dropped at a page position */
 export function addImageAt(src: string, naturalWidth: number, naturalHeight: number, x: number, y: number) {
+  const nw = Number.isFinite(naturalWidth) && naturalWidth > 0 ? naturalWidth : 500
+  const nh = Number.isFinite(naturalHeight) && naturalHeight > 0 ? naturalHeight : 500
   const state = useEditorStore.getState()
   const maxW = state.width * 0.7
-  const scale = Math.min(maxW / naturalWidth, 1)
-  const w = Math.round(naturalWidth * scale)
-  const h = Math.round(naturalHeight * scale)
+  const scale = Math.min(maxW / nw, 1)
+  const w = Math.max(16, Math.round(nw * scale))
+  const h = Math.max(16, Math.round(nh * scale))
   state.addElement(
-    createImageElement(src, naturalWidth, naturalHeight, {
+    createImageElement(src, nw, nh, {
       x: Math.max(0, Math.round(x - w / 2)),
       y: Math.max(0, Math.round(y - h / 2)),
       width: w,
@@ -624,6 +645,59 @@ export async function addVideoFromFile(
 
 // ── v0.14 (D1): the persistent uploads library ──────────────
 
+/** Rasterize an SVG File to a crisp PNG File so it passes the CWE-79 raster-only
+ *  media store allowlist and renders identically across Canvas, PDF, PPTX, and Video. */
+async function rasterizeSvgFileToPng(file: File): Promise<{ file: File; w: number; h: number }> {
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new window.Image()
+      i.onload = () => resolve(i)
+      i.onerror = () => reject(new Error('Could not decode SVG file'))
+      i.src = objectUrl
+    })
+    const baseW = img.naturalWidth || 1024
+    const baseH = img.naturalHeight || 1024
+    const scale = Math.min(2048 / Math.max(baseW, baseH), Math.max(1, 1024 / Math.max(baseW, baseH)))
+    const w = Math.max(16, Math.round(baseW * scale))
+    const h = Math.max(16, Math.round(baseH * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Canvas unavailable')
+    ctx.drawImage(img, 0, 0, w, h)
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), 'image/png'))
+    if (!blob) throw new Error('Could not convert SVG to PNG')
+    const pngName = file.name.replace(/\.svg$/i, '') + '.png'
+    return { file: new File([blob], pngName, { type: 'image/png' }), w, h }
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
+/** Probe natural dimensions of a local File before/alongside server upload. */
+async function probeLocalImageFile(file: File): Promise<{ w: number; h: number } | null> {
+  try {
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(file)
+      const res = bmp.width > 0 && bmp.height > 0 ? { w: bmp.width, h: bmp.height } : null
+      bmp.close()
+      if (res) return res
+    }
+  } catch {
+    /* fallback to object URL */
+  }
+  if (typeof URL === 'undefined' || typeof window === 'undefined') return null
+  const url = URL.createObjectURL(file)
+  try {
+    const dims = await probeImageSize(url)
+    return dims.w > 0 && dims.h > 0 ? dims : null
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 /**
  * Upload an image through the media store (NOT document embedding):
  * the original bytes land server-side — sha256-deduped within the
@@ -634,17 +708,29 @@ export async function uploadImageToLibrary(
   file: File,
   onProgress?: (ratio: number) => void,
 ): Promise<{ id: string; src: string; w: number; h: number }> {
-  if (!file.type.startsWith('image/')) throw new Error('Not an image')
+  if (inferMediaKind(file) !== 'image') throw new Error('Not an image')
   const { uploadMediaFile, mediaSrc } = await import('@/lib/media/media-client')
-  const handle = await uploadMediaFile(file, onProgress)
-  const { w, h } = await probeImageSize(mediaSrc(handle.id))
-  return { id: handle.id, src: mediaSrc(handle.id), w, h }
+  const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
+  let uploadFile = file
+  let localDims: { w: number; h: number } | null = null
+  if (isSvg) {
+    const raster = await rasterizeSvgFileToPng(file)
+    uploadFile = raster.file
+    localDims = { w: raster.w, h: raster.h }
+  } else {
+    localDims = await probeLocalImageFile(file)
+  }
+  const handle = await uploadMediaFile(uploadFile, onProgress)
+  const src = mediaSrc(handle.id)
+  const dims = localDims ?? (await probeImageSize(src))
+  return { id: handle.id, src, w: dims.w, h: dims.h }
 }
 
 /** natural dimensions of an image URL (same-origin media or data). */
 export function probeImageSize(src: string): Promise<{ w: number; h: number }> {
   return new Promise((resolve) => {
     const img = new window.Image()
+    img.crossOrigin = 'anonymous'
     img.onload = () => resolve({ w: img.naturalWidth || 500, h: img.naturalHeight || 500 })
     img.onerror = () => resolve({ w: 500, h: 500 })
     img.src = src

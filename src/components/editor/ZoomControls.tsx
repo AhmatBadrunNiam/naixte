@@ -47,15 +47,17 @@ export function ZoomControls({ pane }: { pane?: 1 | 2 } = {}) {
   }
 
   const doFill = () => {
-    // Fill = zoom page to cover the viewport height
-    const vp = useEditorStore.getState().viewport
-    const { width, height } = useEditorStore.getState()
-    if (vp.height > 50) {
-      setZoom(Math.max(0.05, (vp.height - 60) / height))
+    // Fill = zoom page to cover this pane's viewport height (respecting standby doc height in Split View!)
+    const st = useEditorStore.getState()
+    const isStandbyOther =
+      Boolean(pane && st.splitView && pane !== st.activePane && st.standbyDoc && st.standbyDoc.designId !== st.designId)
+    const docHeight = isStandbyOther && st.standbyDoc ? st.standbyDoc.height : st.height
+    const vp = st.viewport
+    if (vp.height > 50 && docHeight > 0) {
+      setZoom(Math.max(0.05, (vp.height - 60) / docHeight))
     } else {
       setZoom(1)
     }
-    void width
     setOpen(false)
   }
 

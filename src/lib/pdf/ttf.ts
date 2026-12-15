@@ -170,13 +170,13 @@ export function parseTtf(bytes: Uint8Array): ParsedTtf {
     o.u16() // version @0
     o.u16() // xAvgCharWidth @2
     weightClass = o.u16() // usWeightClass @4
-    o.seek(64) // fsSelection
+    o.seek(62) // fsSelection (OpenType OS/2 offset 62, uint16)
     const fsSelection = o.u16()
     isItalic = (fsSelection & 0x0001) !== 0
-    if (os2.length >= 96) {
-      o.seek(86) // sxHeight (v2+)
+    if (os2.length >= 90) {
+      o.seek(86) // sxHeight (v2+, offset 86)
       xHeight = o.s16()
-      o.seek(92) // sCapHeight (v2+)
+      o.seek(88) // sCapHeight (v2+, offset 88)
       capHeight = o.s16() || ascent
     }
   }

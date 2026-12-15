@@ -336,6 +336,10 @@ interface EditorState {
   toggleSplitView: () => void
   setSplitTarget: (designId: string | null, pageIndex: number) => void
   setSplitRatio: (ratio: number) => void
+  syncSplitZoom: boolean
+  toggleSyncSplitZoom: () => void
+  swapSplitPanes: () => void
+  transferSelectionToOtherPane: () => number
   setActivePane: (pane: 1 | 2) => void
   switchActivePane: (pane: 1 | 2, preselectElementId?: string) => void
   setStandbyDoc: (doc: DesignRecord | null, pageIndex?: number) => void
@@ -500,6 +504,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   splitDesignId: null,
   splitPageIndex: 0,
   splitRatio: 0.5,
+  syncSplitZoom: false,
   activePane: 1,
   panePages: { 1: 0, 2: 0 },
   paneZooms: { 1: 1, 2: 1 },
@@ -570,7 +575,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       saving: false,
       previewOpen: false,
       presentOpen: false,
-      pausedPresentation: loadPausedPresentationStorage(d.id),
+      // When opening a second file in Split View while presenting another deck,
+      // keep the live presentation session intact if it belongs to the standby or previous deck!
+      pausedPresentation:
+        keepSplit &&
+        prev.pausedPresentation &&
+        (prev.pausedPresentation.designId === d.id ||
+          prev.pausedPresentation.designId === prev.standbyDoc?.designId)
+          ? prev.pausedPresentation
+          : loadPausedPresentationStorage(d.id),
       tool: 'select',
       cropTargetId: null,
       replacingElementId: null,
@@ -702,24 +715,37 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { past, future, pages, currentPage, version, readOnly } = get()
     if (readOnly || !past.length) return
     const prev = past[past.length - 1]
-    const nextCur = Math.min(prev.currentPage, prev.pages.length - 1)
     const h = nowHlc()
     // Record tombstones whenever element IDs were added/removed so divergent
     // server mergePages() never resurrects undone layers as zombies; keep O(1)
     // structural sharing for pure property edits with identical element IDs.
     const reconciled = stampPagesWithDiff(pages, prev.pages, h)
     const localPages = pagesHaveElementIdDiff(pages, prev.pages) ? reconciled : prev.pages
-    set((s) => ({
-      pages: localPages,
-      currentPage: nextCur,
-      panePages: { ...s.panePages, [s.activePane]: nextCur },
-      past: past.slice(0, -1),
-      future: [...future, { pages, currentPage }],
-      selectedIds: [],
-      pageSelected: false,
-      dirty: true,
-      version: version + 1,
-    }))
+    const maxIdx = Math.max(0, localPages.length - 1)
+    set((s) => {
+      const isSameFileSplit = s.splitView && (!s.standbyDoc || s.standbyDoc.designId === s.designId)
+      const otherPane: 1 | 2 = s.activePane === 1 ? 2 : 1
+      // In Same-File Split, keep active pane on its current slide if still valid instead of
+      // collapsing both tabs onto the same slide! Always clamp the other pane index too.
+      const nextCur = isSameFileSplit
+        ? Math.min(s.currentPage, maxIdx)
+        : Math.min(prev.currentPage, maxIdx)
+      const clampedOther = Math.min(s.panePages[otherPane] ?? 0, maxIdx)
+      return {
+        pages: localPages,
+        currentPage: nextCur,
+        panePages: isSameFileSplit
+          ? { ...s.panePages, [s.activePane]: nextCur, [otherPane]: clampedOther }
+          : { ...s.panePages, [s.activePane]: nextCur },
+        ...(isSameFileSplit ? { splitPageIndex: clampedOther } : {}),
+        past: past.slice(0, -1),
+        future: [...future, { pages, currentPage }],
+        selectedIds: [],
+        pageSelected: false,
+        dirty: true,
+        version: version + 1,
+      }
+    })
     emit({ kind: 'pages:replace', pages: reconciled, width: get().width, height: get().height })
   },
 
@@ -727,21 +753,32 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { past, future, pages, currentPage, version, readOnly } = get()
     if (readOnly || !future.length) return
     const next = future[future.length - 1]
-    const nextCur = Math.min(next.currentPage, next.pages.length - 1)
     const h = nowHlc()
     const reconciled = stampPagesWithDiff(pages, next.pages, h)
     const localPages = pagesHaveElementIdDiff(pages, next.pages) ? reconciled : next.pages
-    set((s) => ({
-      pages: localPages,
-      currentPage: nextCur,
-      panePages: { ...s.panePages, [s.activePane]: nextCur },
-      future: future.slice(0, -1),
-      past: [...past, { pages, currentPage }],
-      selectedIds: [],
-      pageSelected: false,
-      dirty: true,
-      version: version + 1,
-    }))
+    const maxIdx = Math.max(0, localPages.length - 1)
+    set((s) => {
+      const isSameFileSplit = s.splitView && (!s.standbyDoc || s.standbyDoc.designId === s.designId)
+      const otherPane: 1 | 2 = s.activePane === 1 ? 2 : 1
+      const nextCur = isSameFileSplit
+        ? Math.min(s.currentPage, maxIdx)
+        : Math.min(next.currentPage, maxIdx)
+      const clampedOther = Math.min(s.panePages[otherPane] ?? 0, maxIdx)
+      return {
+        pages: localPages,
+        currentPage: nextCur,
+        panePages: isSameFileSplit
+          ? { ...s.panePages, [s.activePane]: nextCur, [otherPane]: clampedOther }
+          : { ...s.panePages, [s.activePane]: nextCur },
+        ...(isSameFileSplit ? { splitPageIndex: clampedOther } : {}),
+        future: future.slice(0, -1),
+        past: [...past, { pages, currentPage }],
+        selectedIds: [],
+        pageSelected: false,
+        dirty: true,
+        version: version + 1,
+      }
+    })
     emit({ kind: 'pages:replace', pages: reconciled, width: get().width, height: get().height })
   },
 
@@ -1689,15 +1726,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     get().autoVersion('template apply')
     get().pushHistory()
     const pages = clone(t.pages.map((p) => ({ ...p, id: uid('page') })))
-    set({
-      pages,
-      width: t.width,
-      height: t.height,
-      currentPage: 0,
-      selectedIds: [],
-  pageSelected: false,
-      dirty: true,
-      version: get().version + 1,
+    set((s) => {
+      const isSameFileSplit = s.splitView && (!s.standbyDoc || s.standbyDoc.designId === s.designId)
+      const otherPane: 1 | 2 = s.activePane === 1 ? 2 : 1
+      const otherIdx = pages.length > 1 ? 1 : 0
+      return {
+        pages,
+        width: t.width,
+        height: t.height,
+        currentPage: 0,
+        panePages: isSameFileSplit
+          ? { ...s.panePages, [s.activePane]: 0, [otherPane]: otherIdx }
+          : { ...s.panePages, [s.activePane]: 0 },
+        ...(isSameFileSplit ? { splitPageIndex: otherIdx } : {}),
+        selectedIds: [],
+        pageSelected: false,
+        dirty: true,
+        version: s.version + 1,
+      }
     })
     emit({ kind: 'pages:replace', pages: stampPages(pages, nowHlc()), width: t.width, height: t.height })
   },
@@ -1706,25 +1752,39 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
     set((s) => ({
       zoom: clamped,
-      paneZooms: { ...s.paneZooms, [s.activePane]: clamped },
+      paneZooms: s.splitView && s.syncSplitZoom
+        ? { 1: clamped, 2: clamped }
+        : { ...s.paneZooms, [s.activePane]: clamped },
     }))
   },
   setZoomForPane: (pane, z) => {
     const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
     set((s) => ({
-      paneZooms: { ...s.paneZooms, [pane]: clamped },
-      ...(s.activePane === pane || !s.splitView ? { zoom: clamped } : {}),
+      paneZooms: s.splitView && s.syncSplitZoom
+        ? { 1: clamped, 2: clamped }
+        : { ...s.paneZooms, [pane]: clamped },
+      ...(s.activePane === pane || !s.splitView || s.syncSplitZoom ? { zoom: clamped } : {}),
     }))
   },
   zoomIn: () => {
     const clamped = Math.min(ZOOM_MAX, get().zoom * 1.2)
-    set((s) => ({ zoom: clamped, paneZooms: { ...s.paneZooms, [s.activePane]: clamped } }))
+    set((s) => ({
+      zoom: clamped,
+      paneZooms: s.splitView && s.syncSplitZoom ? { 1: clamped, 2: clamped } : { ...s.paneZooms, [s.activePane]: clamped },
+    }))
   },
   zoomOut: () => {
     const clamped = Math.max(ZOOM_MIN, get().zoom / 1.2)
-    set((s) => ({ zoom: clamped, paneZooms: { ...s.paneZooms, [s.activePane]: clamped } }))
+    set((s) => ({
+      zoom: clamped,
+      paneZooms: s.splitView && s.syncSplitZoom ? { 1: clamped, 2: clamped } : { ...s.paneZooms, [s.activePane]: clamped },
+    }))
   },
-  resetZoom: () => set((s) => ({ zoom: 1, paneZooms: { ...s.paneZooms, [s.activePane]: 1 } })),
+  resetZoom: () =>
+    set((s) => ({
+      zoom: 1,
+      paneZooms: s.splitView && s.syncSplitZoom ? { 1: 1, 2: 1 } : { ...s.paneZooms, [s.activePane]: 1 },
+    })),
   fitToScreen: () => {
     const { width, height, viewport } = get()
     if (!viewport.width || !viewport.height) {
@@ -1786,6 +1846,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       startedAt: snapshot.startedAt,
       liveSync: snapshot.liveSync,
       audienceOpen: snapshot.audienceOpen,
+      ...(snapshot.blankMode ? { blankMode: snapshot.blankMode } : {}),
     }
     savePausedPresentationStorage(state, designId)
     set({
@@ -1918,6 +1979,60 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({
       splitRatio: Math.min(0.72, Math.max(0.32, ratio)),
     }),
+  toggleSyncSplitZoom: () =>
+    set((s) => {
+      const nextSync = !s.syncSplitZoom
+      return {
+        syncSplitZoom: nextSync,
+        ...(nextSync ? { paneZooms: { 1: s.zoom, 2: s.zoom } } : {}),
+      }
+    }),
+  swapSplitPanes: () => {
+    const s = get()
+    if (!s.splitView) return
+    const nextActivePane: 1 | 2 = s.activePane === 1 ? 2 : 1
+    set({
+      activePane: nextActivePane,
+      panePages: { 1: s.panePages[2], 2: s.panePages[1] },
+      paneZooms: { 1: s.paneZooms[2], 2: s.paneZooms[1] },
+    })
+  },
+  transferSelectionToOtherPane: () => {
+    const s = get()
+    if (!s.splitView || !s.selectedIds.length) return 0
+    const hasDistinctStandby = Boolean(s.standbyDoc && s.standbyDoc.designId && s.standbyDoc.designId !== s.designId)
+    if (!hasDistinctStandby) {
+      const otherPane: 1 | 2 = s.activePane === 1 ? 2 : 1
+      const targetIdx = Math.max(0, Math.min(s.panePages[otherPane] ?? 0, Math.max(0, s.pages.length - 1)))
+      return get().transferElementsBetweenPages(s.currentPage, targetIdx, s.selectedIds)
+    }
+    const sb = s.standbyDoc!
+    if (sb.readOnly) return 0
+    const srcPage = s.pages[s.currentPage]
+    if (!srcPage) return 0
+    const originals = srcPage.elements.filter((e) => s.selectedIds.includes(e.id))
+    if (!originals.length) return 0
+    const targetIdx = Math.max(0, Math.min(sb.currentPage, Math.max(0, sb.pages.length - 1)))
+    if (sb.pages[targetIdx]?.locked) return 0
+    const clones = originals.map((e) => ({
+      ...clone(e),
+      id: uid(e.type),
+      _m: nowHlc(),
+    })) as AnyElement[]
+    const nextSbPages = sb.pages.map((p, idx) =>
+      idx === targetIdx ? { ...p, elements: [...p.elements, ...clones] } : p
+    )
+    set({
+      standbyDoc: {
+        ...sb,
+        pages: nextSbPages,
+        selectedIds: clones.map((c) => c.id),
+        dirty: true,
+        version: sb.version + 1,
+      },
+    })
+    return clones.length
+  },
   setActivePane: (pane) => set({ activePane: pane }),
   setStandbyDoc: (doc, pageIndex = 0) =>
     set((s) => {
@@ -1945,7 +2060,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           baseUpdatedAt: doc.updatedAt ?? null,
           readOnly: Boolean(doc.readOnly),
           zoom: 1,
-          brand: DEFAULT_BRAND,
+          brand: s.brand,
           aiBrief: doc.aiProvenance?.brief ?? null,
           aiPendingProvenance: null,
           versions: loadVersions(doc.id),
@@ -1988,9 +2103,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         versions: s.versions,
       }
       const nextActive = s.standbyDoc
-      // Silently persist previous pane if dirty and mark standbyDoc clean on success
+      // Silently persist previous pane if dirty; reconcile both standby and active slots
+      // in case the user switched panes back before the PUT resolved!
       if (typeof window !== 'undefined' && nextStandby.dirty && !nextStandby.readOnly && nextStandby.designId) {
         const bgId = nextStandby.designId
+        const sentVersion = nextStandby.version
         void fetch(`/api/designs/${encodeURIComponent(bgId)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -2008,10 +2125,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
               set({
                 standbyDoc: {
                   ...cur.standbyDoc,
-                  dirty: false,
+                  dirty: cur.standbyDoc.version !== sentVersion ? cur.standbyDoc.dirty : false,
                   savedAt: Date.now(),
                   ...(saved?.updatedAt ? { baseUpdatedAt: saved.updatedAt } : {}),
                 },
+              })
+            } else if (cur.designId === bgId) {
+              set({
+                dirty: cur.version !== sentVersion ? cur.dirty : false,
+                savedAt: Date.now(),
+                ...(saved?.updatedAt ? { baseUpdatedAt: saved.updatedAt } : {}),
               })
             }
           })
@@ -2035,6 +2158,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         version: nextActive.version,
         baseUpdatedAt: nextActive.baseUpdatedAt,
         readOnly: nextActive.readOnly,
+        editingMode: nextActive.readOnly ? 'viewing' : 'editing',
         zoom: s.paneZooms[targetPane] ?? nextActive.zoom,
         brand: nextActive.brand,
         aiBrief: nextActive.aiBrief,
@@ -2079,7 +2203,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       fileManagerTargetPane: targetPane ?? s.fileManagerTargetPane,
     })),
   openSameDesignSplit: (pageIndex) => {
-    const { pages, currentPage, activePane, splitView, zoom, paneZooms } = get()
+    const { pages, currentPage, activePane, splitView, zoom, paneZooms, standbyDoc } = get()
+    // Flush dirty standbyDoc before dropping it so unsaved cross-file edits are never silently discarded!
+    if (typeof window !== 'undefined' && standbyDoc?.dirty && !standbyDoc.readOnly && standbyDoc.designId) {
+      void fetch(`/api/designs/${encodeURIComponent(standbyDoc.designId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: standbyDoc.designName,
+          pages: standbyDoc.pages,
+          baseUpdatedAt: standbyDoc.baseUpdatedAt,
+        }),
+      }).catch(() => {})
+    }
     const targetActivePane: 1 | 2 = splitView ? activePane : 1
     const defaultIdx =
       typeof pageIndex === 'number'

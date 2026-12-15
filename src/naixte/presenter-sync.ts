@@ -35,6 +35,24 @@ export interface PresenterSyncPayload {
   inkStrokes?: PresenterInkStroke[]
 }
 
+export interface PresenterInkPayload {
+  kind: 'INK_UPDATE'
+  designId: string
+  inkStrokes: PresenterInkStroke[]
+}
+
+export interface PresenterZoomPayload {
+  kind: 'ZOOM_UPDATE'
+  designId: string
+  zoomed: boolean
+}
+
+export interface PresenterBlankPayload {
+  kind: 'BLANK_UPDATE'
+  designId: string
+  blankMode: BlankMode
+}
+
 export interface PresenterLaserPayload {
   kind: 'LASER'
   designId: string
@@ -54,6 +72,9 @@ export interface PresenterControlPayload {
 
 export type PresenterChannelMessage =
   | PresenterSyncPayload
+  | PresenterInkPayload
+  | PresenterZoomPayload
+  | PresenterBlankPayload
   | PresenterLaserPayload
   | PresenterNavPayload
   | PresenterControlPayload
@@ -65,6 +86,33 @@ export interface PausedPresentationState {
   startedAt: number
   liveSync: boolean
   audienceOpen: boolean
+  blankMode?: BlankMode
+}
+
+/** Shared hidden-slide filter so Presenter Console, Monitor 2 Audience, and
+ *  Pause-to-Edit Live Dock always agree on visible slide indices. */
+export function getVisibleSlides(rawPages: PageData[]): { pages: PageData[]; origIndices: number[] } {
+  const pages: PageData[] = []
+  const origIndices: number[] = []
+  for (let i = 0; i < rawPages.length; i++) {
+    const p = rawPages[i]
+    if (!p?.hidden) {
+      pages.push(p)
+      origIndices.push(i)
+    }
+  }
+  if (pages.length === 0 && rawPages.length > 0) {
+    return { pages: [...rawPages], origIndices: rawPages.map((_, i) => i) }
+  }
+  return { pages, origIndices }
+}
+
+/** Map a raw page index to the nearest visible slide index. */
+export function rawToVisibleSlideIndex(origIndices: number[], rawIdx: number): number {
+  const exact = origIndices.indexOf(rawIdx)
+  if (exact >= 0) return exact
+  const next = origIndices.findIndex((idx) => idx > rawIdx)
+  return next >= 0 ? next : Math.max(0, origIndices.length - 1)
 }
 
 export function presenterChannelName(designId: string): string {

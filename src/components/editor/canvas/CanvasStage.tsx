@@ -784,6 +784,8 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     const container = containerRef.current
     if (!container) return
     const onMove = (e: MouseEvent) => {
+      // Only broadcast collaborator cursor from the actively focused Split pane!
+      if (!isFocusedPaneRef.current) return
       const rect = container.getBoundingClientRect()
       if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return
       const px = (e.clientX - rect.left - pan.x) / zoom
@@ -815,7 +817,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   }
   const endPan = () => {
     panGestureRef.current = null
-    containerRef.current?.style.setProperty('cursor', 'default')
+    containerRef.current?.style.setProperty('cursor', spaceRef.current ? 'grab' : 'default')
   }
 
   // ── marquee helpers (page coords) ──────────────────────────
@@ -905,7 +907,11 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
 
   const handleStageMouseDown = (e: KonvaEventObject<MouseEvent>) => {
     ensurePaneFocused()
-    if (editingMode !== 'editing') return
+    // Read fresh store state AFTER ensurePaneFocused() swaps Split View panes!
+    const liveSt = useEditorStore.getState()
+    const liveEditingMode = liveSt.editingMode
+    const livePageLocked = Boolean(liveSt.pages[liveSt.currentPage]?.locked)
+    if (liveEditingMode !== 'editing') return
     // v0.5: comments mode — clicking the canvas drops a comment pin
     // (clicking an element anchors the pin to that element — canva behaviour)
     if (commentsOpen) {
@@ -923,7 +929,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       return
     }
     if (tool === 'draw') {
-      if (e.evt.button !== 0 || pageLocked) return
+      if (e.evt.button !== 0 || livePageLocked) return
       const stage = stageRef.current
       const pointer = stage?.getPointerPosition()
       if (!pointer) return
@@ -934,7 +940,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       return
     }
     if (tool === 'erase') {
-      if (e.evt.button !== 0 || pageLocked) return
+      if (e.evt.button !== 0 || livePageLocked) return
       const pt = pagePoint(e.evt.clientX, e.evt.clientY)
       if (!pt) return
       erasingRef.current = { active: true, pushedHistory: false }
@@ -1162,8 +1168,10 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     e.evt.preventDefault()
     if (performance.now() < suppressContextMenuUntilRef.current) return
     ensurePaneFocused()
-    if (editingMode !== 'editing') return
-    const curSelected = useEditorStore.getState().selectedIds
+    const liveSt = useEditorStore.getState()
+    if (liveSt.editingMode !== 'editing') return
+    const curSelected = liveSt.selectedIds
+    const livePage = liveSt.pages[liveSt.currentPage] ?? page
     // composite elements (image, chart, group…) hit an inner shape: walk up to
     // the outermost element, since group children are cv-element nodes too
     const target = e.target.findAncestors('.cv-element', true).at(-1)
@@ -1178,7 +1186,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     if (curSelected.length > 0) {
       const pt = pagePoint(e.evt.clientX, e.evt.clientY)
       const inTransformer = e.target.getClassName() === 'Transformer' || e.target.getParent()?.getClassName() === 'Transformer'
-      const curBounds = combinedBounds(page.elements.filter((el) => curSelected.includes(el.id) && el.visible !== false))
+      const curBounds = combinedBounds(livePage.elements.filter((el) => curSelected.includes(el.id) && el.visible !== false))
       const inBounds =
         !!pt &&
         !!curBounds &&

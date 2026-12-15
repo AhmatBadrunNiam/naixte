@@ -429,7 +429,17 @@ export class PdfFontRegistry {
 
   private emitTtfFont(name: string, subset: SubsetResult): number {
     void name
-    const tag = `CVX${String(++this.subsetTag).padStart(3, '0')}`
+    // ISO 32000-1 §9.6.4 mandates exactly six uppercase ASCII letters A–Z
+    // for every font subset tag (digits such as CVX001 fail strict PDF validators
+    // and Foxit/Acrobat subset checks).
+    const idx = ++this.subsetTag
+    let n = idx
+    let suffix = ''
+    for (let i = 0; i < 3; i++) {
+      suffix = String.fromCharCode(65 + (n % 26)) + suffix
+      n = Math.floor(n / 26)
+    }
+    const tag = `CVX${suffix}`
     const baseFont = `/${tag}+${subset.psName}`
     const ff2 = this.pdf.addStreamObject(`/Length1 ${subset.bytes.length}`, subset.bytes)
     const descriptor = this.pdf.addObject(

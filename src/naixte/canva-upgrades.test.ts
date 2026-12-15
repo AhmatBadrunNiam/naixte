@@ -846,4 +846,205 @@ describe('Canva parity upgrades', () => {
     expect(enh.data[4]).toBeGreaterThan(185) // bright pixel boosted by contrast/clarity
     expect(enh.data[8]).toBeLessThan(70) // dark pixel deepened cleanly
   })
+
+  it('prevents Microsoft PowerPoint notes/font corruption, strict PDF JPEG/subset issues, and deduped media-upload 404s', async () => {
+    const { presentationXml, notesMasterRelsXml, notesMasterXml, notesSlideXml, contentTypesXml } = await import('@/lib/pptx/parts')
+    const { parseJpegInfo } = await import('@/lib/pdf/pdf-writer')
+    const { uploadMediaFile, resolveUploadMime } = await import('@/lib/media/media-client')
+
+    // 1. PowerPoint strict PresentationML schema compliance
+    const pres = presentationXml(1920, 1278, 1, true, [
+      { family: 'Plus Jakarta Sans', faces: { regular: 'rIdF1', bold: 'rIdF2', italic: 'rIdF3', bi: 'rIdF4' } },
+    ])
+    expect(pres).toContain('<p:boldItalic r:id="rIdF4"/>')
+    expect(pres).not.toContain('<p:bi ')
+    expect(pres).toContain('<p:notesMasterId r:id="rId3"/>')
+    expect(pres).not.toMatch(/<p:notesMasterId\s+id="/)
+
+    // Dedicated theme2.xml for notesMaster1 (PowerPoint rejects shared theme1.xml)
+    const ct = contentTypesXml(['/ppt/slides/slide1.xml'], ['/ppt/notesSlides/notesSlide1.xml'], { fonts: 1, sounds: 0 })
+    expect(ct).toContain('PartName="/ppt/theme/theme2.xml"')
+    expect(notesMasterRelsXml()).toContain('Target="../theme/theme2.xml"')
+    expect(notesMasterXml()).toContain('<p:ph type="sldImg"/>')
+    expect(notesMasterXml()).toContain('<p:ph type="body" idx="1"/>')
+    expect(notesSlideXml('Speaker note')).toContain('<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>')
+    expect(notesSlideXml('Speaker note')).not.toContain('<a:lstStyle/><a:p/><a:p>')
+
+    // 2. JPEG SOF parser identifies components & progressive flag for safe PDF passthrough
+    const cmykJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x20, 0x04])
+    const cmykInfo = parseJpegInfo(cmykJpeg)
+    expect(cmykInfo).toEqual({ width: 32, height: 16, components: 4, precision: 8, progressive: false })
+
+    // 3. uploadMediaFile honors server deduplicated id instead of deleted temp id
+    const origFetch = globalThis.fetch
+    try {
+      const seenCalls: string[] = []
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        seenCalls.push(`${method} ${url}`)
+        if (method === 'POST' && url === '/api/media') {
+          return new Response(JSON.stringify({ id: 'temp_deleted_id', chunkSize: 3 * 1024 * 1024 }), { status: 201 })
+        }
+        if (method === 'PATCH' && url.startsWith('/api/media/temp_deleted_id')) {
+          return new Response(JSON.stringify({ size: 4 }), { status: 200 })
+        }
+        if (method === 'PUT' && url === '/api/media/temp_deleted_id') {
+          return new Response(JSON.stringify({ id: 'existing_kept_id', mime: 'image/png', deduplicated: true }), { status: 200 })
+        }
+        return new Response('unexpected', { status: 500 })
+      }) as typeof fetch
+
+      const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'logo.png', { type: '' })
+      expect(resolveUploadMime(file)).toBe('image/png')
+      expect(resolveUploadMime({ name: 'photo.jfif', type: '' })).toBe('image/jpeg')
+      expect(resolveUploadMime({ name: 'banner.webp', type: '' })).toBe('image/webp')
+
+      const handle = await uploadMediaFile(file)
+      expect(handle.id).toBe('existing_kept_id')
+      expect(handle.mime).toBe('image/png')
+      expect(seenCalls).toHaveLength(3)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('prevents Presentation and Split View/Edit regressions: hidden slides, editingMode swap, pausedPresentation preservation, undo pane isolation, swap/syncZoom/cross-tab transfer', async () => {
+    const { getVisibleSlides, rawToVisibleSlideIndex } = await import('@/naixte/presenter-sync')
+
+    // 1. Hidden-slide mapping helper stays consistent across Presenter Console, Audience, and Live Dock
+    const deckPages: PageData[] = [
+      { id: 'p0', background: { type: 'solid', color: '#FFFFFF' }, elements: [], hidden: true },
+      { id: 'p1', background: { type: 'solid', color: '#FFFFFF' }, elements: [createTextElement({ text: 'Slide 2' })] },
+      { id: 'p2', background: { type: 'solid', color: '#FFFFFF' }, elements: [createTextElement({ text: 'Slide 3' })] },
+    ]
+    const vis = getVisibleSlides(deckPages)
+    expect(vis.pages.map((p) => p.id)).toEqual(['p1', 'p2'])
+    expect(vis.origIndices).toEqual([1, 2])
+    expect(rawToVisibleSlideIndex(vis.origIndices, 0)).toBe(0)
+    expect(rawToVisibleSlideIndex(vis.origIndices, 2)).toBe(1)
+
+    // 2. Split View: switchActivePane restores editingMode properly between read-only and editable docs
+    const store = useEditorStore.getState()
+    const customBrand = { ...store.brand, colors: ['#C81022', '#1F2937'] }
+    store.setBrand(customBrand)
+    const nowIso = new Date().toISOString()
+    store.loadDesign({
+      id: 'deck-a',
+      name: 'Deck A (Read-only)',
+      width: 1920,
+      height: 1080,
+      readOnly: true,
+      thumbnail: null,
+      source: 'blank',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      pages: [
+        { id: 'a1', background: { type: 'solid', color: '#FFFFFF' }, elements: [createTextElement({ text: 'A1' })] },
+        { id: 'a2', background: { type: 'solid', color: '#FFFFFF' }, elements: [] },
+      ],
+    })
+    expect(useEditorStore.getState().editingMode).toBe('viewing')
+    useEditorStore.getState().toggleSplitView()
+    useEditorStore.getState().setStandbyDoc(
+      {
+        id: 'deck-b',
+        name: 'Deck B (Editable)',
+        width: 1920,
+        height: 1080,
+        readOnly: false,
+        thumbnail: null,
+        source: 'blank',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        pages: [{ id: 'b1', background: { type: 'solid', color: '#FFFFFF' }, elements: [] }],
+      },
+      0
+    )
+    // Brand Kit preserved on standbyDoc (never wiped to DEFAULT_BRAND)
+    expect(useEditorStore.getState().standbyDoc?.brand.colors[0]).toBe('#C81022')
+
+    // Switching to editable Tab 2 must restore editingMode === 'editing'
+    useEditorStore.getState().switchActivePane(2)
+    expect(useEditorStore.getState().designId).toBe('deck-b')
+    expect(useEditorStore.getState().readOnly).toBe(false)
+    expect(useEditorStore.getState().editingMode).toBe('editing')
+
+    // Switching back to read-only Tab 1 must restore editingMode === 'viewing'
+    useEditorStore.getState().switchActivePane(1)
+    expect(useEditorStore.getState().designId).toBe('deck-a')
+    expect(useEditorStore.getState().readOnly).toBe(true)
+    expect(useEditorStore.getState().editingMode).toBe('viewing')
+
+    // 3. Cross-file transferSelectionToOtherPane clones selected element into standby editable doc
+    const a1El = useEditorStore.getState().pages[0].elements[0]
+    useEditorStore.getState().setSelection([a1El.id])
+    const transferred = useEditorStore.getState().transferSelectionToOtherPane()
+    expect(transferred).toBe(1)
+    expect(useEditorStore.getState().standbyDoc?.pages[0].elements).toHaveLength(1)
+    expect(useEditorStore.getState().standbyDoc?.dirty).toBe(true)
+
+    // 4. loadDesign with preserveSplit keeps active pausedPresentation belonging to standby deck
+    useEditorStore.getState().pausePresentationToEdit({
+      index: 0,
+      step: 0,
+      startedAt: 123456,
+      liveSync: true,
+      audienceOpen: true,
+      blankMode: 'frozen',
+    })
+    useEditorStore.getState().switchActivePane(2)
+    useEditorStore.getState().loadDesign(
+      {
+        id: 'deck-c',
+        name: 'Deck C',
+        width: 1920,
+        height: 1080,
+        readOnly: false,
+        thumbnail: null,
+        source: 'blank',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        pages: [{ id: 'c1', background: { type: 'solid', color: '#FFFFFF' }, elements: [] }],
+      },
+      { preserveSplit: true }
+    )
+    expect(useEditorStore.getState().pausedPresentation?.designId).toBe('deck-a')
+    expect(useEditorStore.getState().pausedPresentation?.blankMode).toBe('frozen')
+
+    // 5. Same-File Split: undo preserves Tab 2 slide index (doesn't collapse onto Tab 1) + swap + syncZoom
+    useEditorStore.getState().endPresentationSession()
+    useEditorStore.getState().loadDesign({
+      id: 'deck-same',
+      name: 'Same File Split',
+      width: 1920,
+      height: 1080,
+      readOnly: false,
+      thumbnail: null,
+      source: 'blank',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      pages: [
+        { id: 's1', background: { type: 'solid', color: '#FFFFFF' }, elements: [] },
+        { id: 's2', background: { type: 'solid', color: '#FFFFFF' }, elements: [] },
+      ],
+    })
+    useEditorStore.getState().openSameDesignSplit(1) // Tab 1 = Slide 0, Tab 2 = Slide 1
+    useEditorStore.getState().addElement(createTextElement({ text: 'On Slide 1' }))
+    useEditorStore.getState().switchActivePane(2)
+    expect(useEditorStore.getState().currentPage).toBe(1)
+    useEditorStore.getState().undo()
+    // Tab 2 stays on Slide 2 (index 1) instead of jumping onto Tab 1's Slide 1!
+    expect(useEditorStore.getState().currentPage).toBe(1)
+    expect(useEditorStore.getState().panePages[1]).toBe(0)
+    expect(useEditorStore.getState().panePages[2]).toBe(1)
+
+    // Swap panes & sync split zoom
+    useEditorStore.getState().swapSplitPanes()
+    expect(useEditorStore.getState().panePages[1]).toBe(1)
+    expect(useEditorStore.getState().panePages[2]).toBe(0)
+    useEditorStore.getState().toggleSyncSplitZoom()
+    useEditorStore.getState().setZoomForPane(1, 0.75)
+    expect(useEditorStore.getState().paneZooms).toEqual({ 1: 0.75, 2: 0.75 })
+  })
 })

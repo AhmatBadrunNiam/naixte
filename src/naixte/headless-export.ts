@@ -356,6 +356,7 @@ export async function exportDesignHeadlessPptx(opts: {
   await zip.addText('ppt/slideLayouts/slideLayout1.xml', slideLayoutXml())
   await zip.addText('ppt/slideLayouts/_rels/slideLayout1.xml.rels', slideLayoutRelsXml())
   if (hasNotesMaster) {
+    await zip.addText('ppt/theme/theme2.xml', themeXml())
     await zip.addText('ppt/notesMasters/notesMaster1.xml', notesMasterXml())
     await zip.addText('ppt/notesMasters/_rels/notesMaster1.xml.rels', notesMasterRelsXml())
   }

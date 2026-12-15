@@ -47,10 +47,18 @@ export function usePlayback(pages: PageData[], startIndex: number, startStep = 0
 export function usePlaybackKeys(next: () => void, prev: () => void, close: () => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return close()
       const target = e.target as HTMLElement | null
+      const inField = Boolean(target?.closest?.('textarea, input, select') || target?.isContentEditable)
+      if (e.key === 'Escape') {
+        if (inField) {
+          // Blur notes/quick-edit input first instead of exiting presentation immediately
+          target?.blur?.()
+          return
+        }
+        return close()
+      }
       // typing in the speaker notes must not change the slide
-      if (target?.closest?.('textarea, input, select')) return
+      if (inField) return
       if ((e.key === 'Enter' || e.key === ' ') && target?.closest?.('button')) return
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ' || e.key === 'Enter') {
         e.preventDefault()

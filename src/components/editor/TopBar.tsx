@@ -260,7 +260,7 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
         {/* Paket R: Quick File Manager & Multi-Screen Picker Shortcut */}
         <button
           className={cn(item, 'hidden sm:flex')}
-          onClick={() => setFileManagerOpen(true, splitView ? 2 : 1)}
+          onClick={() => setFileManagerOpen(true, splitView ? useEditorStore.getState().activePane : 1)}
           aria-label="Kelola File & Multi-Tab"
           title="File & Multi-Screen Workspace Manager (Ctrl+K)"
           data-testid="quick-file-manager-btn"
@@ -319,7 +319,8 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
               <DropdownMenuItem
                 className="gap-2"
                 onClick={() => {
-                  if (designId) openAudienceWindow(designId, pausedPresentation?.index ?? currentPage)
+                  const targetId = pausedPresentation?.designId ?? designId
+                  if (targetId) openAudienceWindow(targetId, pausedPresentation?.index ?? currentPage)
                   resumePresentation()
                 }}
               >

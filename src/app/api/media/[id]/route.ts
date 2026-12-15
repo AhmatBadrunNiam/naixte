@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { anonKeyHash, readAnonToken } from '@/lib/auth/anon'
 import { getSessionUser } from '@/lib/auth/session'
-import { uploadBytesMatchMime, mayServeInline } from '@/lib/media/sniff'
+import { uploadBytesMatchMime, mayServeInline, sniffImageMime, isAudioVideoMime } from '@/lib/media/sniff'
 import { withLogging } from '@/lib/observability'
 
 export const runtime = 'nodejs'
@@ -143,17 +143,27 @@ async function __naixte_put(req: NextRequest, { params }: { params: Promise<{ id
     // that actually carries SVG (or any other) content never becomes
     // servable from this origin as an active document. The row stays
     // unfinalized and is GC'd like any abandoned upload.
-    if (!uploadBytesMatchMime(new Uint8Array(byteRows[0]!.bytes), byteRows[0]!.mime)) {
-      return NextResponse.json(
-        { error: 'File contents do not match the declared type — the upload was rejected.' },
-        { status: 415 },
-      )
+    // If a raster image file has a mismatched extension (e.g. a WebP or
+    // PNG renamed .jpg, common from WhatsApp/browsers), canonicalize to
+    // the verified inert raster MIME so the upload succeeds safely.
+    const rawBytes = new Uint8Array(byteRows[0]!.bytes)
+    let verifiedMime = byteRows[0]!.mime
+    if (!uploadBytesMatchMime(rawBytes, verifiedMime)) {
+      const sniffedRaster = !isAudioVideoMime(verifiedMime) ? sniffImageMime(rawBytes) : null
+      if (sniffedRaster) {
+        verifiedMime = sniffedRaster
+      } else {
+        return NextResponse.json(
+          { error: 'File contents do not match the declared type — the upload was rejected.' },
+          { status: 415 },
+        )
+      }
     }
 
     const contentHash = createHash('sha256').update(byteRows[0].bytes).digest('hex')
 
-    const dupe = await db.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT id FROM "Media"
+    const dupe = await db.$queryRawUnsafe<{ id: string; mime: string }[]>(
+      `SELECT id, mime FROM "Media"
         WHERE "contentHash" = $1 AND "finalizedAt" IS NOT NULL AND id != $2 AND (
           ("ownerId" = $3 AND $3 IS NOT NULL) OR ("anonKey" = $4 AND $4 IS NOT NULL))
         ORDER BY "createdAt" ASC LIMIT 1`,
@@ -171,7 +181,12 @@ async function __naixte_put(req: NextRequest, { params }: { params: Promise<{ id
 
     await db.media.update({
       where: { id },
-      data: { finalizedAt: new Date(), contentHash, keepInLibrary: true },
+      data: {
+        finalizedAt: new Date(),
+        contentHash,
+        keepInLibrary: true,
+        ...(verifiedMime !== byteRows[0]!.mime ? { mime: verifiedMime } : {}),
+      },
     })
     return NextResponse.json({ id })
   } catch (error) {

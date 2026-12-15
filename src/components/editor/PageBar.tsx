@@ -36,7 +36,6 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
   const pushHistory = useEditorStore((s) => s.pushHistory)
   const storeReadOnly = useEditorStore((s) => s.readOnly)
   const editingMode = useEditorStore((s) => s.editingMode)
-  const isReadOnly = storeReadOnly || editingMode === 'viewing'
   const setGridViewOpen = useEditorStore((s) => s.setGridViewOpen)
   const showGrid = useEditorStore((s) => s.showGrid)
   const pausedPresentation = useEditorStore((s) => s.pausedPresentation)
@@ -49,6 +48,10 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
       standbyDoc.designId &&
       standbyDoc.designId !== mainDesignId
   )
+  const isReadOnly =
+    isStandbyOtherFile && standbyDoc
+      ? Boolean(standbyDoc.readOnly)
+      : storeReadOnly || editingMode === 'viewing'
   const targetPane = pane ?? activePane
   const designId = isStandbyOtherFile && standbyDoc ? standbyDoc.designId : mainDesignId
   const pages = isStandbyOtherFile && standbyDoc ? standbyDoc.pages : mainPages
@@ -117,8 +120,8 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
       className={cn(
         'absolute bottom-3 left-3 z-30 flex items-end gap-1.5',
         showGrid
-          ? (splitView ? 'right-[372px]' : 'right-[386px]')
-          : (splitView ? 'right-[258px]' : 'right-[272px]')
+          ? (splitView ? 'right-[330px]' : 'right-[386px]')
+          : (splitView ? 'right-[220px]' : 'right-[272px]')
       )}
     >
       <div className="flex items-end gap-1.5 overflow-x-auto cv-scroll pb-1 min-w-0 flex-1">

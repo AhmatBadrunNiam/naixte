@@ -2,10 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { X, Keyboard, Eye, Replace, ImagePlus, FileText, FolderKanban, Layers, Columns2 } from 'lucide-react'
+import { X, Keyboard, Eye, Replace, ImagePlus, FileText, FolderKanban, Layers, Columns2, ArrowLeftRight, Link2, Send } from 'lucide-react'
 import { NaixteFileManagerDialog } from '@/naixte/components/NaixteFileManagerDialog'
 import { NaixteLivePresenterDock } from '@/naixte/components/NaixteLivePresenterDock'
-import { openPresenterChannel, postPresenterMessage } from '@/naixte/presenter-sync'
+import {
+  getVisibleSlides,
+  openPresenterChannel,
+  postPresenterMessage,
+  rawToVisibleSlideIndex,
+  type BlankMode,
+} from '@/naixte/presenter-sync'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore, type PanelId } from '@/store/editor-store'
 import { readPastedElements, capturePastedImage, fileFromClipboard } from '@/lib/clipboard/system-clipboard'
@@ -136,6 +142,10 @@ export default function Editor() {
   const splitView = useEditorStore((s) => s.splitView)
   const splitRatio = useEditorStore((s) => s.splitRatio)
   const setSplitRatio = useEditorStore((s) => s.setSplitRatio)
+  const syncSplitZoom = useEditorStore((s) => s.syncSplitZoom)
+  const toggleSyncSplitZoom = useEditorStore((s) => s.toggleSyncSplitZoom)
+  const swapSplitPanes = useEditorStore((s) => s.swapSplitPanes)
+  const transferSelectionToOtherPane = useEditorStore((s) => s.transferSelectionToOtherPane)
   const activePane = useEditorStore((s) => s.activePane)
   const switchActivePane = useEditorStore((s) => s.switchActivePane)
   const standbyDoc = useEditorStore((s) => s.standbyDoc)
@@ -151,6 +161,15 @@ export default function Editor() {
   const designHeight = useEditorStore((s) => s.height)
   const designName = useEditorStore((s) => s.designName)
   const splitMainRef = useRef<HTMLDivElement>(null)
+  const splitDragCleanupRef = useRef<(() => void) | null>(null)
+  const livePlayKeyRef = useRef(0)
+
+  useEffect(() => {
+    return () => {
+      splitDragCleanupRef.current?.()
+      splitDragCleanupRef.current = null
+    }
+  }, [])
 
   // v0.3.1: image crop dialog (opened from the toolbar or context menu)
   const cropTargetId = useEditorStore((s) => s.cropTargetId)
@@ -216,40 +235,43 @@ export default function Editor() {
 
   // ── Paket Q/S: auto-sync & explicit push to Monitor 2 Audience screen while editing ──
   const pushLiveSlideToAudience = useCallback(
-    (targetIdx?: number) => {
+    (targetIdx?: number, opts?: { blankMode?: BlankMode }) => {
       if (!pausedPresentation || presentOpen) return
       const st = useEditorStore.getState()
       const presId = pausedPresentation.designId
       if (!presId) return
       const isPresentingActiveDoc = st.designId === presId
-      const presPages = isPresentingActiveDoc
+      const rawPresPages = isPresentingActiveDoc
         ? cropPages
         : st.standbyDoc?.designId === presId
           ? st.standbyDoc.pages
           : null
-      if (!presPages || !presPages.length) return
+      if (!rawPresPages || !rawPresPages.length) return
+      const { pages: visPages, origIndices } = getVisibleSlides(rawPresPages)
+      if (!visPages.length) return
       const presWidth = isPresentingActiveDoc ? designWidth : (st.standbyDoc?.width ?? designWidth)
       const presHeight = isPresentingActiveDoc ? designHeight : (st.standbyDoc?.height ?? designHeight)
       const presVersion = isPresentingActiveDoc ? version : (st.standbyDoc?.version ?? version)
       const ch = openPresenterChannel(presId)
       if (!ch) return
-      const nextIdx =
-        typeof targetIdx === 'number'
-          ? Math.max(0, Math.min(targetIdx, Math.max(0, presPages.length - 1)))
-          : Math.max(0, Math.min(pausedPresentation.index, Math.max(0, presPages.length - 1)))
-      const livePageId = presPages[nextIdx]?.id
+      const desiredRawIdx = typeof targetIdx === 'number' ? targetIdx : pausedPresentation.index
+      const nextVisIdx = rawToVisibleSlideIndex(origIndices, desiredRawIdx)
+      const livePageId = visPages[nextVisIdx]?.id
       const liveInk = (livePageId ? st.presenterInkByDesign[presId]?.[livePageId] : undefined) ?? []
+      // Only bump playKey when explicitly navigating slides so live edits never flash/remount Monitor 2!
+      if (typeof targetIdx === 'number') livePlayKeyRef.current += 1
+      const effectiveBlank: BlankMode = opts?.blankMode ?? pausedPresentation.blankMode ?? 'none'
       postPresenterMessage(ch, {
         kind: 'SYNC_STATE',
         designId: presId,
-        index: nextIdx,
+        index: nextVisIdx,
         fromIndex: null,
         step: typeof targetIdx === 'number' ? 0 : pausedPresentation.step,
-        playKey: presVersion,
+        playKey: livePlayKeyRef.current,
         pagesVersion: presVersion,
         withTransition: typeof targetIdx === 'number',
-        blankMode: 'none',
-        pages: presPages,
+        blankMode: effectiveBlank,
+        pages: visPages,
         width: presWidth,
         height: presHeight,
         timestamp: Date.now(),
@@ -308,6 +330,20 @@ export default function Editor() {
         seq: getActiveCollabSession()?.lastSeq ?? 0,
         savedAt: Date.now(),
       })
+      // Also back up dirty Split View standby document so cross-file edits survive offline/reload
+      const sb = state.standbyDoc
+      if (sb?.dirty && !sb.readOnly && sb.designId && sb.designId !== state.designId) {
+        await putDoc({
+          designId: sb.designId,
+          name: sb.designName,
+          width: sb.width,
+          height: sb.height,
+          pages: sb.pages,
+          baseUpdatedAt: sb.baseUpdatedAt,
+          seq: 0,
+          savedAt: Date.now(),
+        })
+      }
     } catch {
       /* IndexedDB unavailable — offline durability is best-effort */
     }
@@ -558,15 +594,23 @@ export default function Editor() {
         }
       }
 
-      // Zoom shortcuts: Ctrl+0 (fit to screen), Ctrl+1 (100%)
+      // Zoom shortcuts: Ctrl+0 (fit active pane to screen properly centered), Ctrl+1 (100%)
       if (mod && !e.shiftKey && !e.altKey && e.key === '0') {
         e.preventDefault()
-        state.fitToScreen()
+        const fitter = canvasBridge.paneFitters[state.activePane] ?? canvasBridge.fitToScreen
+        if (fitter) fitter()
+        else state.fitToScreen()
         return
       }
       if (mod && !e.shiftKey && !e.altKey && e.key === '1') {
         e.preventDefault()
         state.resetZoom()
+        return
+      }
+      // Split View focus hotkeys: Alt+1 / Alt+2 switch active pane cleanly
+      if (!mod && e.altKey && !e.shiftKey && state.splitView && (e.key === '1' || e.key === '2')) {
+        e.preventDefault()
+        state.switchActivePane(e.key === '1' ? 1 : 2)
         return
       }
 
@@ -789,17 +833,25 @@ export default function Editor() {
       const files = e.dataTransfer?.files
       if (!files?.length) return
       e.preventDefault()
+      // If dropped onto a specific Split View pane, activate that pane first!
+      const dropTarget = e.target as HTMLElement | null
+      const paneEl = dropTarget?.closest?.('[data-split-pane]') as HTMLElement | null
+      const dropPane = paneEl?.dataset.splitPane === '2' ? 2 : paneEl?.dataset.splitPane === '1' ? 1 : null
+      if (dropPane && useEditorStore.getState().splitView && useEditorStore.getState().activePane !== dropPane) {
+        useEditorStore.getState().switchActivePane(dropPane)
+      }
       const st = useEditorStore.getState()
       if (st.readOnly || st.pages[st.currentPage]?.locked) {
         toast({ title: st.readOnly ? 'View-only mode' : 'Page is locked', variant: 'destructive' })
         return
       }
-      const images = Array.from(files).filter((f) => f.type.startsWith('image/'))
+      const { addImageFromFile, fillFrameAt, readImageFile, inferMediaKind } = await import('./add-element')
+      const images = Array.from(files).filter((f) => inferMediaKind(f) === 'image')
       if (!images.length) return
-      const { addImageFromFile, fillFrameAt, readImageFile } = await import('./add-element')
       const { canvasBridge } = await import('./canvas/canvas-bridge')
       let ok = 0
       let filled = 0
+      let failed = 0
       for (const file of images) {
         try {
           const { src, w, h } = await readImageFile(file)
@@ -819,8 +871,12 @@ export default function Editor() {
             continue
           }
           // v0.6: dropping over a frame fills the frame instead of adding an image
-          const pageX = (e.clientX - canvasBridge.pan.x) / canvasBridge.zoom
-          const pageY = (e.clientY - canvasBridge.pan.y) / canvasBridge.zoom
+          // Compute coordinates relative to the canvas container (fixes LeftRail & Split Pane 2 offset!)
+          const stageContainer = canvasBridge.stage?.container()?.getBoundingClientRect()
+          const relX = stageContainer ? e.clientX - stageContainer.left : e.clientX
+          const relY = stageContainer ? e.clientY - stageContainer.top : e.clientY
+          const pageX = (relX - canvasBridge.pan.x) / canvasBridge.zoom
+          const pageY = (relY - canvasBridge.pan.y) / canvasBridge.zoom
           if (fillFrameAt(pageX, pageY, src, w, h)) {
             filled += 1
             ok += 1
@@ -828,10 +884,13 @@ export default function Editor() {
           }
           await addImageFromFile(file)
           ok += 1
-        } catch { /* ignore */ }
+        } catch {
+          failed += 1
+        }
       }
       if (filled) toast({ title: `Frame filled with ${filled} image${filled > 1 ? 's' : ''}` })
       else if (ok) toast({ title: `${ok} image${ok > 1 ? 's' : ''} added` })
+      else if (failed) toast({ title: 'Could not add dropped image', variant: 'destructive' })
     }
     window.addEventListener('dragover', onDragOver)
     window.addEventListener('drop', onDrop)
@@ -894,6 +953,25 @@ export default function Editor() {
     : isDistinctStandby && standbyDoc
       ? standbyDoc.pages.length
       : cropPages.length
+
+  const pane1Dirty = pane1IsActive ? dirty : Boolean(isDistinctStandby && standbyDoc?.dirty)
+  const pane2Dirty = !pane1IsActive ? dirty : Boolean(isDistinctStandby && standbyDoc?.dirty)
+  const pane1ReadOnly = pane1IsActive ? readOnly : Boolean(isDistinctStandby && standbyDoc?.readOnly)
+  const pane2ReadOnly = !pane1IsActive ? readOnly : Boolean(isDistinctStandby && standbyDoc?.readOnly)
+
+  const handleTransferToOtherPane = () => {
+    const targetTab = activePane === 1 ? 2 : 1
+    const moved = transferSelectionToOtherPane()
+    if (moved > 0) {
+      toast({ title: `${moved} elemen dikirim ke Tab ${targetTab}` })
+    } else {
+      toast({
+        title: `Tidak dapat mengirim ke Tab ${targetTab}`,
+        description: 'Pastikan ada elemen yang dipilih dan Tab tujuan tidak terkunci/read-only.',
+        variant: 'destructive',
+      })
+    }
+  }
 
   const renderPaneSurface = (pane: 1 | 2) => {
     const paneFocused = !splitView || isMobile || activePane === pane
@@ -1013,6 +1091,7 @@ export default function Editor() {
         {/* canvas workspace (Paket S: 100% Equal Dual-Window inside ONE shared menu!) */}
         <div ref={splitMainRef} className="flex-1 min-w-0 min-h-0 flex">
           <main
+            data-split-pane="1"
             className={
               splitView && !isMobile && activePane === 1
                 ? 'relative min-w-0 min-h-0 flex flex-col ring-1 ring-inset ring-[#02C0CC]/70'
@@ -1037,15 +1116,34 @@ export default function Editor() {
                         ? 'inline-flex items-center gap-1 rounded-md bg-[#02C0CC]/25 border border-[#02C0CC]/60 px-2 py-0.5 text-[10.5px] font-bold text-cyan-200 shrink-0 cursor-pointer'
                         : 'inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/75 shrink-0 cursor-pointer'
                     }
+                    title="Aktifkan Tab 1 (Alt+1)"
                   >
                     <FileText size={11} /> {activePane === 1 ? 'Tab 1 · Aktif' : 'Tab 1'}
                   </button>
                   <span className="truncate text-[11px] font-semibold text-white/85">{pane1Name}</span>
+                  {pane1Dirty && (
+                    <span className="h-2 w-2 rounded-full bg-amber-400 shrink-0" title="Belum tersimpan" aria-label="Unsaved changes" />
+                  )}
+                  {pane1ReadOnly && (
+                    <span className="rounded bg-amber-500/20 border border-amber-400/35 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 shrink-0">
+                      View-only
+                    </span>
+                  )}
                   <span className="text-white/45 font-mono text-[10.5px] shrink-0">
                     Slide {pane1Idx + 1}/{pane1Total}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {activePane === 1 && selectedIds.length > 0 && !pane2ReadOnly && (
+                    <button
+                      type="button"
+                      onClick={handleTransferToOtherPane}
+                      className="inline-flex items-center gap-1 rounded-md bg-cyan-500/20 border border-cyan-400/45 hover:bg-cyan-500/35 px-2 py-0.5 text-[10px] font-semibold text-cyan-200 cursor-pointer"
+                      title="Salin elemen terpilih ke slide aktif di Tab 2"
+                    >
+                      <Send size={10} /> Ke Tab 2
+                    </button>
+                  )}
                   {Boolean(splitDesignId && splitDesignId !== designId) && (
                     <button
                       type="button"
@@ -1074,25 +1172,46 @@ export default function Editor() {
             <>
               <div
                 role="separator"
+                tabIndex={0}
                 aria-orientation="vertical"
-                aria-label="Geser batas split workspace"
+                aria-label="Geser batas split workspace (klik 2x untuk reset 50/50)"
+                title="Geser untuk ubah lebar · Klik 2x untuk 50/50 · Panah Kiri/Kanan"
+                onDoubleClick={() => setSplitRatio(0.5)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault()
+                    setSplitRatio(splitRatio - 0.04)
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault()
+                    setSplitRatio(splitRatio + 0.04)
+                  } else if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setSplitRatio(0.5)
+                  }
+                }}
                 onMouseDown={(e) => {
                   e.preventDefault()
+                  document.body.classList.add('select-none')
                   const onMove = (mv: MouseEvent) => {
                     const rect = splitMainRef.current?.getBoundingClientRect()
                     if (!rect || rect.width <= 0) return
                     setSplitRatio((mv.clientX - rect.left) / rect.width)
                   }
-                  const onUp = () => {
+                  const cleanup = () => {
+                    document.body.classList.remove('select-none')
                     window.removeEventListener('mousemove', onMove)
-                    window.removeEventListener('mouseup', onUp)
+                    window.removeEventListener('mouseup', cleanup)
+                    splitDragCleanupRef.current = null
                   }
+                  splitDragCleanupRef.current?.()
+                  splitDragCleanupRef.current = cleanup
                   window.addEventListener('mousemove', onMove)
-                  window.addEventListener('mouseup', onUp)
+                  window.addEventListener('mouseup', cleanup)
                 }}
-                className="w-1.5 bg-white/10 hover:bg-[#02C0CC] transition-colors cursor-col-resize shrink-0"
+                className="w-1.5 bg-white/10 hover:bg-[#02C0CC] focus:bg-[#02C0CC] focus:outline-none transition-colors cursor-col-resize shrink-0"
               />
               <section
+                data-split-pane="2"
                 className={
                   activePane === 2
                     ? 'flex-1 min-w-0 min-h-0 flex flex-col ring-1 ring-inset ring-[#02C0CC]/70'
@@ -1116,15 +1235,57 @@ export default function Editor() {
                           ? 'inline-flex items-center gap-1 rounded-md bg-[#02C0CC]/25 border border-[#02C0CC]/60 px-2 py-0.5 text-[10.5px] font-bold text-cyan-200 shrink-0 cursor-pointer'
                           : 'inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/75 shrink-0 cursor-pointer'
                       }
+                      title="Aktifkan Tab 2 (Alt+2)"
                     >
                       <Columns2 size={11} /> {activePane === 2 ? 'Tab 2 · Aktif' : 'Tab 2'}
                     </button>
                     <span className="truncate text-[11px] font-semibold text-white/85">{pane2Name}</span>
+                    {pane2Dirty && (
+                      <span className="h-2 w-2 rounded-full bg-amber-400 shrink-0" title="Belum tersimpan" aria-label="Unsaved changes" />
+                    )}
+                    {pane2ReadOnly && (
+                      <span className="rounded bg-amber-500/20 border border-amber-400/35 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 shrink-0">
+                        View-only
+                      </span>
+                    )}
                     <span className="text-white/45 font-mono text-[10.5px] shrink-0">
                       Slide {pane2Idx + 1}/{pane2Total}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
+                    {activePane === 2 && selectedIds.length > 0 && !pane1ReadOnly && (
+                      <button
+                        type="button"
+                        onClick={handleTransferToOtherPane}
+                        className="inline-flex items-center gap-1 rounded-md bg-cyan-500/20 border border-cyan-400/45 hover:bg-cyan-500/35 px-2 py-0.5 text-[10px] font-semibold text-cyan-200 cursor-pointer"
+                        title="Salin elemen terpilih ke slide aktif di Tab 1"
+                      >
+                        <Send size={10} /> Ke Tab 1
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={swapSplitPanes}
+                      className="p-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/15 text-white/75 hover:text-white cursor-pointer"
+                      title="Tukar posisi Tab 1 ⇄ Tab 2"
+                      aria-label="Tukar posisi Tab 1 dan Tab 2"
+                    >
+                      <ArrowLeftRight size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleSyncSplitZoom}
+                      className={
+                        syncSplitZoom
+                          ? 'p-1 rounded-md border border-[#02C0CC]/60 bg-[#02C0CC]/20 text-cyan-200 cursor-pointer'
+                          : 'p-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/15 text-white/65 hover:text-white cursor-pointer'
+                      }
+                      title={syncSplitZoom ? 'Kunci Zoom aktif (zoom disinkronkan antara Tab 1 & Tab 2)' : 'Sinkronkan zoom Tab 1 & Tab 2'}
+                      aria-label="Sinkronkan zoom Tab 1 dan Tab 2"
+                      aria-pressed={syncSplitZoom}
+                    >
+                      <Link2 size={12} />
+                    </button>
                     <button
                       type="button"
                       onClick={() => setFileManagerOpen(true, 2)}

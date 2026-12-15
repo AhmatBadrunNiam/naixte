@@ -1171,5 +1171,5 @@ export function downloadSVG(svg: string, filename: string): void {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 4000)
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }

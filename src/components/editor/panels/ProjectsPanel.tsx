@@ -66,8 +66,9 @@ export function ProjectsPanel() {
     const st = useEditorStore.getState()
     const jobs: Promise<unknown>[] = []
     if (st.dirty && !st.readOnly && st.designId) {
+      const id = st.designId
       jobs.push(
-        fetch(`/api/designs/${encodeURIComponent(st.designId)}`, {
+        fetch(`/api/designs/${encodeURIComponent(id)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -77,13 +78,27 @@ export function ProjectsPanel() {
             pages: st.pages,
             baseUpdatedAt: st.baseUpdatedAt,
           }),
-        }).catch(() => {})
+        })
+          .then(async (r) => {
+            if (!r.ok) return
+            const saved = (await r.json().catch(() => null)) as { updatedAt?: string } | null
+            const cur = useEditorStore.getState()
+            if (cur.designId === id) {
+              useEditorStore.setState({
+                dirty: false,
+                savedAt: Date.now(),
+                ...(saved?.updatedAt ? { baseUpdatedAt: saved.updatedAt } : {}),
+              })
+            }
+          })
+          .catch(() => {})
       )
     }
     const sb = st.standbyDoc
     if (sb?.dirty && !sb.readOnly && sb.designId) {
+      const sbId = sb.designId
       jobs.push(
-        fetch(`/api/designs/${encodeURIComponent(sb.designId)}`, {
+        fetch(`/api/designs/${encodeURIComponent(sbId)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -93,7 +108,23 @@ export function ProjectsPanel() {
             pages: sb.pages,
             baseUpdatedAt: sb.baseUpdatedAt,
           }),
-        }).catch(() => {})
+        })
+          .then(async (r) => {
+            if (!r.ok) return
+            const saved = (await r.json().catch(() => null)) as { updatedAt?: string } | null
+            const cur = useEditorStore.getState()
+            if (cur.standbyDoc?.designId === sbId) {
+              useEditorStore.setState({
+                standbyDoc: {
+                  ...cur.standbyDoc,
+                  dirty: false,
+                  savedAt: Date.now(),
+                  ...(saved?.updatedAt ? { baseUpdatedAt: saved.updatedAt } : {}),
+                },
+              })
+            }
+          })
+          .catch(() => {})
       )
     }
     if (jobs.length) await Promise.all(jobs)
@@ -145,6 +176,22 @@ export function ProjectsPanel() {
       const d = (await res.json()) as DesignRecord
       if (seq !== openReqSeqRef.current) return
       const latest = useEditorStore.getState()
+      // Preserve the other pane's document when replacing one pane of a Same-File Split!
+      if (latest.splitView && (!latest.standbyDoc || latest.standbyDoc.designId === latest.designId) && latest.designId && latest.designId !== d.id) {
+        const otherPane: 1 | 2 = latest.activePane === 1 ? 2 : 1
+        setStandbyDoc(
+          {
+            id: latest.designId,
+            name: latest.designName,
+            width: latest.width,
+            height: latest.height,
+            pages: latest.pages,
+            readOnly: latest.readOnly,
+            updatedAt: latest.baseUpdatedAt ?? undefined,
+          } as DesignRecord,
+          latest.panePages[otherPane] ?? 0
+        )
+      }
       if (latest.splitView && latest.activePane === 2) {
         setStandbyDoc(d, 0)
         switchActivePane(1)
