@@ -984,33 +984,25 @@ describe('Canva parity upgrades', () => {
     expect(useEditorStore.getState().standbyDoc?.pages[0].elements).toHaveLength(1)
     expect(useEditorStore.getState().standbyDoc?.dirty).toBe(true)
 
-    // 4. loadDesign with preserveSplit keeps active pausedPresentation belonging to standby deck
+    // 4. pausePresentationToEdit automatically closes Split View and locks Split View while editing in presentation mode
     useEditorStore.getState().pausePresentationToEdit({
       index: 0,
+      editPageIndex: 1,
       step: 0,
       startedAt: 123456,
       liveSync: true,
       audienceOpen: true,
       blankMode: 'frozen',
     })
-    useEditorStore.getState().switchActivePane(2)
-    useEditorStore.getState().loadDesign(
-      {
-        id: 'deck-c',
-        name: 'Deck C',
-        width: 1920,
-        height: 1080,
-        readOnly: false,
-        thumbnail: null,
-        source: 'blank',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        pages: [{ id: 'c1', background: { type: 'solid', color: '#FFFFFF' }, elements: [] }],
-      },
-      { preserveSplit: true }
-    )
+    expect(useEditorStore.getState().splitView).toBe(false)
+    expect(useEditorStore.getState().currentPage).toBe(1)
     expect(useEditorStore.getState().pausedPresentation?.designId).toBe('deck-a')
+    expect(useEditorStore.getState().pausedPresentation?.index).toBe(0)
     expect(useEditorStore.getState().pausedPresentation?.blankMode).toBe('frozen')
+    // Split View cannot be enabled while Left Presenter Control + Right Editor is active
+    useEditorStore.getState().toggleSplitView()
+    useEditorStore.getState().openSameDesignSplit(0)
+    expect(useEditorStore.getState().splitView).toBe(false)
 
     // 5. Same-File Split: undo preserves Tab 2 slide index (doesn't collapse onto Tab 1) + swap + syncZoom
     useEditorStore.getState().endPresentationSession()

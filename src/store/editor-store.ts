@@ -1829,10 +1829,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setPreviewOpen: (open) => set({ previewOpen: open }),
   setPresentOpen: (open) => set({ presentOpen: open }),
   pausePresentationToEdit: (snapshot) => {
-    const { designId, pages, activePane, panePages } = get()
+    const { designId, pages, splitView, standbyDoc, zoom } = get()
     if (!designId) {
       set({ presentOpen: false })
       return
+    }
+    // Flush dirty standbyDoc before closing Split View so entering Presentation-Edit
+    // always gives the clean Left Presenter Control + Right Single-Pane Editor layout!
+    if (splitView && typeof window !== 'undefined' && standbyDoc?.dirty && !standbyDoc.readOnly && standbyDoc.designId) {
+      void fetch(`/api/designs/${encodeURIComponent(standbyDoc.designId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: standbyDoc.designName,
+          pages: standbyDoc.pages,
+          baseUpdatedAt: standbyDoc.baseUpdatedAt,
+        }),
+      }).catch(() => {})
     }
     const safeIdx = Math.max(0, Math.min(snapshot.index, Math.max(0, pages.length - 1)))
     const editIdx =
@@ -1853,7 +1866,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       presentOpen: false,
       pausedPresentation: state,
       currentPage: editIdx,
-      panePages: { ...panePages, [activePane]: editIdx },
+      splitView: false,
+      activePane: 1,
+      splitDesignId: null,
+      standbyDoc: null,
+      panePages: { 1: editIdx, 2: editIdx },
+      paneZooms: { 1: zoom, 2: zoom },
+      splitSelectedIds: [],
       selectedIds: [],
       pageSelected: false,
     })
@@ -1923,7 +1942,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ pausedPresentation: updated })
   },
   toggleSplitView: () => {
-    const { splitView, pages, currentPage, designId, splitDesignId, panePages, standbyDoc } = get()
+    const { splitView, pages, currentPage, designId, splitDesignId, panePages, standbyDoc, pausedPresentation, presentOpen } = get()
+    // Never allow opening Split View while editing during an active presentation —
+    // the left column is dedicated to Presenter Control and the right column is the Editor.
+    if (!splitView && pausedPresentation && !presentOpen) return
     if (splitView) {
       if (typeof window !== 'undefined' && standbyDoc?.dirty && !standbyDoc.readOnly && standbyDoc.designId) {
         void fetch(`/api/designs/${encodeURIComponent(standbyDoc.designId)}`, {
@@ -2203,7 +2225,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       fileManagerTargetPane: targetPane ?? s.fileManagerTargetPane,
     })),
   openSameDesignSplit: (pageIndex) => {
-    const { pages, currentPage, activePane, splitView, zoom, paneZooms, standbyDoc } = get()
+    const { pages, currentPage, activePane, splitView, zoom, paneZooms, standbyDoc, pausedPresentation, presentOpen } = get()
+    if (pausedPresentation && !presentOpen) return
     // Flush dirty standbyDoc before dropping it so unsaved cross-file edits are never silently discarded!
     if (typeof window !== 'undefined' && standbyDoc?.dirty && !standbyDoc.readOnly && standbyDoc.designId) {
       void fetch(`/api/designs/${encodeURIComponent(standbyDoc.designId)}`, {

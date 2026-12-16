@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { X, Keyboard, Eye, Replace, ImagePlus, FileText, FolderKanban, Layers, Columns2, ArrowLeftRight, Link2, Send } from 'lucide-react'
 import { NaixteFileManagerDialog } from '@/naixte/components/NaixteFileManagerDialog'
-import { NaixteLivePresenterDock } from '@/naixte/components/NaixteLivePresenterDock'
+import { NaixteLivePresenterPane } from '@/naixte/components/NaixteLivePresenterPane'
 import {
   getVisibleSlides,
   openPresenterChannel,
@@ -163,6 +163,7 @@ export default function Editor() {
   const splitMainRef = useRef<HTMLDivElement>(null)
   const splitDragCleanupRef = useRef<(() => void) | null>(null)
   const livePlayKeyRef = useRef(0)
+  const [presenterPaneWidth, setPresenterPaneWidth] = useState(380)
 
   useEffect(() => {
     return () => {
@@ -645,9 +646,16 @@ export default function Editor() {
         state.toggleRulers()
         return
       }
-      // Paket Q: Ctrl+\ toggles 2-tab split workspace
+      // Paket Q: Ctrl+\ toggles 2-tab split workspace (locked while editing in active presentation mode)
       if (mod && e.key === '\\') {
         e.preventDefault()
+        if (state.pausedPresentation && !state.presentOpen) {
+          toast({
+            title: 'Mode Split nonaktif saat Presentasi Live',
+            description: 'Panel kiri dikhususkan untuk Kontrol Presentasi dan kanan untuk Edit.',
+          })
+          return
+        }
         state.toggleSplitView()
         return
       }
@@ -973,8 +981,11 @@ export default function Editor() {
     }
   }
 
+  const isPresenterEditLayout = Boolean(pausedPresentation && !presentOpen && !isMobile)
+  const effectiveSplitView = splitView && !isMobile && !isPresenterEditLayout
+
   const renderPaneSurface = (pane: 1 | 2) => {
-    const paneFocused = !splitView || isMobile || activePane === pane
+    const paneFocused = !effectiveSplitView || activePane === pane
     return (
       <div className="flex-1 relative min-w-0 min-h-0">
         {/* Canva-2026 floating contextual toolbar (Object OR Page/Paper) centered at top of canvas */}
@@ -1026,9 +1037,9 @@ export default function Editor() {
             </div>
           </div>
         )}
-        <CanvasStage pane={splitView && !isMobile ? pane : undefined} />
-        <PageBar pane={splitView && !isMobile ? pane : undefined} />
-        <ZoomControls pane={splitView && !isMobile ? pane : undefined} />
+        <CanvasStage pane={effectiveSplitView ? pane : undefined} />
+        <PageBar pane={effectiveSplitView ? pane : undefined} />
+        <ZoomControls pane={effectiveSplitView ? pane : undefined} />
         {paneFocused && <PluginServiceLayer />}
       </div>
     )
@@ -1037,7 +1048,6 @@ export default function Editor() {
   return (
     <div className="h-screen w-full flex flex-col bg-[#0F1015] overflow-hidden">
       <TopBar onSave={() => save(true)} onShortcuts={() => setShortcutsOpen(true)} />
-      <NaixteLivePresenterDock onPushSlide={pushLiveSlideToAudience} />
       {readOnly && (
         <div className="flex items-center justify-center gap-2 bg-[#3B2A00] border-b border-[#F59E0B]/25 px-4 py-1.5 text-[12px] text-[#FBBF24]" role="status">
           <Eye size={13} /> View-only — this design belongs to another account. Sign in as its owner to edit it.
@@ -1088,19 +1098,67 @@ export default function Editor() {
           </>
         )}
 
-        {/* canvas workspace (Paket S: 100% Equal Dual-Window inside ONE shared menu!) */}
+        {/* canvas workspace:
+            - During active Presentation-Edit: LEFT = Dedicated Live Presenter Control Pane, RIGHT = Full Single-Pane Editor (Split View locked!)
+            - Normal editing: Single-Pane OR 2-Tab Equal Split Workspace */}
         <div ref={splitMainRef} className="flex-1 min-w-0 min-h-0 flex">
+          {isPresenterEditLayout && (
+            <>
+              <NaixteLivePresenterPane onPushSlide={pushLiveSlideToAudience} widthPx={presenterPaneWidth} />
+              <div
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label="Geser lebar panel Kontrol Presentasi (klik 2x untuk reset)"
+                title="Geser lebar panel Kontrol Presentasi · Klik 2x untuk reset"
+                onDoubleClick={() => setPresenterPaneWidth(380)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault()
+                    setPresenterPaneWidth((w) => Math.max(290, w - 24))
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault()
+                    setPresenterPaneWidth((w) => Math.min(560, w + 24))
+                  } else if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setPresenterPaneWidth(380)
+                  }
+                }}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  const startX = e.clientX
+                  const startW = presenterPaneWidth
+                  document.body.classList.add('select-none')
+                  const onMove = (mv: MouseEvent) => {
+                    const nextW = Math.max(290, Math.min(560, startW + (mv.clientX - startX)))
+                    setPresenterPaneWidth(nextW)
+                  }
+                  const cleanup = () => {
+                    document.body.classList.remove('select-none')
+                    window.removeEventListener('mousemove', onMove)
+                    window.removeEventListener('mouseup', cleanup)
+                    splitDragCleanupRef.current = null
+                  }
+                  splitDragCleanupRef.current?.()
+                  splitDragCleanupRef.current = cleanup
+                  window.addEventListener('mousemove', onMove)
+                  window.addEventListener('mouseup', cleanup)
+                }}
+                className="w-1.5 bg-emerald-400/20 hover:bg-emerald-400 focus:bg-emerald-400 focus:outline-none transition-colors cursor-col-resize shrink-0"
+              />
+            </>
+          )}
           <main
             data-split-pane="1"
             className={
-              splitView && !isMobile && activePane === 1
+              effectiveSplitView && activePane === 1
                 ? 'relative min-w-0 min-h-0 flex flex-col ring-1 ring-inset ring-[#02C0CC]/70'
-                : 'relative min-w-0 min-h-0 flex flex-col'
+                : 'relative flex-1 min-w-0 min-h-0 flex flex-col'
             }
-            style={{ width: splitView && !isMobile ? `${Math.round(splitRatio * 100)}%` : '100%' }}
-            aria-label="Design canvas Tab 1"
+            style={effectiveSplitView ? { width: `${Math.round(splitRatio * 100)}%` } : undefined}
+            aria-label={isPresenterEditLayout ? 'Editor Kanvas (Mode Presentasi)' : 'Design canvas Tab 1'}
           >
-            {splitView && !isMobile && (
+            {effectiveSplitView && (
               <div
                 onClick={(e) => {
                   if (!(e.target as HTMLElement).closest('button') && activePane !== 1) switchActivePane(1)
@@ -1168,7 +1226,7 @@ export default function Editor() {
             {renderPaneSurface(1)}
           </main>
 
-          {splitView && !isMobile && (
+          {effectiveSplitView && (
             <>
               <div
                 role="separator"

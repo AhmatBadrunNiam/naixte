@@ -267,16 +267,35 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
         >
           <FolderKanban size={14} className="text-[#67E8F9]" /> <span className="hidden lg:inline">Files</span>
         </button>
-        {/* Paket Q: 2-Tab Split Workspace in 1 Single Menu */}
+        {/* Paket Q: 2-Tab Split Workspace in 1 Single Menu (locked while Presentation Control pane is open) */}
         <button
-          className={cn(item, 'hidden sm:flex', splitView && 'bg-white/20 ring-1 ring-cyan-300/60')}
-          onClick={toggleSplitView}
+          className={cn(
+            item,
+            'hidden sm:flex',
+            splitView && !pausedPresentation && 'bg-white/20 ring-1 ring-cyan-300/60',
+            pausedPresentation && 'opacity-45 cursor-not-allowed hover:bg-transparent'
+          )}
+          onClick={() => {
+            if (pausedPresentation) {
+              toast({
+                title: 'Mode Split nonaktif saat Presentasi Live',
+                description: 'Panel kiri dikhususkan untuk Kontrol Presentasi agar tidak terganggu saat meeting.',
+              })
+              return
+            }
+            toggleSplitView()
+          }}
           aria-label="Split workspace 2 tab"
-          aria-pressed={splitView}
-          title="Split 2 Tab Lembar Kerja dalam 1 Menu (Ctrl+\\)"
+          aria-pressed={splitView && !pausedPresentation}
+          aria-disabled={Boolean(pausedPresentation)}
+          title={
+            pausedPresentation
+              ? 'Mode Split nonaktif saat Presentasi Live agar Kontrol Presentasi di kiri tetap utuh'
+              : 'Split 2 Tab Lembar Kerja dalam 1 Menu (Ctrl+\\)'
+          }
           data-testid="split-workspace-btn"
         >
-          <Columns2 size={14} className={cn(splitView && 'text-[#67E8F9]')} /> Split
+          <Columns2 size={14} className={cn(splitView && !pausedPresentation && 'text-[#67E8F9]')} /> Split
         </button>
         <button className={cn(item, 'hidden lg:flex')} onClick={toggleAnimate} aria-label="Animate" title="Animate">
           <Zap size={13} className={cn(animateOpen && 'text-[#02C0CC]')} /> Animate

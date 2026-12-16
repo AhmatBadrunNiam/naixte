@@ -210,6 +210,13 @@ export function ProjectsPanel() {
 
   const openInTab2 = async (row: DesignRow) => {
     const st = useEditorStore.getState()
+    if (st.pausedPresentation && !st.presentOpen) {
+      toast({
+        title: 'Mode Split nonaktif saat Presentasi Live',
+        description: 'Akhiri presentasi terlebih dahulu untuk membuka 2 tab editor.',
+      })
+      return
+    }
     if (row.id === st.designId && (!st.splitView || st.activePane === 1)) {
       openSameDesignSplit()
       toast({ title: 'Mode File Sama aktif (Tab 1 + Tab 2)' })

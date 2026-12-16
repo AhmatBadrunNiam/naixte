@@ -124,7 +124,6 @@ function PresenterOverlayInner() {
   const [notesFontSize, setNotesFontSize] = useState(14)
   const [quickEditOpen, setQuickEditOpen] = useState(false)
   const [allSlidesGridOpen, setAllSlidesGridOpen] = useState(false)
-  const [filmstripMode, setFilmstripMode] = useState<'edit' | 'jump'>('edit')
   const [blankMode, setBlankMode] = useState<BlankMode>(paused?.blankMode ?? 'none')
   const [pointerTool, setPointerTool] = useState<'advance' | 'laser' | 'pen' | 'highlighter'>('advance')
   const [inkColor, setInkColor] = useState('#EF4444')
@@ -177,32 +176,26 @@ function PresenterOverlayInner() {
 
   const enterEditOnSlide = useCallback(
     (editSlideIdx: number) => {
-      const st = useEditorStore.getState()
       const origLiveIdx = visibleEntries[safeIndex]?.origIdx ?? safeIndex
       const origTargetIdx = visibleEntries[editSlideIdx]?.origIdx ?? Math.max(0, Math.min(editSlideIdx, Math.max(0, rawPages.length - 1)))
-      if (origTargetIdx !== origLiveIdx) {
-        st.setCurrentPage(origLiveIdx)
-        st.openSameDesignSplit(origTargetIdx)
-        st.switchActivePane(2)
-      } else {
-        if (!st.splitView) st.openSameDesignSplit()
-      }
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
+      // Enter clean 2-column Live Presenter Control (Left) + Single-Pane Editor (Right) layout;
+      // pausePresentationToEdit automatically disables Split View so presenter controls stay intact.
       pausePresentationToEdit({
         index: origLiveIdx,
         editPageIndex: origTargetIdx,
         step,
         startedAt: running ? startedAt : Date.now() - elapsed,
-        liveSync: false, // keep Monitor 2 rock-solid uninterrupted while Operator edits
+        liveSync: origTargetIdx === origLiveIdx ? liveSync : false,
         audienceOpen: audienceConnected,
         blankMode,
       })
       toast({
-        title: `Edit Slide ${origTargetIdx + 1} di Multi-Screen (Presentasi Live di Slide ${origLiveIdx + 1})`,
-        description: 'Presentasi tetap aman berjalan; klik PgUp/PgDn atau Monitor 2 tetap berpindah normal.',
+        title: `Edit Slide ${origTargetIdx + 1} (Kontrol Presentasi di kiri · Slide ${origLiveIdx + 1} tetap tampil)`,
+        description: 'Gunakan panel kiri untuk ganti slide presentasi cepat kapan saja tanpa mengganggu editan di kanan.',
       })
     },
-    [visibleEntries, rawPages.length, pausePresentationToEdit, safeIndex, step, startedAt, running, elapsed, audienceConnected, blankMode]
+    [visibleEntries, rawPages.length, pausePresentationToEdit, safeIndex, step, startedAt, running, elapsed, liveSync, audienceConnected, blankMode]
   )
 
   // Esc pauses cleanly into Full Editor on current slide instead of destroying session
@@ -1166,7 +1159,9 @@ function PresenterOverlayInner() {
             )}
           </div>
 
-          {/* PowerPoint-style Bottom Visual All-Slides Filmstrip (NO "Next Slide" label; explicit LIVE indicator; click = enter edit!) */}
+          {/* PowerPoint-style Bottom Visual All-Slides Filmstrip:
+              Clicking ANY slide immediately jumps & displays it (fast random meeting navigation).
+              A subtle hover pencil button opens that slide in Left-Control + Right-Editor mode. */}
           <div
             className="h-[92px] border-t border-white/10 bg-[#101219] px-3 py-1.5 flex flex-col justify-between shrink-0"
             data-testid="presenter-visual-filmstrip"
@@ -1176,31 +1171,9 @@ function PresenterOverlayInner() {
                 Semua Slide ({pages.length}) ·{' '}
                 <span className="text-emerald-300 font-semibold">Sedang Tampil: Slide {safeIndex + 1}</span>
               </span>
-              {!readOnly && (
-                <div className="flex items-center gap-1">
-                  <span>Saat klik slide:</span>
-                  <button
-                    type="button"
-                    onClick={() => setFilmstripMode('edit')}
-                    className={cn(
-                      'px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer',
-                      filmstripMode === 'edit' ? 'bg-[#02C0CC]/25 text-cyan-200' : 'text-white/55 hover:text-white'
-                    )}
-                  >
-                    Masuk Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFilmstripMode('jump')}
-                    className={cn(
-                      'px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer',
-                      filmstripMode === 'jump' ? 'bg-emerald-500/25 text-emerald-200' : 'text-white/55 hover:text-white'
-                    )}
-                  >
-                    Tayangkan Langsung
-                  </button>
-                </div>
-              )}
+              <span className="text-white/45">
+                Klik slide untuk langsung tampilkan{!readOnly ? ' · klik ikon ✎ di sudut slide untuk edit' : ''}
+              </span>
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto cv-scroll-dark">
@@ -1212,22 +1185,15 @@ function PresenterOverlayInner() {
                   <div key={p.id} className="group relative shrink-0">
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!readOnly && filmstripMode === 'edit') enterEditOnSlide(idx)
-                        else goTo(idx)
-                      }}
+                      onClick={() => goTo(idx)}
                       style={{ width: thumbW, height: 58 }}
                       className={cn(
                         'relative rounded-md overflow-hidden border-2 transition-all cursor-pointer bg-[#0B0D13] block',
                         isLive
                           ? 'border-emerald-400 ring-2 ring-emerald-400/50'
-                          : 'border-white/20 hover:border-[#02C0CC]'
+                          : 'border-white/20 hover:border-emerald-300/80'
                       )}
-                      title={
-                        filmstripMode === 'edit' && !readOnly
-                          ? `Klik untuk edit Slide ${idx + 1} (presentasi tetap aman di Monitor 2)`
-                          : `Tayangkan Slide ${idx + 1}`
-                      }
+                      title={`Tayangkan Slide ${idx + 1} sekarang`}
                     >
                       <div className="w-full h-full pointer-events-none">
                         <DesignPreview page={p} width={pps.width} height={pps.height} lazy animated={false} />
@@ -1241,18 +1207,18 @@ function PresenterOverlayInner() {
                         </span>
                       )}
                     </button>
-                    {/* Quick Go-Live trigger when filmstripMode is 'edit' */}
-                    {filmstripMode === 'edit' && !isLive && (
+                    {!readOnly && (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          goTo(idx)
+                          enterEditOnSlide(idx)
                         }}
-                        className="opacity-0 group-hover:opacity-100 absolute top-1 right-1 h-4 w-4 rounded-full bg-emerald-500 text-[#042f1a] flex items-center justify-center shadow cursor-pointer"
-                        title={`Tayangkan Slide ${idx + 1}`}
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute bottom-1 right-1 h-5 w-5 rounded bg-[#11131A]/90 border border-[#02C0CC]/70 text-cyan-200 hover:bg-[#02C0CC] hover:text-[#07142B] flex items-center justify-center shadow cursor-pointer transition-opacity"
+                        title={`Edit Slide ${idx + 1} di mode Editor + Kontrol Presentasi`}
+                        aria-label={`Edit Slide ${idx + 1}`}
                       >
-                        <Play size={8} className="fill-current" />
+                        <Pencil size={10} />
                       </button>
                     )}
                   </div>

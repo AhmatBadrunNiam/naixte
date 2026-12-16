@@ -286,6 +286,13 @@ export function NaixteFileManagerDialog() {
     }
 
     // destPane === 2
+    if (st.pausedPresentation && !st.presentOpen) {
+      toast({
+        title: 'Mode Split nonaktif saat Presentasi Live',
+        description: 'Panel kiri dikhususkan untuk Kontrol Presentasi; akhiri presentasi untuk memakai Split View.',
+      })
+      return
+    }
     if (doc.id === st.designId && (!st.splitView || st.activePane === 1)) {
       openSameDesignSplit()
       setFileManagerOpen(false)
