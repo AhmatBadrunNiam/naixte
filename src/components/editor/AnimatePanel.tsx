@@ -1,13 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import dynamic from 'next/dynamic'
+import { useMemo, useState } from 'react'
 import { motion } from 'motion/react'
 import {
   Sparkles,
   X,
   Zap,
   Play,
+  Square,
   RotateCcw,
   RotateCw,
   ArrowLeft,
@@ -23,6 +23,7 @@ import {
   Clock,
   Repeat,
   Wand2,
+  MonitorPlay,
 } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import {
@@ -35,7 +36,6 @@ import {
   TRANSITION_KINDS,
   animationSchedule,
   defaultDirection,
-  flattenAnimations,
   isEmphasis,
   isTurning,
   pageAnimationDuration,
@@ -59,8 +59,6 @@ import { SPEED_PRESETS } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
-
-const TransitionStage = dynamic(() => import('./canvas/transition-stage'), { ssr: false })
 
 type DirectionOption = { id: AnimationDirection; label: string; icon: typeof ArrowLeft }
 
@@ -133,6 +131,11 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
   const autoStaggerCurrentPage = useEditorStore((s) => s.autoStaggerCurrentPage)
   const clearPageAnimations = useEditorStore((s) => s.clearPageAnimations)
   const setPreviewOpen = useEditorStore((s) => s.setPreviewOpen)
+  const canvasAnimPlayback = useEditorStore((s) => s.canvasAnimPlayback)
+  const playElementAnimation = useEditorStore((s) => s.playElementAnimation)
+  const playPageAnimation = useEditorStore((s) => s.playPageAnimation)
+  const playAllPagesAnimation = useEditorStore((s) => s.playAllPagesAnimation)
+  const stopCanvasAnimation = useEditorStore((s) => s.stopCanvasAnimation)
   const pages = useEditorStore((s) => s.pages)
   const currentPage = useEditorStore((s) => s.currentPage)
 
@@ -155,6 +158,7 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
     if (!selection || readOnly) return
     if (kind === 'none') {
       setElementAnimation(selectedIds, null)
+      stopCanvasAnimation()
       return
     }
     const defaultEasing =
@@ -177,6 +181,8 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
         direction,
         ...(isEmphasis(kind) ? { exit: undefined, loop: undefined } : {}),
       })
+      // Immediately preview ONLY the selected element(s) right on the main canvas (PowerPoint-style)
+      playElementAnimation(selectedIds)
       return
     }
     const base: ElementAnimation = {
@@ -191,21 +197,28 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
       ...(selectedAnim?.loop && !isEmphasis(kind) ? { loop: selectedAnim.loop } : {}),
     }
     setElementAnimation(selectedIds, base)
+    // Immediately preview ONLY the selected element(s) right on the main canvas (PowerPoint-style)
+    playElementAnimation(selectedIds)
   }
 
   const patchAnim = (patch: Partial<ElementAnimation>, live = false) => {
     if (!selection || !selectedAnim || readOnly) return
     if (selectedIds.length > 1) {
       patchElementAnimation(selectedIds, patch, live)
-      return
+    } else {
+      setElementAnimation(selectedIds, { ...selectedAnim, ...patch }, live)
     }
-    setElementAnimation(selectedIds, { ...selectedAnim, ...patch }, live)
+    // Instant PowerPoint preview on discrete property clicks (direction, easing, exit, loop, trigger)
+    if (!live) {
+      playElementAnimation(selectedIds)
+    }
   }
 
   const applyTransition = (kind: PageTransition['kind']) => {
     if (readOnly) return
     if (kind === 'none') {
       setPageTransition(null)
+      stopCanvasAnimation()
       return
     }
     setPageTransition({
@@ -214,6 +227,8 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
       direction: pageTransition?.direction ?? 'left',
       ...(isSfxId(pageTransition?.sfxId) ? { sfxId: pageTransition.sfxId } : {}),
     })
+    // Immediately preview the page transition directly on the main canvas
+    playPageAnimation({ withTransition: true })
   }
 
   const handleApplyPreset = (presetId: MotionPresetId, allPages = false) => {
@@ -227,6 +242,8 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
         ? `Koreografi aktif di seluruh ${pages.length} slide.`
         : 'Seluruh elemen & transisi slide ini sudah dianimasikan.',
     })
+    // Immediately play the choreography directly on the main canvas
+    playPageAnimation({ withTransition: true })
   }
 
   const animCount = page ? page.elements.filter((e) => e.animation && e.animation.kind !== 'none').length : 0
@@ -248,7 +265,17 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
         </Button>
       </div>
 
-      {page && <LivePreview page={page} previous={pages[currentPage - 1] ?? null} />}
+      {page && (
+        <DirectCanvasControls
+          page={page}
+          pageCount={pages.length}
+          currentPage={currentPage}
+          playback={canvasAnimPlayback}
+          onPlayPage={() => playPageAnimation({ withTransition: true })}
+          onPlayAllPages={() => playAllPagesAnimation(0)}
+          onStop={stopCanvasAnimation}
+        />
+      )}
 
       {/* 3-Tab Switcher with Apple-fluid spring pill */}
       <div className="px-4 pb-3 shrink-0">
@@ -413,7 +440,10 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
                         <button
                           key={d.id}
                           title={d.label}
-                          onClick={() => setPageTransition({ ...pageTransition, direction: d.id })}
+                          onClick={() => {
+                            setPageTransition({ ...pageTransition, direction: d.id })
+                            playPageAnimation({ withTransition: true })
+                          }}
                           className={cn(
                             'flex-1 rounded-md border py-1.5 flex items-center justify-center cursor-pointer nx-tactile',
                             (pageTransition.direction ?? 'left') === d.id
@@ -486,11 +516,20 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
               </div>
             ) : (
               <>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] text-white/55">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-white/60">
                     Target: <strong className="text-white">{selectedIds.length} elemen</strong>
                   </span>
-                  <span className="text-[10px] text-[#02C0CC]">Hover kartu untuk preview</span>
+                  <button
+                    type="button"
+                    disabled={!selectedAnim || selectedAnim.kind === 'none'}
+                    onClick={() => playElementAnimation(selectedIds)}
+                    data-testid="play-element-animation-btn"
+                    className="flex items-center gap-1 rounded-md border border-[#02C0CC]/45 bg-[#02C0CC]/15 hover:bg-[#02C0CC]/25 px-2 py-1 text-[10px] font-semibold text-[#67E8F9] hover:text-white disabled:opacity-35 cursor-pointer transition-colors nx-tactile"
+                    title="Putar animasi hanya untuk elemen yang dipilih langsung di kanvas"
+                  >
+                    <Play size={10} fill="currentColor" /> Putar Elemen
+                  </button>
                 </div>
 
                 {/* Category filter pills */}
@@ -615,6 +654,7 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
                           disabled={readOnly}
                           onPointerDown={pushHistory}
                           onChange={(e) => patchAnim({ duration: Number(e.target.value) }, true)}
+                          onPointerUp={() => playElementAnimation(selectedIds)}
                           className="w-full accent-[#02C0CC]"
                           aria-label="Animation duration"
                         />
@@ -707,28 +747,40 @@ export function AnimatePanel({ onClose }: { onClose: () => void }) {
               </div>
               <div className="grid grid-cols-4 gap-1">
                 <button
-                  onClick={() => autoStaggerCurrentPage(0.06)}
+                  onClick={() => {
+                    autoStaggerCurrentPage(0.06)
+                    playPageAnimation({ withTransition: false })
+                  }}
                   className={optionClass(false)}
                   title="Stagger cepat 60ms antar objek"
                 >
                   0.06s
                 </button>
                 <button
-                  onClick={() => autoStaggerCurrentPage(0.12)}
+                  onClick={() => {
+                    autoStaggerCurrentPage(0.12)
+                    playPageAnimation({ withTransition: false })
+                  }}
                   className={optionClass(false)}
                   title="Stagger standar 120ms (Keynote)"
                 >
                   0.12s
                 </button>
                 <button
-                  onClick={() => autoStaggerCurrentPage(0.22)}
+                  onClick={() => {
+                    autoStaggerCurrentPage(0.22)
+                    playPageAnimation({ withTransition: false })
+                  }}
                   className={optionClass(false)}
                   title="Stagger dramatis 220ms"
                 >
                   0.22s
                 </button>
                 <button
-                  onClick={() => autoStaggerCurrentPage(0, 'click')}
+                  onClick={() => {
+                    autoStaggerCurrentPage(0, 'click')
+                    playPageAnimation({ withTransition: false })
+                  }}
                   className={optionClass(false)}
                   title="Ubah semua jadi klik bertahap (presenter)"
                 >
@@ -752,56 +804,109 @@ const optionClass = (active: boolean) =>
   )
 
 /**
- * Small live stage: replays whatever was just changed, so every choice
- * shows its effect without leaving the editor.
+ * PowerPoint-style Direct Canvas Playback controls:
+ * Animations play live right on the big main canvas (no cramped side thumbnail).
+ * Provides 1-click "View Page Animasi" (current slide) and "Semua Slide" (full-deck simulation).
  */
-function LivePreview({ page, previous }: { page: PageData; previous: PageData | null }) {
-  const width = useEditorStore((s) => s.width)
-  const height = useEditorStore((s) => s.height)
-  const transitionKey = JSON.stringify(page.transition ?? null)
-  const animationKey = JSON.stringify(page.elements.map((e) => e.animation ?? null))
-  const seen = useRef({ id: page.id, transitionKey, animationKey })
-  const [play, setPlay] = useState({ key: 0, withTransition: true })
-
-  useEffect(() => {
-    const before = seen.current
-    const transitionChanged = before.transitionKey !== transitionKey
-    if (before.id === page.id && !transitionChanged && before.animationKey === animationKey) return
-    const t = setTimeout(() => {
-      seen.current = { id: page.id, transitionKey, animationKey }
-      setPlay((p) => ({ key: p.key + 1, withTransition: transitionChanged }))
-    }, 200)
-    return () => clearTimeout(t)
-  }, [page.id, transitionKey, animationKey])
-
-  const flat = useMemo(() => flattenAnimations(page), [page])
+function DirectCanvasControls({
+  page,
+  pageCount,
+  currentPage,
+  playback,
+  onPlayPage,
+  onPlayAllPages,
+  onStop,
+}: {
+  page: PageData
+  pageCount: number
+  currentPage: number
+  playback: import('@/store/editor-store').CanvasAnimPlayback
+  onPlayPage: () => void
+  onPlayAllPages: () => void
+  onStop: () => void
+}) {
   const totalSec = useMemo(() => pageAnimationDuration(page), [page])
+  const isPlayingPage = playback?.mode === 'page'
+  const isPlayingAll = playback?.mode === 'all-pages'
+  const isPlayingAny = playback !== null
 
   return (
-    <div className="px-4 pb-2.5 shrink-0">
-      <button
-        onClick={() => setPlay((p) => ({ key: p.key + 1, withTransition: true }))}
-        title="Play again"
-        aria-label="Play the page animations again"
-        className="group relative block w-full h-[142px] rounded-xl bg-black/45 border border-white/10 hover:border-[#02C0CC]/50 overflow-hidden cursor-pointer nx-tactile"
-      >
-        <TransitionStage
-          page={flat}
-          from={previous}
-          designWidth={width}
-          designHeight={height}
-          playKey={play.key}
-          withTransition={play.withTransition}
-          silent
-        />
-        <span className="absolute bottom-1.5 left-2 z-10 rounded-md bg-black/70 px-1.5 py-0.5 text-[9.5px] font-mono text-white/80">
-          {totalSec > 0 ? `${totalSec.toFixed(1)}s` : 'Static'}
-          {page.transition && page.transition.kind !== 'none' ? ` · ${page.transition.kind}` : ''}
-        </span>
-        <span className="absolute bottom-1.5 right-1.5 z-10 rounded-full bg-black/75 p-1.5 text-white group-hover:bg-[#02C0CC] transition-colors">
-          <Play size={11} />
-        </span>
-      </button>
+    <div className="px-4 pb-3 shrink-0">
+      <div className="rounded-xl border border-white/10 bg-white/[0.035] p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={cn(
+                'h-2 w-2 rounded-full shrink-0',
+                isPlayingAny ? 'bg-[#02C0CC] animate-pulse' : 'bg-emerald-400/80'
+              )}
+            />
+            <span className="text-[10.5px] font-semibold text-white/85 truncate">
+              {playback?.mode === 'elements'
+                ? `Memutar ${playback.elementIds.length} Elemen di Kanvas`
+                : isPlayingAll
+                  ? `Simulasi Slide ${playback.pageIndex + 1} / ${pageCount}`
+                  : isPlayingPage
+                    ? `Memutar Animasi Slide ${currentPage + 1}`
+                    : 'Preview Langsung di Kanvas'}
+            </span>
+          </div>
+          <span className="text-[9.5px] font-mono text-white/55 shrink-0">
+            {totalSec > 0 ? `${totalSec.toFixed(1)}s` : 'Static'}
+            {page.transition && page.transition.kind !== 'none' ? ` · ${page.transition.kind}` : ''}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="view-page-animation-btn"
+            onClick={() => (isPlayingPage ? onStop() : onPlayPage())}
+            className={cn(
+              'flex-1 h-8 rounded-lg px-2.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all nx-tactile',
+              isPlayingPage
+                ? 'bg-rose-500/85 hover:bg-rose-500 text-white'
+                : 'bg-gradient-to-r from-[#02C0CC] to-[#7630D7] hover:brightness-110 text-white shadow-sm'
+            )}
+            title="Jalankan simulasi semua animasi & transisi di halaman ini langsung di kanvas utama"
+          >
+            {isPlayingPage ? (
+              <>
+                <Square size={10} fill="currentColor" /> Stop Halaman
+              </>
+            ) : (
+              <>
+                <Play size={11} fill="currentColor" /> View Page Animasi
+              </>
+            )}
+          </button>
+
+          {pageCount > 1 && (
+            <button
+              type="button"
+              data-testid="simulate-all-pages-btn"
+              onClick={() => (isPlayingAll ? onStop() : onPlayAllPages())}
+              className={cn(
+                'h-8 rounded-lg border px-2.5 text-[10.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all shrink-0 nx-tactile',
+                isPlayingAll
+                  ? 'border-rose-400/60 bg-rose-500/85 text-white hover:bg-rose-500'
+                  : 'border-[#02C0CC]/35 bg-[#02C0CC]/10 text-[#67E8F9] hover:bg-[#02C0CC]/20 hover:text-white'
+              )}
+              title={`Simulasikan animasi seluruh ${pageCount} slide secara berurutan langsung di kanvas`}
+            >
+              {isPlayingAll ? (
+                <>
+                  <Square size={9} fill="currentColor" /> Stop
+                </>
+              ) : (
+                <>
+                  <MonitorPlay size={12} /> Semua ({pageCount})
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
@@ -817,6 +922,7 @@ function AnimationOrder({ page, compact = false }: { page: PageData; compact?: b
   const selectedIds = useEditorStore((s) => s.selectedIds)
   const setSelection = useEditorStore((s) => s.setSelection)
   const setAnimationOrder = useEditorStore((s) => s.setAnimationOrder)
+  const playElementAnimation = useEditorStore((s) => s.playElementAnimation)
   const { items } = animationSchedule(page)
   if (!items.length) {
     return compact ? null : (
@@ -882,6 +988,17 @@ function AnimationOrder({ page, compact = false }: { page: PageData; compact?: b
                     {a.loop && <span className="text-amber-300/80">+ {a.loop.kind}</span>}
                     <span>· {TRIGGERS.find((t) => t.id === (a.trigger ?? 'with'))?.label}</span>
                   </div>
+                </button>
+                <button
+                  onClick={() => {
+                    setSelection([el.id])
+                    playElementAnimation([el.id])
+                  }}
+                  aria-label="Putar animasi elemen ini"
+                  title="Putar animasi elemen ini di kanvas"
+                  className="p-1 text-[#02C0CC]/80 hover:text-[#67E8F9] cursor-pointer"
+                >
+                  <Play size={11} fill="currentColor" />
                 </button>
                 <button
                   disabled={i === 0}

@@ -115,6 +115,27 @@ function emit(op: CollabOp) {
   }
 }
 
+export type CanvasAnimPlayback =
+  | null
+  | {
+      mode: 'elements'
+      elementIds: string[]
+      runId: number
+    }
+  | {
+      mode: 'page'
+      withTransition: boolean
+      runId: number
+    }
+  | {
+      mode: 'all-pages'
+      pageIndex: number
+      startPageIndex: number
+      runId: number
+    }
+
+let nextCanvasAnimRunId = 1
+
 interface EditorState {
   designId: string | null
   designName: string
@@ -142,6 +163,8 @@ interface EditorState {
    *  disagreeing controls (QA finding F3). */
   editingMode: 'editing' | 'viewing'
   previewOpen: boolean
+  /** Direct PowerPoint-style live animation preview directly on the main editor canvas */
+  canvasAnimPlayback: CanvasAnimPlayback
   /** v0.18 (Wave 3): presenter view — fullscreen present + speaker notes */
   presentOpen: boolean
   /** Paket Q: paused presentation state preserved when pressing Esc or switching to Full Editor */
@@ -326,6 +349,11 @@ interface EditorState {
   // canva-2026 chrome
   setEditingMode: (m: 'editing' | 'viewing') => void
   setPreviewOpen: (open: boolean) => void
+  playElementAnimation: (elementIds: string[]) => void
+  playPageAnimation: (opts?: { withTransition?: boolean }) => void
+  playAllPagesAnimation: (startIndex?: number) => void
+  advanceAllPagesAnimation: (nextIndex: number) => void
+  stopCanvasAnimation: () => void
   setPresentOpen: (open: boolean) => void
   pausePresentationToEdit: (snapshot: Omit<PausedPresentationState, 'designId'> & { editPageIndex?: number }) => void
   resumePresentation: () => void
@@ -497,6 +525,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   editingMode: 'editing',
   previewOpen: false,
+  canvasAnimPlayback: null,
   presentOpen: false,
   pausedPresentation: null,
   presenterInkByDesign: {},
@@ -574,6 +603,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       savedAt: Date.now(),
       saving: false,
       previewOpen: false,
+      canvasAnimPlayback: null,
       presentOpen: false,
       // When opening a second file in Split View while presenting another deck,
       // keep the live presentation session intact if it belongs to the standby or previous deck!
@@ -1829,8 +1859,67 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setViewport: (v) => set({ viewport: v }),
 
   setEditingMode: (m) => set({ editingMode: m }),
-  setPreviewOpen: (open) => set({ previewOpen: open }),
-  setPresentOpen: (open) => set({ presentOpen: open }),
+  setPreviewOpen: (open) => set({ previewOpen: open, ...(open ? { canvasAnimPlayback: null } : {}) }),
+  playElementAnimation: (elementIds) => {
+    const clean = elementIds.filter(Boolean)
+    if (!clean.length) return
+    set({
+      canvasAnimPlayback: {
+        mode: 'elements',
+        elementIds: [...clean],
+        runId: nextCanvasAnimRunId++,
+      },
+    })
+  },
+  playPageAnimation: (opts) => {
+    set({
+      canvasAnimPlayback: {
+        mode: 'page',
+        withTransition: opts?.withTransition ?? true,
+        runId: nextCanvasAnimRunId++,
+      },
+    })
+  },
+  playAllPagesAnimation: (startIndex) => {
+    const { pages, currentPage } = get()
+    if (!pages.length) return
+    const idx = Math.max(0, Math.min(startIndex ?? 0, pages.length - 1))
+    set({
+      currentPage: idx,
+      selectedIds: [],
+      pageSelected: false,
+      canvasAnimPlayback: {
+        mode: 'all-pages',
+        pageIndex: idx,
+        startPageIndex: currentPage,
+        runId: nextCanvasAnimRunId++,
+      },
+    })
+  },
+  advanceAllPagesAnimation: (nextIndex) => {
+    const { pages, canvasAnimPlayback } = get()
+    if (!canvasAnimPlayback || canvasAnimPlayback.mode !== 'all-pages') return
+    if (nextIndex < 0 || nextIndex >= pages.length) {
+      set({ canvasAnimPlayback: null })
+      return
+    }
+    set({
+      currentPage: nextIndex,
+      selectedIds: [],
+      pageSelected: false,
+      canvasAnimPlayback: {
+        ...canvasAnimPlayback,
+        pageIndex: nextIndex,
+        runId: nextCanvasAnimRunId++,
+      },
+    })
+  },
+  stopCanvasAnimation: () => {
+    if (get().canvasAnimPlayback !== null) {
+      set({ canvasAnimPlayback: null })
+    }
+  },
+  setPresentOpen: (open) => set({ presentOpen: open, ...(open ? { canvasAnimPlayback: null } : {}) }),
   pausePresentationToEdit: (snapshot) => {
     const { designId, pages, splitView, standbyDoc, zoom } = get()
     if (!designId) {

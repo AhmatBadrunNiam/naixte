@@ -27,7 +27,16 @@ import { computeMeasurementRedlines, computePowerClipImageRect, computePowerClip
 import { CanvasContextMenu, type ContextMenuState } from './context-menu'
 import { CollabOverlay } from './CollabOverlay'
 import { CommentPins } from './CommentPins'
+import { CanvasLiveAnimOverlay } from './CanvasLiveAnimOverlay'
 import { getActiveCollabSession } from '@/hooks/use-collab'
+import {
+  IDENTITY,
+  LOOPING_EMPHASIS_KINDS,
+  animateElementAt,
+  isEmphasis,
+} from '@/lib/animations'
+import { animationBox, applyAnimationState, type AnimationBox } from '@/lib/animation-node'
+import { playSfx } from '@/lib/sfx'
 import { tableGeometry } from '@/lib/v06-geometry'
 import {
   applyStyleToRange,
@@ -185,6 +194,9 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   const setShapePowerClip = useEditorStore((s) => s.setShapePowerClip)
   const setPanel = useEditorStore((s) => s.setPanel)
   const openCrop = useEditorStore((s) => s.openCrop)
+  const canvasAnimPlayback = useEditorStore((s) => s.canvasAnimPlayback)
+  const stopCanvasAnimation = useEditorStore((s) => s.stopCanvasAnimation)
+  const isElementAnimating = isFocusedPane && canvasAnimPlayback?.mode === 'elements'
   const powerClipDragRef = useRef<{ startX: number; startY: number; baseOffX: number; baseOffY: number } | null>(null)
   const pcNodeRef = useRef<Konva.Group | null>(null)
   const pcTrRef = useRef<Konva.Transformer | null>(null)
@@ -660,6 +672,122 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     }
   }, [])
 
+  // ── Direct PowerPoint-style live element animation on the main Konva canvas ──
+  useEffect(() => {
+    if (!isFocusedPane || !canvasAnimPlayback || canvasAnimPlayback.mode !== 'elements') return
+    const layer = layerRef.current
+    if (!layer) return
+    const st = useEditorStore.getState()
+    const livePage = st.pages[st.currentPage]
+    if (!livePage) return
+
+    const idSet = new Set(canvasAnimPlayback.elementIds)
+    const tracked: Array<{
+      el: AnyElement
+      wrapper: Konva.Group
+      box: AnimationBox
+      durationSec: number
+    }> = []
+
+    for (const el of livePage.elements) {
+      if (!idSet.has(el.id) || !el.animation || el.animation.kind === 'none') continue
+      const wrapper = layer.findOne<Konva.Group>(`#edit-anim-${el.id}`)
+      if (!wrapper) continue
+      const box = animationBox(wrapper)
+      // Override delay=0 so clicking/choosing an element previews IMMEDIATELY like PowerPoint
+      const previewEl: AnyElement = {
+        ...el,
+        animation: { ...el.animation, delay: 0 },
+      }
+      const isLoopKind = (LOOPING_EMPHASIS_KINDS as readonly string[]).includes(el.animation.kind)
+      const baseDur = Math.max(0.15, el.animation.duration || 0.7)
+      const durationSec = isLoopKind
+        ? Math.min(2.2, Math.max(1.4, baseDur * 1.4))
+        : el.animation.exit
+          ? baseDur + 0.35
+          : el.animation.loop
+            ? baseDur + 1.3
+            : isEmphasis(el.animation.kind)
+              ? Math.max(0.9, baseDur)
+              : baseDur + 0.2
+      tracked.push({ el: previewEl, wrapper, box, durationSec })
+    }
+
+    if (!tracked.length) {
+      stopCanvasAnimation()
+      return
+    }
+
+    // Play SFX if first targeted element carries one
+    const firstSfx = tracked[0]?.el.animation?.sfxId
+    if (firstSfx) playSfx(firstSfx, 0.7)
+
+    const maxDurationSec = Math.max(...tracked.map((t) => t.durationSec))
+    let rafId = 0
+    let stopped = false
+    const startMs = performance.now()
+
+    const resetWrappers = () => {
+      for (const { wrapper, box } of tracked) {
+        try {
+          applyAnimationState(wrapper, IDENTITY, box)
+          wrapper.setAttrs({
+            x: 0,
+            y: 0,
+            offsetX: 0,
+            offsetY: 0,
+            scaleX: 1,
+            scaleY: 1,
+            skewX: 0,
+            skewY: 0,
+            rotation: 0,
+            opacity: 1,
+            clipX: undefined,
+            clipY: undefined,
+            clipWidth: undefined,
+            clipHeight: undefined,
+          })
+        } catch {
+          /* node destroyed on page switch */
+        }
+      }
+      layer.batchDraw()
+    }
+
+    const tick = (now: number) => {
+      if (stopped) return
+      const elapsedSec = (now - startMs) / 1000
+      if (elapsedSec >= maxDurationSec) {
+        stopped = true
+        resetWrappers()
+        const cur = useEditorStore.getState().canvasAnimPlayback
+        if (cur && cur.runId === canvasAnimPlayback.runId) {
+          stopCanvasAnimation()
+        }
+        return
+      }
+      for (const { el, wrapper, box } of tracked) {
+        const animState = animateElementAt(el, elapsedSec)
+        applyAnimationState(wrapper, animState, box)
+      }
+      layer.batchDraw()
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    // Apply frame 0 immediately so there is zero flash of resting frame
+    for (const { el, wrapper, box } of tracked) {
+      applyAnimationState(wrapper, animateElementAt(el, 0), box)
+    }
+    layer.batchDraw()
+    rafId = window.requestAnimationFrame(tick)
+
+    return () => {
+      stopped = true
+      if (rafId) window.cancelAnimationFrame(rafId)
+      resetWrappers()
+    }
+  }, [isFocusedPane, canvasAnimPlayback, stopCanvasAnimation])
+
   // ── text editing ───────────────────────────────────────────
   const startEditText = useCallback((id: string, cell?: { row: number; col: number }) => {
     ensurePaneFocused()
@@ -940,6 +1068,10 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
 
   const handleStageMouseDown = (e: KonvaEventObject<MouseEvent>) => {
     ensurePaneFocused()
+    // Cancel any live canvas animation immediately so user click/drag is never blocked
+    if (useEditorStore.getState().canvasAnimPlayback) {
+      useEditorStore.getState().stopCanvasAnimation()
+    }
     // Read fresh store state AFTER ensurePaneFocused() swaps Split View panes!
     const liveSt = useEditorStore.getState()
     const liveEditingMode = liveSt.editingMode
@@ -1712,17 +1844,18 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
                 <Line key={i} name="editor-grid" points={[l.x1, l.y1, l.x2, l.y2]} stroke="#B3B6C4" strokeWidth={1 / zoom} listening={false} perfectDrawEnabled={false} />
               ))}
               {page.elements.map((el) => (
-                <ElementNode
-                  key={el.id}
-                  element={el}
-                  interactive={interactive}
-                  registerNode={registerNode}
-                  onDragMoveNode={handleDragMoveNode}
-                  onDragEndNode={handleDragEndNode}
-                  onDoubleClick={startEditText}
-                  hiding={editingTextId === el.id || editingShapeId === el.id}
-                  hideCell={editingCell && editingCell.id === el.id ? { row: editingCell.row, col: editingCell.col } : null}
-                />
+                <Group key={el.id} id={`edit-anim-${el.id}`}>
+                  <ElementNode
+                    element={el}
+                    interactive={interactive}
+                    registerNode={registerNode}
+                    onDragMoveNode={handleDragMoveNode}
+                    onDragEndNode={handleDragEndNode}
+                    onDoubleClick={startEditText}
+                    hiding={editingTextId === el.id || editingShapeId === el.id}
+                    hideCell={editingCell && editingCell.id === el.id ? { row: editingCell.row, col: editingCell.col } : null}
+                  />
+                </Group>
               ))}
               {/* Print margins & bleed guides — above elements so opaque backgrounds never hide them, never exported */}
               {showMargins && pw > 120 && ph > 120 && (
@@ -1777,6 +1910,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
               )}
               <Transformer
                 ref={trRef}
+                visible={!isElementAnimating}
                 keepRatio
                 rotateEnabled
                 flipEnabled
@@ -3089,6 +3223,20 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
             e.target.setSelectionRange(len, len)
           }}
           aria-label="Edit table cell"
+        />
+      )}
+
+      {/* Direct PowerPoint-style live animation preview & full-deck simulation right on the main canvas */}
+      {isFocusedPane && canvasAnimPlayback && (
+        <CanvasLiveAnimOverlay
+          pages={pages}
+          currentPage={currentPage}
+          designWidth={mainWidth}
+          designHeight={mainHeight}
+          panX={pan.x}
+          panY={pan.y}
+          slideWidthPx={pw * zoom}
+          slideHeightPx={ph * zoom}
         />
       )}
     </div>

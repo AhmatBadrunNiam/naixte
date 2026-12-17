@@ -1039,4 +1039,58 @@ describe('Canva parity upgrades', () => {
     useEditorStore.getState().setZoomForPane(1, 0.75)
     expect(useEditorStore.getState().paneZooms).toEqual({ 1: 0.75, 2: 0.75 })
   })
+
+  it('drives PowerPoint-style direct main-canvas animation playback (element-only, page simulation, and all-pages simulation)', () => {
+    const store = useEditorStore.getState()
+    const nowIso = new Date().toISOString()
+    store.loadDesign({
+      id: 'deck-anim',
+      name: 'Direct Anim Deck',
+      width: 1920,
+      height: 1080,
+      readOnly: false,
+      thumbnail: null,
+      source: 'blank',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      pages: [
+        { id: 'a1', background: { type: 'solid', color: '#FFFFFF' }, elements: [createTextElement({ id: 'el-1', text: 'Slide 1' })] },
+        { id: 'a2', background: { type: 'solid', color: '#FFFFFF' }, elements: [createTextElement({ id: 'el-2', text: 'Slide 2' })] },
+        { id: 'a3', background: { type: 'solid', color: '#FFFFFF' }, elements: [createTextElement({ id: 'el-3', text: 'Slide 3' })] },
+      ],
+    })
+
+    expect(useEditorStore.getState().canvasAnimPlayback).toBeNull()
+
+    // 1. Element-only live playback targets ONLY selected element IDs
+    useEditorStore.getState().playElementAnimation(['el-1'])
+    const elemPlay = useEditorStore.getState().canvasAnimPlayback
+    expect(elemPlay?.mode).toBe('elements')
+    if (elemPlay?.mode === 'elements') expect(elemPlay.elementIds).toEqual(['el-1'])
+
+    // 2. View Page Animasi runs current page simulation
+    useEditorStore.getState().playPageAnimation({ withTransition: true })
+    const pagePlay = useEditorStore.getState().canvasAnimPlayback
+    expect(pagePlay?.mode).toBe('page')
+    if (pagePlay?.mode === 'page') expect(pagePlay.withTransition).toBe(true)
+
+    // 3. All-pages simulation starts from Slide 1, advances through deck, and stops past end
+    useEditorStore.getState().setCurrentPage(2)
+    useEditorStore.getState().playAllPagesAnimation(0)
+    expect(useEditorStore.getState().currentPage).toBe(0)
+    expect(useEditorStore.getState().canvasAnimPlayback?.mode).toBe('all-pages')
+
+    useEditorStore.getState().advanceAllPagesAnimation(1)
+    expect(useEditorStore.getState().currentPage).toBe(1)
+    useEditorStore.getState().advanceAllPagesAnimation(2)
+    expect(useEditorStore.getState().currentPage).toBe(2)
+    // Advancing past final slide cleanly terminates simulation
+    useEditorStore.getState().advanceAllPagesAnimation(3)
+    expect(useEditorStore.getState().canvasAnimPlayback).toBeNull()
+
+    // 4. Opening fullscreen preview or stopCanvasAnimation clears active playback
+    useEditorStore.getState().playPageAnimation()
+    useEditorStore.getState().setPreviewOpen(true)
+    expect(useEditorStore.getState().canvasAnimPlayback).toBeNull()
+  })
 })
