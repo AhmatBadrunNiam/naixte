@@ -1,11 +1,15 @@
 param(
-    [string]$Version = '0.23.2',
+    [string]$Version = '',
     [string]$NodeVersion = '22.14.0',
     [string]$PostgresVersion = '17.12-1'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $pkgJson = Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
+    $Version = [string]$pkgJson.version
+}
 $downloads = Join-Path $PSScriptRoot 'downloads'
 $staging = Join-Path $PSScriptRoot 'staging'
 $payload = Join-Path $staging 'payload'
@@ -60,7 +64,7 @@ $launcherPublish = Join-Path $root 'packaging\windows\NaixteLauncher\bin\Release
 if ($LASTEXITCODE -ne 0) { throw "Launcher publish failed with exit code $LASTEXITCODE." }
 
 $msi = Join-Path $root 'NaixteSetup.msi'
-$wxs = Join-Path $root 'packaging\windows\NAIXTE.wxs'
+$wxs = Join-Path $root 'packaging\windows\Naixte.wxs'
 & wix build $wxs -arch x64 -d ProductVersion=$Version -d PublishDir=$launcherPublish -d StandaloneDir=$payload -o $msi
 if ($LASTEXITCODE -ne 0) { throw "MSI build failed with exit code $LASTEXITCODE." }
 

@@ -76,6 +76,34 @@ const buildCommit = (() => {
   catch { return "nogit"; }
 })();
 const buildTime = new Date().toISOString();
+const isWinHost = process.platform === "win32" && !process.env.NETLIFY && !process.env.VERCEL;
+const nonHostSharpExcludes = isWinHost
+  ? [
+      "./node_modules/@img/sharp-darwin-*",
+      "./node_modules/@img/sharp-linux-*",
+      "./node_modules/@img/sharp-linuxmusl-*",
+      "./node_modules/@img/sharp-libvips-darwin-*",
+      "./node_modules/@img/sharp-libvips-linux-*",
+      "./node_modules/@img/sharp-libvips-linuxmusl-*",
+    ]
+  : [
+      "./node_modules/@img/sharp-darwin-*",
+      "./node_modules/@img/sharp-win32-*",
+      "./node_modules/@img/sharp-libvips-darwin-*",
+      "./node_modules/@img/sharp-libvips-win32-*",
+    ];
+const nonHostResvgExcludes = isWinHost
+  ? [
+      "./node_modules/@resvg/resvg-js-darwin-*",
+      "./node_modules/@resvg/resvg-js-linux-*",
+      "./node_modules/@resvg/resvg-js-android-*",
+    ]
+  : [
+      "./node_modules/@resvg/resvg-js-darwin-*",
+      "./node_modules/@resvg/resvg-js-win32-*",
+      "./node_modules/@resvg/resvg-js-android-*",
+    ];
+
 const nextConfig: NextConfig = {
   env: {
     NAIXTE_APP_VERSION: String(pkgVersion),
@@ -149,24 +177,10 @@ const nextConfig: NextConfig = {
       "**/@prisma/client*/runtime/query_engine_bg*",
       "**/@prisma/client*/runtime/query_compiler_bg.{mysql,sqlite,sqlserver,cockroachdb}.*",
     ],
-    "/api/mcp": [
-      // sharp's non-linux binaries never load on any serverless host
-      // (all linux-x64); keeps the standalone lean for every deploy.
-      "./node_modules/@img/sharp-darwin-*",
-      "./node_modules/@img/sharp-win32-*",
-      "./node_modules/@img/sharp-libvips-darwin-*",
-      "./node_modules/@img/sharp-libvips-win32-*",
-    ],
+    "/api/mcp": nonHostSharpExcludes,
     "/api/naixte/**": [
-      // Keep Linux serverless bundles (Netlify 50 MB zip limit) lean by
-      // omitting macOS/Windows native binaries from traced sharp & resvg.
-      "./node_modules/@img/sharp-darwin-*",
-      "./node_modules/@img/sharp-win32-*",
-      "./node_modules/@img/sharp-libvips-darwin-*",
-      "./node_modules/@img/sharp-libvips-win32-*",
-      "./node_modules/@resvg/resvg-js-darwin-*",
-      "./node_modules/@resvg/resvg-js-win32-*",
-      "./node_modules/@resvg/resvg-js-android-*",
+      ...nonHostSharpExcludes,
+      ...nonHostResvgExcludes,
     ],
   },
 };

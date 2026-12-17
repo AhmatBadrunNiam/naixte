@@ -1,13 +1,16 @@
 name: Windows installer
 
 on:
+  push:
+    tags:
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish, for example 0.23.2
+        description: Version to publish, for example 0.31.0
         type: string
         required: true
-        default: "0.23.2"
+        default: "0.31.0"
       node_version:
         description: Node.js runtime version bundled in the installer
         type: string
@@ -30,10 +33,29 @@ jobs:
   windows-installer:
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "tag") {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+          } else {
+            $ver = "${{ inputs.version }}".TrimStart('v')
+          }
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+            $ver = [string]$pkg.version
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "node_version=${{ inputs.node_version || '22.14.0' }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "postgres_version=${{ inputs.postgres_version || '17.12-1' }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - uses: actions/setup-node@v4
         with:
@@ -47,9 +69,9 @@ jobs:
       - name: Build standalone installer
         shell: pwsh
         env:
-          VERSION: ${{ inputs.version }}
-          NODE_VERSION: ${{ inputs.node_version }}
-          POSTGRES_VERSION: ${{ inputs.postgres_version }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          NODE_VERSION: ${{ steps.meta.outputs.node_version }}
+          POSTGRES_VERSION: ${{ steps.meta.outputs.postgres_version }}
         run: >-
           pwsh -NoProfile -File packaging/windows/standalone/build-standalone.ps1
           -Version $env:VERSION
@@ -64,7 +86,7 @@ jobs:
 
   release:
     needs: windows-installer
-    if: inputs.version != ''
+    if: needs.windows-installer.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -77,13 +99,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.windows-installer.outputs.version }}
           SHA: ${{ github.sha }}
         run: |
           printf '%s\n' \
-            "NAIXTE standalone Windows installer." \
+            "NAIXTE standalone Windows desktop installer (v$VERSION)." \
             "" \
-            "The package bundles Node.js, PostgreSQL, the NAIXTE server and the local database setup." \
+            "Bundles Node.js, PostgreSQL 17, sharp, @resvg/resvg-js, NAIXTE standalone server, and local database setup." \
+            "Existing installations auto-update cleanly while preserving local designs in %ProgramData%\NAIXTE." \
             > notes.md
           if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "v$VERSION" --repo "$REPO" --clobber builds/NAIXTE-*/NaixteSetup.msi builds/NAIXTE-*/NaixteSetup.exe

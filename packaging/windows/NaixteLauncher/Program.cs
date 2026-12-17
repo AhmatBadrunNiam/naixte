@@ -119,7 +119,11 @@ internal sealed class MainForm : Form
         try
         {
             EnsureEnvironmentFile();
-            await CheckForUpdateAsync(true);
+            var updating = await CheckForUpdateAsync(true);
+            if (!updating)
+            {
+                await StartNaixteAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -142,9 +146,12 @@ internal sealed class MainForm : Form
             EnsureRuntimeFiles();
             EnsureEnvironmentFile();
 
-            phase = "Starting local PostgreSQL";
-            SetStatus($"{phase} ({elapsed.Elapsed:mm\\:ss})");
-            await EnsurePostgresAsync();
+            if (UsesBundledLocalPostgres())
+            {
+                phase = "Starting local PostgreSQL";
+                SetStatus($"{phase} ({elapsed.Elapsed:mm\\:ss})");
+                await EnsurePostgresAsync();
+            }
 
             phase = "Preparing the local database";
             SetStatus($"{phase} ({elapsed.Elapsed:mm\\:ss})");
@@ -154,7 +161,7 @@ internal sealed class MainForm : Form
             SetStatus($"{phase} ({elapsed.Elapsed:mm\\:ss})");
             await StartApplicationAsync();
             SetStatus($"NAIXTE is running at http://127.0.0.1:{AppPort} ({elapsed.Elapsed:mm\\:ss})");
-            OpenUrl($"http://127.0.0.1:{AppPort}");
+            OpenDesktopAppWindow($"http://127.0.0.1:{AppPort}");
         }
         catch (Exception ex)
         {
@@ -186,7 +193,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task CheckForUpdateAsync(bool automatic)
+    private async Task<bool> CheckForUpdateAsync(bool automatic)
     {
         SetBusy(true, "Checking GitHub for updates...");
         try
@@ -197,27 +204,37 @@ internal sealed class MainForm : Form
             {
                 release = await GetLatestReleaseAsync();
             }
-            catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or TaskCanceledException)
             {
                 githubError = ex.Message;
             }
 
             var rows = BuildUpdateRows(release, githubError);
-            var dialogMessage = rows.Any(update => update.CanUpdate)
+            var hasUpdate = rows.Any(update => update.CanUpdate);
+            // On startup (automatic), stay silent when already up-to-date or offline so launching NAIXTE is instant.
+            if (automatic && !hasUpdate)
+            {
+                SetStatus(githubError is null ? "NAIXTE is up to date." : "Offline mode — starting local NAIXTE.");
+                return false;
+            }
+
+            var dialogMessage = hasUpdate
                 ? "Download and install the latest NAIXTE package?"
                 : "NAIXTE is up to date.";
             using var dialog = new UpdateDialog(rows, dialogMessage);
             if (dialog.ShowDialog(this) == DialogResult.Yes && release?.DownloadUri is not null)
             {
                 await DownloadAndInstallAsync(release);
-                return;
+                return true;
             }
 
             SetStatus("Update check complete.");
+            return false;
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or TaskCanceledException)
         {
             SetStatus(automatic ? "Startup update check skipped: " + ex.Message : "Update check failed: " + ex.Message);
+            return false;
         }
         finally
         {
@@ -513,8 +530,21 @@ internal sealed class MainForm : Form
         }
 
         var password = GetEnvironmentValue("POSTGRES_PASSWORD", "", lines);
-        SetEnvironmentLine(lines, "DATABASE_URL", $"postgresql://naixte:{password}@127.0.0.1:{PostgresPort}/naixte");
+        var existingDbUrl = GetEnvironmentValue("DATABASE_URL", "", lines);
+        // Preserve custom external DATABASE_URL (e.g. Supabase) if configured by the user.
+        if (string.IsNullOrWhiteSpace(existingDbUrl))
+        {
+            SetEnvironmentLine(lines, "DATABASE_URL", $"postgresql://naixte:{password}@127.0.0.1:{PostgresPort}/naixte");
+        }
         File.WriteAllLines(EnvPath, lines);
+    }
+
+    private bool UsesBundledLocalPostgres()
+    {
+        var dbUrl = GetEnvironmentValue("DATABASE_URL", "");
+        if (string.IsNullOrWhiteSpace(dbUrl)) return true;
+        return dbUrl.Contains($"127.0.0.1:{PostgresPort}", StringComparison.OrdinalIgnoreCase)
+            || dbUrl.Contains($"localhost:{PostgresPort}", StringComparison.OrdinalIgnoreCase);
     }
 
     private Dictionary<string, string> LoadEnvironment()
@@ -580,7 +610,7 @@ internal sealed class MainForm : Form
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("NaixteLauncher/0.23.2");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("NaixteLauncher/0.31.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -588,12 +618,46 @@ internal sealed class MainForm : Form
     private static Version GetCurrentVersion()
     {
         var version = Assembly.GetEntryAssembly()?.GetName().Version;
-        return version is null ? new Version(0, 23, 2) : new Version(version.Major, version.Minor, Math.Max(version.Build, 0));
+        return version is null ? new Version(0, 31, 0) : new Version(version.Major, version.Minor, Math.Max(version.Build, 0));
     }
 
     private static void OpenUrl(string url)
     {
         Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+    }
+
+    private static void OpenDesktopAppWindow(string url)
+    {
+        // Launch NAIXTE in a clean frameless Windows app window via Edge or Chrome (preinstalled on Windows 10/11).
+        var candidates = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
+        };
+
+        foreach (var browser in candidates)
+        {
+            if (!File.Exists(browser)) continue;
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = browser,
+                    UseShellExecute = false,
+                };
+                psi.ArgumentList.Add($"--app={url}");
+                psi.ArgumentList.Add("--window-size=1440,900");
+                Process.Start(psi);
+                return;
+            }
+            catch
+            {
+                // Fall through to next candidate / default browser
+            }
+        }
+        OpenUrl(url);
     }
 
     private static void TryDelete(string path)

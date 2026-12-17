@@ -88,7 +88,7 @@ try {
         }
     }
 
-    foreach ($package in @('c12', 'deepmerge-ts', 'effect', 'empathic', '@prisma/adapter-pg')) {
+    foreach ($package in @('c12', 'deepmerge-ts', 'effect', 'empathic', '@prisma/adapter-pg', 'sharp', '@resvg/resvg-js')) {
         Copy-DependencyTree $package
     }
     Copy-Tree (Join-Path $SourceDir '.next\static') (Join-Path $appDir '.next\static')
@@ -97,6 +97,10 @@ try {
     Copy-Tree (Join-Path $SourceDir 'src') (Join-Path $appDir 'src')
     New-Item -ItemType Directory -Force -Path (Join-Path $appDir 'scripts') | Out-Null
     Copy-Item (Join-Path $SourceDir 'scripts\db-setup.mjs') (Join-Path $appDir 'scripts\db-setup.mjs') -Force
+    $pdfExtractScript = Join-Path $SourceDir 'scripts\naixte_pdf_extract.py'
+    if (Test-Path $pdfExtractScript) {
+        Copy-Item $pdfExtractScript (Join-Path $appDir 'scripts\naixte_pdf_extract.py') -Force
+    }
     Copy-Item (Join-Path $SourceDir 'package.json') (Join-Path $appDir 'package.json') -Force
     Copy-Item (Join-Path $SourceDir 'tsconfig.json') (Join-Path $appDir 'tsconfig.json') -Force
 
