@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,8 @@ import { createPage, createTextElement, type DesignRecord } from '@/lib/types'
 import { useEditorStore } from '@/store/editor-store'
 
 const execFileAsync = promisify(execFile)
+const PY_BIN = process.platform === 'win32' ? 'python' : 'python3'
+const HAS_PYMUPDF = spawnSync(PY_BIN, ['-c', 'import fitz'], { stdio: 'ignore' }).status === 0
 
 function makeDoc(id: string, name: string, pageCount: number): DesignRecord {
   const now = new Date().toISOString()
@@ -155,9 +157,9 @@ describe('Paket S — Equal Multi-Window Slot Swap, Uninterrupted Presenter & Ed
     expect(afterNav.selectedIds).toEqual([el.id])
   })
 
-  it('extracts editable text boxes & vector shapes from PDF using scripts/naixte_pdf_extract.py', async () => {
+  it.skipIf(!HAS_PYMUPDF)('extracts editable text boxes & vector shapes from PDF using scripts/naixte_pdf_extract.py', async () => {
     const pdfPath = join(tmpdir(), `naixte-test-${Date.now()}.pdf`)
-    const pyBin = process.platform === 'win32' ? 'python' : 'python3'
+    const pyBin = PY_BIN
     try {
       await execFileAsync(pyBin, [
         '-c',

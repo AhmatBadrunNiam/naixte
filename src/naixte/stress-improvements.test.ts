@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { unlink } from 'node:fs/promises'
@@ -10,11 +10,13 @@ import { autoFixSlidePage } from './slide-inspector'
 import { buildNaixteTools } from './mcp/tools'
 
 const execFileAsync = promisify(execFile)
+const PY_BIN = process.platform === 'win32' ? 'python' : 'python3'
+const HAS_PYMUPDF = spawnSync(PY_BIN, ['-c', 'import fitz'], { stdio: 'ignore' }).status === 0
 
 describe('Website & PDF Stress Improvements', () => {
-  it('stress-tests PDF extraction on heavy outlined-glyph PDFs (>1,000 paths) without black glyph blocks or truncation', async () => {
+  it.skipIf(!HAS_PYMUPDF)('stress-tests PDF extraction on heavy outlined-glyph PDFs (>1,000 paths) without black glyph blocks or truncation', async () => {
     const pdfPath = join(tmpdir(), `naixte-stress-${Date.now()}.pdf`)
-    const pyBin = process.platform === 'win32' ? 'python' : 'python3'
+    const pyBin = PY_BIN
 
     try {
       await execFileAsync(pyBin, [
