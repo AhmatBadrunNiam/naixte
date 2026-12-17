@@ -6,7 +6,7 @@ import { readAnonToken, newAnonToken, anonKeyHash, setAnonCookie } from '@/lib/a
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { withLogging } from '@/lib/observability'
-import { extractPdfBuffer, MAX_PDF_IMPORT_BYTES } from '@/naixte/pdf-import'
+import { extractPdfBuffer, MAX_PDF_IMPORT_BYTES, PdfExtractorUnavailableError } from '@/naixte/pdf-import'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -75,6 +75,12 @@ async function __naixte_import_pdf_post(req: NextRequest) {
     if (token) setAnonCookie(res, token)
     return res
   } catch (err) {
+    if (err instanceof PdfExtractorUnavailableError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 503 }
+      )
+    }
     console.error('POST /api/naixte/import-pdf failed:', err)
     return NextResponse.json(
       { error: 'Gagal mengonversi PDF menjadi dokumen editable.' },

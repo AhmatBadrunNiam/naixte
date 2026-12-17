@@ -42,12 +42,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PKG = json.loads((ROOT / "package.json").read_text())
+PKG = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
 
 
 def load_jsonc(path: Path):
     """bun.lock is JSONC: // comments and trailing commas are legal."""
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     # strip // comments (bun.lock contains none today, but be safe)
     text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
     # strip trailing commas before } or ]
@@ -147,7 +147,8 @@ def main() -> int:
                     )
 
     # ── 3. cross-lockfile pins ───────────────────────────────────
-    npm_lock = json.loads((ROOT / "package-lock.json").read_text())
+    npm_lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    bun_text = (ROOT / "bun.lock").read_text(encoding="utf-8")
     for section in ("dependencies", "devDependencies"):
         for name, spec in PKG.get(section, {}).items():
             npm_v = (
@@ -157,7 +158,7 @@ def main() -> int:
             )
             m = re.search(
                 rf'^\s*"{re.escape(name)}": \["{re.escape(name)}@([^"]+)"',
-                (ROOT / "bun.lock").read_text(),
+                bun_text,
                 flags=re.M,
             )
             bun_v = m.group(1) if m else None

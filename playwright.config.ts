@@ -28,7 +28,7 @@ export default defineConfig({
   webServer: process.env.BASE_URL
     ? undefined
     : {
-        command: 'npm run dev',
+        command: 'npx next dev -p 3000',
         url: 'http://localhost:3000',
         timeout: 180_000,
         reuseExistingServer: true,

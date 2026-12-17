@@ -627,37 +627,39 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // server copy immediately and swaps when the local state is newer.
     if (!d.readOnly && typeof indexedDB !== 'undefined') {
       void (async () => {
-        const { getDoc, getQueue, decideRestore, purge } = await import('@/lib/collab/offline-store')
-        const [doc, queue] = await Promise.all([getDoc(d.id), getQueue(d.id)])
-        const decision = decideRestore(doc, d.updatedAt, queue.length)
-        if (!decision.restore) {
-          // server copy is authoritative — drop the stale local mirror
-          // (queue empty by the decision rule; nothing unsynced to keep)
-          if (doc || queue.length) void purge(d.id)
-          return
-        }
-        if (doc && Array.isArray(doc.pages) && doc.pages.length) {
-          const s = get()
-          // Never clobber active edits or undo history the user already made after loadDesign()
-          if (s.designId !== d.id || s.past.length > 0 || s.dirty || s.version > 0) return
-          set({
-            designName: doc.name || s.designName,
-            width: doc.width || s.width,
-            height: doc.height || s.height,
-            pages: doc.pages,
-            past: [],
-            future: [],
-            selectedIds: [],
-            pageSelected: false,
-            dirty: true,
-            baseUpdatedAt: doc.baseUpdatedAt ?? s.baseUpdatedAt,
-            offlineRestored: true,
-          })
-          try {
-            localStorage.setItem(`naixte-seq-${d.id}`, String(doc.seq || 0))
-          } catch {
-            /* keep the seeded cursor */
+        try {
+          const { getDoc, getQueue, decideRestore, purge } = await import('@/lib/collab/offline-store')
+          const [doc, queue] = await Promise.all([getDoc(d.id), getQueue(d.id)])
+          const decision = decideRestore(doc, d.updatedAt, queue.length)
+          if (!decision.restore) {
+            if (doc || queue.length) void purge(d.id).catch(() => {})
+            return
           }
+          if (doc && Array.isArray(doc.pages) && doc.pages.length) {
+            const s = get()
+            // Never clobber active edits or undo history the user already made after loadDesign()
+            if (s.designId !== d.id || s.past.length > 0 || s.dirty || s.version > 0) return
+            set({
+              designName: doc.name || s.designName,
+              width: doc.width || s.width,
+              height: doc.height || s.height,
+              pages: doc.pages,
+              past: [],
+              future: [],
+              selectedIds: [],
+              pageSelected: false,
+              dirty: true,
+              baseUpdatedAt: doc.baseUpdatedAt ?? s.baseUpdatedAt,
+              offlineRestored: true,
+            })
+            try {
+              localStorage.setItem(`naixte-seq-${d.id}`, String(doc.seq || 0))
+            } catch {
+              /* keep the seeded cursor */
+            }
+          }
+        } catch {
+          /* IndexedDB blocked/unavailable — keep authoritative server copy */
         }
       })()
     }
@@ -667,6 +669,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     fetch(`/api/designs/${d.id}/versions`)
       .then((r) => (r.ok ? r.json() : []))
       .then((list: unknown) => {
+        if (get().designId !== d.id) return
         if (Array.isArray(list) && list.length) {
           set({
             versions: list.map((v: Record<string, unknown>) => ({
@@ -2989,7 +2992,27 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   // ── v0.5: collaboration runtime state ─────────
-  setCollaborators: (list) => set({ collaborators: list }),
+  setCollaborators: (list) => {
+    const prev = get().collaborators
+    if (prev.length === 0 && list.length === 0) return
+    if (
+      prev.length === list.length &&
+      prev.every((p, i) => {
+        const n = list[i]
+        return (
+          p.id === n.id &&
+          p.name === n.name &&
+          p.color === n.color &&
+          p.cursor?.page === n.cursor?.page &&
+          p.cursor?.x === n.cursor?.x &&
+          p.cursor?.y === n.cursor?.y
+        )
+      })
+    ) {
+      return
+    }
+    set({ collaborators: list })
+  },
   setCollabStatus: (s) => set({ collabStatus: s }),
   setBaseUpdatedAt: (t) => set({ baseUpdatedAt: t }),
   applyRemoteOp: (event) => {
@@ -3202,6 +3225,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         return // unknown op — ignore (forward/backward compatibility)
     }
 
+    // Skip no-op LWW updates so unchanged remote ops don't bump version or trigger autosave
+    if (next === pages) return
     const currentPage = Math.min(get().currentPage, next.length - 1)
     const survivingIds = new Set((next[currentPage]?.elements ?? []).map((e) => e.id))
     const keptSelected = get().selectedIds.filter((id) => survivingIds.has(id))
@@ -3225,7 +3250,8 @@ export function currentPageData(s: Pick<EditorState, 'pages' | 'currentPage'>): 
 }
 
 export function selectedElements(s: Pick<EditorState, 'pages' | 'currentPage' | 'selectedIds'>): AnyElement[] {
-  return currentPageData(s).elements.filter((e) => s.selectedIds.includes(e.id))
+  const cur = currentPageData(s)
+  return cur ? cur.elements.filter((e) => s.selectedIds.includes(e.id)) : []
 }
 
 // ── v0.3.1: version persistence (localStorage, per design) ──

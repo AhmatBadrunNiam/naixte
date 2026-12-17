@@ -77,10 +77,12 @@ async function __naixte_post(req: NextRequest) {
     const ownerId = user?.id ?? null
     const anonKey = user ? null : anonKeyHash(token)
 
-    // lazy GC: abandoned (never finalized) uploads die after 24 h
-    await db.media
-      .deleteMany({ where: { finalizedAt: null, createdAt: { lt: new Date(Date.now() - 86_400_000) } } })
-      .catch(() => { /* GC is best-effort */ })
+    // lazy GC: run probabilistically in background so uploads aren't blocked by table cleanup
+    if (Math.random() < 0.05) {
+      void db.media
+        .deleteMany({ where: { finalizedAt: null, createdAt: { lt: new Date(Date.now() - 86_400_000) } } })
+        .catch(() => { /* GC is best-effort */ })
+    }
 
     // v0.14 (D1): quota — the attribution's kept-library bytes + this
     // upload must fit. In-flight (not yet finalized) rows count too, so

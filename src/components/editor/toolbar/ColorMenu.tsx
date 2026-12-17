@@ -48,10 +48,12 @@ export function ColorMenu({
   const [swapOffer, setSwapOffer] = useState<{ from: string; to: string } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const brand = useEditorStore((s) => s.brand)
-  const pages = useEditorStore((s) => s.pages)
   const replaceColorEverywhere = useEditorStore((s) => s.replaceColorEverywhere)
 
-  const docColors = useMemo(() => (open ? extractDocumentColors(pages).slice(0, 14) : []), [open, pages])
+  const docColors = useMemo(
+    () => (open ? extractDocumentColors(useEditorStore.getState().pages).slice(0, 14) : []),
+    [open]
+  )
 
   // prop → state mirror, done during render instead of in an effect
   // (react-hooks/set-state-in-effect): when the incoming value changes,

@@ -206,9 +206,10 @@ export default function Editor() {
     }
   }, [])
 
-  // ── v0.17 (Wave 2): on-demand webfonts ─────────────────────
+  // ── v0.17 (Wave 2): on-demand webfonts (debounced so live drags/typing don't scan 40+ slides per frame) ──
   useEffect(() => {
-    ensureDocumentFonts(cropPages)
+    const timer = window.setTimeout(() => ensureDocumentFonts(cropPages), 350)
+    return () => window.clearTimeout(timer)
   }, [cropPages])
 
   // Keep distinct Split target document loaded in standbyDoc so BOTH CanvasStages stay live
@@ -299,7 +300,7 @@ export default function Editor() {
         useEditorStore.getState().setBrand({ ...DEFAULT_BRAND, ...(JSON.parse(saved) as Partial<BrandKit>) })
       }
     } catch { /* ignore */ }
-    fetch('/api/brand-kits', { cache: 'no-store' })
+    fetch('/api/brand-kits?summary=1', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((b: { kits?: Array<Partial<BrandKit>> } | null) => {
         if (!active || !b?.kits?.length) return
@@ -635,7 +636,7 @@ export default function Editor() {
       // Alt+Shift+L toggles Lock without hijacking browser address bar (Ctrl+L)
       if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyL' || e.key.toLowerCase() === 'l') && canMutate && state.selectedIds.length) {
         e.preventDefault()
-        const hasLocked = curPage.elements.some((el) => state.selectedIds.includes(el.id) && el.locked)
+        const hasLocked = (curPage?.elements ?? []).some((el) => state.selectedIds.includes(el.id) && el.locked)
         state.setLock(state.selectedIds, !hasLocked)
         return
       }
@@ -727,7 +728,7 @@ export default function Editor() {
       if (mod && e.key.toLowerCase() === 'l') {
         e.preventDefault()
         if (canMutate && state.selectedIds.length) {
-          const hasLocked = curPage.elements.some((el) => state.selectedIds.includes(el.id) && el.locked)
+          const hasLocked = (curPage?.elements ?? []).some((el) => state.selectedIds.includes(el.id) && el.locked)
           state.setLock(state.selectedIds, !hasLocked)
         }
         return
@@ -753,7 +754,7 @@ export default function Editor() {
         const step = e.shiftKey ? 10 : 1
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
-        const movable = curPage.elements.filter((el) => state.selectedIds.includes(el.id) && !el.locked)
+        const movable = (curPage?.elements ?? []).filter((el) => state.selectedIds.includes(el.id) && !el.locked)
         if (!movable.length) return
         if (!e.repeat) state.pushHistory()
         for (const el of movable) {
@@ -801,14 +802,18 @@ export default function Editor() {
       if (img) {
         e.preventDefault()
         void (async () => {
-          const file = await fileFromClipboard(img)
-          const { uploadImageToLibrary, addImageFromFile, addImageFromSrc } = await import('@/components/editor/add-element')
           try {
-            const { src, w, h } = await uploadImageToLibrary(file)
-            addImageFromSrc(src, w, h)
+            const file = await fileFromClipboard(img)
+            const { uploadImageToLibrary, addImageFromFile, addImageFromSrc } = await import('@/components/editor/add-element')
+            try {
+              const { src, w, h } = await uploadImageToLibrary(file)
+              addImageFromSrc(src, w, h)
+            } catch {
+              // library rail failed (quota/offline) → document embed
+              await addImageFromFile(file).catch(() => undefined)
+            }
           } catch {
-            // library rail failed (quota/offline) → document embed
-            await addImageFromFile(file).catch(() => undefined)
+            toast({ title: 'Gagal menempel gambar dari clipboard', variant: 'destructive' })
           }
         })()
         return
@@ -853,16 +858,17 @@ export default function Editor() {
         toast({ title: st.readOnly ? 'View-only mode' : 'Page is locked', variant: 'destructive' })
         return
       }
-      const { addImageFromFile, fillFrameAt, readImageFile, inferMediaKind } = await import('./add-element')
-      const images = Array.from(files).filter((f) => inferMediaKind(f) === 'image')
-      if (!images.length) return
-      const { canvasBridge } = await import('./canvas/canvas-bridge')
-      let ok = 0
-      let filled = 0
-      let failed = 0
-      for (const file of images) {
-        try {
-          const { src, w, h } = await readImageFile(file)
+      try {
+        const { addImageFromFile, fillFrameAt, readImageFile, inferMediaKind } = await import('./add-element')
+        const images = Array.from(files).filter((f) => inferMediaKind(f) === 'image')
+        if (!images.length) return
+        const { canvasBridge } = await import('./canvas/canvas-bridge')
+        let ok = 0
+        let filled = 0
+        let failed = 0
+        for (const file of images) {
+          try {
+            const { src, w, h } = await readImageFile(file)
           // CorelDRAW PowerClip: if a shape is in PowerClip mode, drop fills it directly
           const pcId = useEditorStore.getState().powerClipShapeId
           if (pcId) {
@@ -896,9 +902,12 @@ export default function Editor() {
           failed += 1
         }
       }
-      if (filled) toast({ title: `Frame filled with ${filled} image${filled > 1 ? 's' : ''}` })
-      else if (ok) toast({ title: `${ok} image${ok > 1 ? 's' : ''} added` })
-      else if (failed) toast({ title: 'Could not add dropped image', variant: 'destructive' })
+        if (filled) toast({ title: `Frame filled with ${filled} image${filled > 1 ? 's' : ''}` })
+        else if (ok) toast({ title: `${ok} image${ok > 1 ? 's' : ''} added` })
+        else if (failed) toast({ title: 'Could not add dropped image', variant: 'destructive' })
+      } catch {
+        toast({ title: 'Could not add dropped image', variant: 'destructive' })
+      }
     }
     window.addEventListener('dragover', onDragOver)
     window.addEventListener('drop', onDrop)

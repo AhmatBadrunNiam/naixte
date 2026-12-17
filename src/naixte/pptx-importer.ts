@@ -61,9 +61,9 @@ function unzipBuffer(buf: Buffer): Map<string, Buffer> {
       entries.set(name, Buffer.from(slice))
     } else if (compression === 8) {
       try {
-        entries.set(name, inflateRawSync(slice))
+        entries.set(name, inflateRawSync(slice, { maxOutputLength: 16 * 1024 * 1024 }))
       } catch {
-        // skip corrupted compressed entry
+        // skip corrupted or oversized compressed entry
       }
     }
   }

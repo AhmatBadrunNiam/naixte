@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@/generated/prisma/client'
 import { db } from '@/lib/db'
-import { resolveDesignAccess, NOT_YOUR_DESIGN } from '@/lib/auth/design-guard'
+import { resolveDesignAccess, resolveDesignMeta, NOT_YOUR_DESIGN } from '@/lib/auth/design-guard'
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { mergePages } from '@/lib/collab/merge'
 import type { PageData } from '@/lib/types'
 import { withLogging } from '@/lib/observability'
-import { getSessionUser } from '@/lib/auth/session'
 import { anonHashFrom } from '@/lib/auth/anon'
 import { recordActive } from '@/lib/admin/traffic'
 import { getSettings } from '@/lib/admin/config'
 import { getDesignProvenance, saveDesignProvenance, revalidateDesignProvenance } from '@/lib/design-provenance'
+
+const MAX_THUMBNAIL_CHARS = 350_000
 
 // Normalise incoming pages payload (accepts object or legacy JSON string)
 // into a value suitable for the Postgres jsonb column.
@@ -39,20 +40,14 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ id
     const access = await resolveDesignAccess(req, id)
     if (!access) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     const design = access.design
-    // v0.16 (A1): opening the editor counts as daily activity
-    void recordActive((await getSessionUser(req))?.id ?? anonHashFrom(req))
-    const maxEvent = await db.designEvent
-      .aggregate({ where: { designId: id }, _max: { id: true } })
-      .catch(() => null)
-    // v0.32 (Unified NAIXTE AI): the stored brief contract (provenance)
-    // rides the design load so the editor — and the chat agent through
-    // it — knows the requirements an applied autonomous generation was
-    // verified against. Null when the design has no AI provenance.
-    // v0.32.1 (review P0): the ORIGINAL PROMPT is private — it ships
-    // only to callers who may edit this design; link viewers get the
-    // shareable contract (brief + verification state), never the
-    // prompt that produced it.
-    const aiProvenance = await getDesignProvenance(id, { includePrompt: access.canEdit }).catch(() => null)
+    const [maxEvent, aiProvenance] = await Promise.all([
+      db.designEvent
+        .aggregate({ where: { designId: id }, _max: { id: true } })
+        .catch(() => null),
+      getDesignProvenance(id, { includePrompt: access.canEdit }).catch(() => null),
+    ])
+    // v0.16 (A1): opening the editor counts as daily activity (reuse resolved user)
+    void recordActive(access.user?.id ?? anonHashFrom(req))
     return NextResponse.json({
       ...design,
       pages: design.pages ?? [],
@@ -83,47 +78,53 @@ async function __naixte_put(req: NextRequest, { params }: { params: Promise<{ id
   if (!limit.ok) return rateLimitResponse(limit)
   try {
     const { id } = await params
-    const access = await resolveDesignAccess(req, id)
+    const access = await resolveDesignMeta(req, id)
     if (!access) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (!access.canEdit) return NextResponse.json(NOT_YOUR_DESIGN, { status: 403 })
 
-    // v0.16 (A1): anonymous saves are refused when the console disables
-    // anonymous editing (the ownerless commons included). The session is
-    // only resolved on the disabled path — the default path costs one
-    // cached config read and nothing else.
-    if (!(await getSettings()).anonymousEditing && !(await getSessionUser(req))) {
+    // v0.16 (A1): reuse access.user instead of a duplicate getSessionUser roundtrip
+    if (!access.user && !(await getSettings()).anonymousEditing) {
       return NextResponse.json(
         { error: 'Anonymous editing is disabled on this instance. Sign in to save changes.', code: 'ANON_DISABLED' },
         { status: 403 }
       )
     }
 
-    const body = await req.json()
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    }
     const data: Record<string, unknown> = {}
     if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 120)
     if (body.pages !== undefined) data.pages = toPages(body.pages)
-    if (body.thumbnail !== undefined) data.thumbnail = typeof body.thumbnail === 'string' ? body.thumbnail : null
+    if (body.thumbnail !== undefined) {
+      if (typeof body.thumbnail === 'string') {
+        if (body.thumbnail.length <= MAX_THUMBNAIL_CHARS && body.thumbnail.startsWith('data:image/')) {
+          data.thumbnail = body.thumbnail
+        }
+      } else {
+        data.thumbnail = null
+      }
+    }
 
     // ── v0.10 divergence check ──────────────────────────────────
     const baseUpdatedAt =
       typeof body.baseUpdatedAt === 'string' && body.baseUpdatedAt ? body.baseUpdatedAt : null
     let mergedPages: PageData[] | null = null
     if (baseUpdatedAt && data.pages !== undefined) {
-      const current = await db.design.findUnique({
-        where: { id },
-        select: { updatedAt: true, pages: true },
-      })
-      // normalize both timestamps to ms-precision ISO for comparison —
-      // Prisma returns Date; the client received it via JSON (ISO string)
-      const serverIso = current ? new Date(current.updatedAt).toISOString() : null
+      const serverIso = new Date(access.design.updatedAt).toISOString()
       let baseIso: string | null = null
       try {
         baseIso = new Date(baseUpdatedAt).toISOString()
       } catch {
         baseIso = null
       }
+      // Only fetch the server's full `pages` JSONB when timestamps actually diverge
       if (serverIso && baseIso && serverIso !== baseIso) {
-        // divergent — merge their pages into ours by stamp
+        const current = await db.design.findUnique({
+          where: { id },
+          select: { pages: true },
+        })
         const ours = asPages(current?.pages)
         const theirs = asPages(data.pages)
         mergedPages = mergePages(ours, theirs)
@@ -131,23 +132,18 @@ async function __naixte_put(req: NextRequest, { params }: { params: Promise<{ id
       }
     }
 
-    const design = await db.design.update({ where: { id }, data })
+    const design = await db.design.update({
+      where: { id },
+      data,
+      select: { id: true, name: true, width: true, height: true, updatedAt: true },
+    })
 
-    // ── v0.32.1 (Unified NAIXTE AI, review P1): provenance persistence
-    // rides the design save itself ─────────────────────────────────
-    // The apply flow marks the store's pending contract; the FIRST
-    // save that lands those pages persists it — normalized in
-    // 'reject' mode (over-limit briefs are REFUSED with a reason,
-    // never stored weakened) and verified SERVER-SIDE against the
-    // final saved pages (post-merge). Every LATER save re-validates
-    // the stored brief and keeps the verdict true to the document,
-    // so `verified` is proof bound to the saved version, not a
-    // client's claim.
     let provenanceExtra: Record<string, unknown> = {}
     try {
       const pending = (body as { aiProvenance?: { prompt?: unknown; outcome?: unknown; brief?: unknown } }).aiProvenance
-      const finalPages = asPages(design.pages)
+      const finalPages = mergedPages ?? (data.pages !== undefined ? asPages(data.pages) : null)
       if (pending && typeof pending === 'object' && (pending.brief !== undefined || pending.outcome !== undefined)) {
+        const pagesForProv = finalPages ?? asPages((await db.design.findUnique({ where: { id }, select: { pages: true } }))?.pages)
         const result = await saveDesignProvenance(
           id,
           {
@@ -155,13 +151,13 @@ async function __naixte_put(req: NextRequest, { params }: { params: Promise<{ id
             outcome: typeof pending.outcome === 'string' ? pending.outcome : undefined,
             brief: pending.brief,
           },
-          { pages: finalPages, width: design.width, height: design.height },
+          { pages: pagesForProv, width: design.width, height: design.height },
         )
         provenanceExtra =
           result.status === 'stored'
             ? { aiProvenance: result.payload }
             : { aiProvenanceRejected: result.reason }
-      } else if (body.pages !== undefined) {
+      } else if (finalPages !== null) {
         // plain content save — keep the stored verdict honest
         const revalidated = await revalidateDesignProvenance(id, {
           pages: finalPages,
@@ -199,7 +195,7 @@ async function __naixte_delete(req: NextRequest, { params }: { params: Promise<{
   if (!limit.ok) return rateLimitResponse(limit)
   try {
     const { id } = await params
-    const access = await resolveDesignAccess(req, id)
+    const access = await resolveDesignMeta(req, id)
     if (!access) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (!access.canEdit) return NextResponse.json(NOT_YOUR_DESIGN, { status: 403 })
 

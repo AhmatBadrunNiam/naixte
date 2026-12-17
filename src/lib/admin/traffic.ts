@@ -74,6 +74,95 @@ export async function recordTraffic(name: string, method: string, status: number
   }
 }
 
+// ── Batched traffic buffer (eliminates per-request pooler write storm) ──
+interface TrafficBucket {
+  day: Date
+  route: string
+  method: string
+  status: number
+  hits: number
+}
+
+const TRAFFIC_FLUSH_MS = 15_000
+const TRAFFIC_MAX_BUCKETS = 40
+const trafficBuffer = new Map<string, TrafficBucket>()
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+let flushing = false
+
+export async function flushTrafficBuffer(): Promise<void> {
+  if (flushing || trafficBuffer.size === 0) return
+  flushing = true
+  const batch = Array.from(trafficBuffer.values())
+  trafficBuffer.clear()
+  if (flushTimer) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  try {
+    const { db } = await import('@/lib/db')
+    for (const item of batch) {
+      await db.trafficStat.upsert({
+        where: {
+          day_route_method_status: {
+            day: item.day,
+            route: item.route,
+            method: item.method,
+            status: item.status,
+          },
+        },
+        create: {
+          day: item.day,
+          route: item.route,
+          method: item.method,
+          status: item.status,
+          hits: item.hits,
+        },
+        update: { hits: { increment: item.hits } },
+      })
+    }
+    if (Math.random() < 0.05) {
+      const day = utcDay()
+      const cutoff = new Date(day.getTime() - TRAFFIC_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+      await db.trafficStat.deleteMany({ where: { day: { lt: cutoff } } })
+    }
+  } catch {
+    /* accounting must never break the request */
+  } finally {
+    flushing = false
+  }
+}
+
+/**
+ * Low-overhead buffered wrapper used by withLogging so high-frequency routes
+ * (presence, comments, media, SSE) never saturate a small Postgres pool with
+ * per-request upserts.
+ */
+export function recordTrafficBatched(name: string, method: string, status: number): void {
+  if (!trafficRecordingEnabled()) return
+  const { route, method: m } = parseRouteName(name, method)
+  const day = utcDay()
+  const cleanRoute = route.slice(0, ROUTE_MAX)
+  const cleanMethod = m.slice(0, 10)
+  const key = `${day.getTime()}|${cleanMethod}|${status}|${cleanRoute}`
+  const existing = trafficBuffer.get(key)
+  if (existing) {
+    existing.hits += 1
+  } else {
+    trafficBuffer.set(key, { day, route: cleanRoute, method: cleanMethod, status, hits: 1 })
+  }
+  if (trafficBuffer.size >= TRAFFIC_MAX_BUCKETS) {
+    void flushTrafficBuffer()
+  } else if (!flushTimer) {
+    flushTimer = setTimeout(() => {
+      flushTimer = null
+      void flushTrafficBuffer()
+    }, TRAFFIC_FLUSH_MS)
+    if (typeof flushTimer === 'object' && 'unref' in flushTimer && typeof flushTimer.unref === 'function') {
+      flushTimer.unref()
+    }
+  }
+}
+
 /**
  * Record a daily-active actor (a userId or the pre-hashed anon key).
  * Null actors (no session, no anon cookie yet) are a no-op.

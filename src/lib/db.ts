@@ -24,7 +24,7 @@ const globalForPrisma = globalThis as unknown as {
 function resolvePoolMax(): number {
   const fromEnv = Number(process.env.DATABASE_POOL_MAX)
   if (Number.isFinite(fromEnv) && fromEnv >= 1 && fromEnv <= 20) return Math.floor(fromEnv)
-  const isServerless = Boolean(process.env.VERCEL || process.env.CLOUDFLARE || process.env.AWS_LAMBDA_FUNCTION_NAME)
+  const isServerless = Boolean(process.env.VERCEL || process.env.CLOUDFLARE || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY)
   return isServerless ? 1 : 5
 }
 

@@ -416,23 +416,21 @@ export async function inlineServerMediaForPages(pages: PageData[]): Promise<Page
   if (!ids.size) return pages
 
   const dataMap = new Map<string, string>()
-  await Promise.all(
-    [...ids].map(async (id) => {
-      try {
-        const rows = await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
-          `SELECT mime, bytes FROM "Media" WHERE id = $1 LIMIT 1`,
-          id
-        )
-        const asset = rows[0]
-        if (asset?.bytes && asset.bytes.length <= 12 * 1024 * 1024) {
-          const mime = asset.mime || 'image/png'
-          dataMap.set(`/api/media/${id}`, `data:${mime};base64,${Buffer.from(asset.bytes).toString('base64')}`)
-        }
-      } catch {
-        /* keep relative url */
+  try {
+    const idList = [...ids]
+    const rows = await db.$queryRawUnsafe<{ id: string; mime: string; bytes: Buffer }[]>(
+      `SELECT id, mime, bytes FROM "Media" WHERE id = ANY($1::text[])`,
+      idList
+    )
+    for (const asset of rows) {
+      if (asset?.bytes && asset.bytes.length <= 12 * 1024 * 1024) {
+        const mime = asset.mime || 'image/png'
+        dataMap.set(`/api/media/${asset.id}`, `data:${mime};base64,${Buffer.from(asset.bytes).toString('base64')}`)
       }
-    })
-  )
+    }
+  } catch {
+    /* keep relative urls if DB lookup fails */
+  }
   if (!dataMap.size) return pages
 
   const copy = JSON.parse(JSON.stringify(pages)) as PageData[]

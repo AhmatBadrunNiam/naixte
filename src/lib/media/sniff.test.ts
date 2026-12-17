@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest'
 import {
   canonicalMediaMime,
   sniffImageMime,
+  sniffFontMime,
   sniffIsMediaContainer,
   uploadBytesMatchMime,
   mayServeInline,
@@ -131,5 +132,20 @@ describe('mayServeInline — the GET gate', () => {
     // legacy row claiming a raster while carrying SVG bytes
     expect(mayServeInline(SVG_POC, 'image/png')).toBe(false)
     expect(mayServeInline(HTML, 'text/html')).toBe(false)
+  })
+
+  it('serves verified binary font formats inline and rejects spoofed fonts', () => {
+    const ttf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0])
+    const otf = Buffer.from('OTTO\x00\x00\x00\x00')
+    const woff = Buffer.from('wOFF\x00\x00\x00\x00')
+    const woff2 = Buffer.from('wOF2\x00\x00\x00\x00')
+    expect(sniffFontMime(ttf)).toBe('font/ttf')
+    expect(sniffFontMime(otf)).toBe('font/otf')
+    expect(sniffFontMime(woff)).toBe('font/woff')
+    expect(sniffFontMime(woff2)).toBe('font/woff2')
+    expect(mayServeInline(ttf, 'font/ttf')).toBe(true)
+    expect(mayServeInline(woff2, 'font/woff2')).toBe(true)
+    expect(mayServeInline(SVG_POC, 'font/ttf')).toBe(false)
+    expect(mayServeInline(HTML, 'font/woff2')).toBe(false)
   })
 })

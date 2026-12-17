@@ -50,6 +50,8 @@ export class CollabSession {
   private cursorTimer: ReturnType<typeof setTimeout> | null = null
   private flushing = false
   private booted = false
+  /** Number of OTHER active collaborators reported by the latest SSE frame. */
+  private remoteCollaboratorCount = 0
 
   // callbacks
   onStatus: ((s: CollabStatus) => void) | null = null
@@ -91,37 +93,51 @@ export class CollabSession {
     this.connect()
   }
 
+  private onVisibilityChange = () => {
+    if (this.disposed) return
+    if (typeof document !== 'undefined' && !document.hidden) {
+      void this.heartbeat()
+      if (this.queue.length) void this.flush()
+    }
+  }
+
   start() {
     if (this.disposed) return
     this.connect()
-    // v0.11.5 (F4): announce on join, not at the first 15 s heartbeat —
-    // the server's per-tick presence diff can only show what exists in
-    // Postgres, and other clients' frames were waiting on this row
+    // v0.11.5 (F4): announce on join, not at the first 15 s heartbeat
     void this.heartbeat()
-    this.flushTimer = setInterval(() => void this.flush(), 400)
-    // v0.9.2: 15 s heartbeat — the server treats presence as live for 30 s,
-    // so this still tolerates one lost beat before a collaborator fades out.
-    this.heartbeatTimer = setInterval(() => void this.heartbeat(), 15_000)
+    this.flushTimer = setInterval(() => {
+      if (this.queue.length > 0) void this.flush()
+    }, 400)
+    // v0.9.2: 15 s heartbeat — paused when browser tab is hidden to avoid background DB load
+    this.heartbeatTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void this.heartbeat()
+    }, 15_000)
     if (typeof window !== 'undefined') {
       window.addEventListener('offline', this.onOffline)
       window.addEventListener('online', this.onOnline)
     }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange)
+    }
     // v0.10: restore ops persisted while offline and flush them as soon as
-    // we have a connection (they carry HLC stamps, so they merge safely no
-    // matter what happened on the server meanwhile)
+    // we have a connection
     if (!this.booted) {
       this.booted = true
-      void loadPersistedQueue(this.designId).then((restored) => {
-        if (this.disposed) return
-        if (restored.length) {
-          // persisted ops are older than anything typed this session —
-          // front of the queue, flushed first
-          this.queue = [...restored, ...this.queue].slice(0, MAX_QUEUE) as OpEnvelope[]
-          this.scheduleQueuePersist()
-          void this.flush()
-        }
-        this.onQueueDepth?.(this.queue.length)
-      })
+      void loadPersistedQueue(this.designId)
+        .then((restored) => {
+          if (this.disposed) return
+          if (restored.length) {
+            this.queue = [...restored, ...this.queue].slice(0, MAX_QUEUE) as OpEnvelope[]
+            this.scheduleQueuePersist()
+            void this.flush()
+          }
+          this.onQueueDepth?.(this.queue.length)
+        })
+        .catch(() => {
+          /* IndexedDB blocked/unavailable */
+        })
     }
   }
 
@@ -139,13 +155,18 @@ export class CollabSession {
       window.removeEventListener('offline', this.onOffline)
       window.removeEventListener('online', this.onOnline)
     }
-    // v0.10: flush what we can one last time, then durably persist the rest directly (no post-dispose timers)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    }
+    // v0.10: flush what we can one last time, then durably persist the rest directly
     void this.flush().finally(() => {
       if (this.queue.length) {
         void persistQueue(
           this.designId,
           this.queue as unknown as Array<{ eventId: string; hlc?: string; op: Record<string, unknown> }>,
-        )
+        ).catch(() => {
+          /* IndexedDB blocked/unavailable */
+        })
       }
     })
     this.es?.close()
@@ -228,15 +249,15 @@ export class CollabSession {
       }
     }
     const now = Date.now()
-    this.onPresence?.(
-      (frame.presence ?? []).map((p) => ({
-        id: p.id,
-        name: p.name,
-        color: p.color,
-        cursor: p.cursor ?? null,
-        lastSeen: now,
-      }))
-    )
+    const peers = (frame.presence ?? []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      color: p.color,
+      cursor: p.cursor ?? null,
+      lastSeen: now,
+    }))
+    this.remoteCollaboratorCount = peers.length
+    this.onPresence?.(peers)
   }
 
   // ── upstream ──────────────────────────────────────────────
@@ -247,8 +268,7 @@ export class CollabSession {
     // v0.10: every emitted write carries an HLC stamp — replicas (and the
     // server's PUT merge) arbitrate by it, so replay order never matters
     const hlc = getClock(this.pid).nowHlc()
-    // coalesce consecutive elements:update patches for the same ids (drags/typing) —
-    // keeps the event log small and the fan-out cheap
+    // coalesce consecutive elements:update patches for the same ids (drags/typing)
     if (op.kind === 'elements:update') {
       const last = this.queue[this.queue.length - 1]
       if (last && last.op.kind === 'elements:update') {
@@ -262,6 +282,16 @@ export class CollabSession {
           last.hlc = hlc
           return
         }
+      }
+    }
+    // coalesce consecutive full-deck pages:replace ops (live PowerClip/color drags)
+    if (op.kind === 'pages:replace') {
+      const last = this.queue[this.queue.length - 1]
+      if (last && last.op.kind === 'pages:replace') {
+        last.op = op
+        last.hlc = hlc
+        last.eventId = eventId
+        return
       }
     }
     this.queue.push({ eventId, hlc, op })
@@ -351,8 +381,12 @@ export class CollabSession {
   sendCursor(cursor: { page: number; x: number; y: number; selection?: string[] }) {
     if (this.disposed) return
     this.pendingCursor = cursor
+    // Skip high-frequency presence POSTs when editing solo or tab is hidden;
+    // the 15s heartbeat still registers our presence for anyone who joins later.
+    if (this.remoteCollaboratorCount === 0) return
+    if (typeof document !== 'undefined' && document.hidden) return
     const now = Date.now()
-    const remaining = 300 - (now - this.lastCursorSent)
+    const remaining = 450 - (now - this.lastCursorSent)
     if (remaining > 0) {
       if (!this.cursorTimer) {
         this.cursorTimer = setTimeout(() => {

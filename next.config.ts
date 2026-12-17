@@ -127,6 +127,7 @@ const nextConfig: NextConfig = {
     ],
     "/api/mcp": ["./node_modules/sharp/**/*"],
     "/api/naixte/**": ["./node_modules/sharp/**/*"],
+    "/api/naixte/import-pdf": ["./scripts/naixte_pdf_extract.py"],
   },
   // v0.9.4: the traced @prisma/client ships ~90 MB of wasm the patched
   // client provably never loads — in BOTH copies Next traces (the nft one
@@ -153,6 +154,19 @@ const nextConfig: NextConfig = {
       // (all linux-x64); keeps the standalone lean for every deploy.
       "./node_modules/@img/sharp-darwin-*",
       "./node_modules/@img/sharp-win32-*",
+      "./node_modules/@img/sharp-libvips-darwin-*",
+      "./node_modules/@img/sharp-libvips-win32-*",
+    ],
+    "/api/naixte/**": [
+      // Keep Linux serverless bundles (Netlify 50 MB zip limit) lean by
+      // omitting macOS/Windows native binaries from traced sharp & resvg.
+      "./node_modules/@img/sharp-darwin-*",
+      "./node_modules/@img/sharp-win32-*",
+      "./node_modules/@img/sharp-libvips-darwin-*",
+      "./node_modules/@img/sharp-libvips-win32-*",
+      "./node_modules/@resvg/resvg-js-darwin-*",
+      "./node_modules/@resvg/resvg-js-win32-*",
+      "./node_modules/@resvg/resvg-js-android-*",
     ],
   },
 };

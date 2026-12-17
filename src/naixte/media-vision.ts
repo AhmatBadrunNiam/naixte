@@ -360,12 +360,10 @@ async function ensureGoogleFontTtfFile(family: string, weight: number, italic: b
       if (ttfUrl) break
     }
     if (!ttfUrl) {
-      fontTtfFileCache.set(key, null)
       return null
     }
     const fontRes = await fetch(ttfUrl, { signal: controller.signal })
     if (!fontRes.ok) {
-      fontTtfFileCache.set(key, null)
       return null
     }
     const buf = Buffer.from(await fontRes.arrayBuffer())
@@ -374,7 +372,6 @@ async function ensureGoogleFontTtfFile(family: string, weight: number, italic: b
     fontTtfFileCache.set(key, filePath)
     return filePath
   } catch {
-    fontTtfFileCache.set(key, null)
     return null
   } finally {
     clearTimeout(timer)

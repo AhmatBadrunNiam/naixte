@@ -214,8 +214,9 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       document.fonts.removeEventListener('loadingdone', onLoadingDone)
     }
   }, [])
-  /** v0.7: mirror of `guides` for cheap equality checks during drag */
+  /** v0.7: mirror of `guides` & `spacingBadges` for cheap equality checks during drag */
   const guidesRef = useRef<GuideLine[]>([])
+  const spacingBadgesRef = useRef<SpacingBadge[]>([])
   const [editingTextId, setEditingTextId] = useState<string | null>(null)
   /** inline label editing on a shape or connector (double-click) */
   const [editingShapeId, setEditingShapeId] = useState<string | null>(null)
@@ -236,6 +237,14 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
     timer: number | null
     active: boolean
   } | null>(null)
+  useEffect(() => {
+    return () => {
+      if (rightPressRef.current?.timer) {
+        window.clearTimeout(rightPressRef.current.timer)
+        rightPressRef.current.timer = null
+      }
+    }
+  }, [])
   const suppressContextMenuUntilRef = useRef(0)
   const marqueeStartedOnPageBgRef = useRef(false)
   /** v0.6: table cell being edited via the overlay ({ id, row, col }) */
@@ -565,9 +574,14 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       node.x(node.x() + (snappedX - topLeft.x))
       node.y(node.y() + (snappedY - topLeft.y))
     }
-    const others = p.elements
-      .filter((e) => e.id !== id && e.visible)
-      .map((e) => ({ x: e.x, y: e.y, width: e.width, height: e.height, rotation: e.rotation }))
+    const visibleOthers = p.elements.filter((e) => e.id !== id && e.visible)
+    const others = visibleOthers.map((e) => ({
+      x: e.x,
+      y: e.y,
+      width: e.width,
+      height: e.height,
+      rotation: e.rotation,
+    }))
     // v0.3.1: manual guides act as snap targets (zero-size virtual edges)
     if (state.showRulers) {
       const pageId = p.id
@@ -585,17 +599,31 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       node.x(node.x() + dx)
       node.y(node.y() + dy)
     }
-    // Feature 7: live Canva-style pixel distance badges between dragged object & neighbors
+    // Feature 7: live Canva-style pixel distance badges — diff before setState so dragmove doesn't re-render CanvasStage every pixel
     const activeBox = {
       x: rect.x + dx,
       y: rect.y + dy,
       width: rect.width,
       height: rect.height,
     }
-    const neighborBoxes = p.elements
-      .filter((e) => e.id !== id && e.visible)
-      .map((e) => ({ x: e.x, y: e.y, width: e.width, height: e.height }))
-    setSpacingBadges(computeSpacingBadges(activeBox, neighborBoxes))
+    const neighborBoxes = visibleOthers.map((e) => ({ x: e.x, y: e.y, width: e.width, height: e.height }))
+    const nextBadges = computeSpacingBadges(activeBox, neighborBoxes)
+    const prevBadges = spacingBadgesRef.current
+    const sameBadges =
+      prevBadges.length === nextBadges.length &&
+      prevBadges.every(
+        (b, i) =>
+          b.axis === nextBadges[i].axis &&
+          b.x1 === nextBadges[i].x1 &&
+          b.y1 === nextBadges[i].y1 &&
+          b.x2 === nextBadges[i].x2 &&
+          b.y2 === nextBadges[i].y2 &&
+          b.distance === nextBadges[i].distance
+      )
+    if (!sameBadges) {
+      spacingBadgesRef.current = nextBadges
+      setSpacingBadges(nextBadges)
+    }
     // Live-follow bound connectors while dragging a connected shape
     const hasBound = p.elements.some(
       (e) => e.type === 'line' && (e.startBinding?.elementId === id || e.endBinding?.elementId === id)
@@ -622,9 +650,14 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
   // v0.7: stable callback passed to the memoized ElementNodes — an inline
   // closure here would defeat React.memo on every canvas re-render.
   const handleDragEndNode = useCallback(() => {
-    guidesRef.current = []
-    setGuides([])
-    setSpacingBadges([])
+    if (guidesRef.current.length) {
+      guidesRef.current = []
+      setGuides([])
+    }
+    if (spacingBadgesRef.current.length) {
+      spacingBadgesRef.current = []
+      setSpacingBadges([])
+    }
   }, [])
 
   // ── text editing ───────────────────────────────────────────

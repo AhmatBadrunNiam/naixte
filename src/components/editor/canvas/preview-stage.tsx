@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type Konva from 'konva'
 import { Group, Image as KonvaImage, Layer, Rect, Stage } from 'react-konva'
 import type { AnyElement, AudioElement, PageData, VideoElement } from '@/lib/types'
@@ -40,7 +40,7 @@ const LONG_AGO = -1e9
  * clipped to page bounds. When `animated`, runs a rAF timeline that applies
  * entry animations to the element nodes (never mutates the document).
  */
-export default function PreviewStage({ page, designWidth, designHeight, animated = true, playKey = 0, reduceMotion = false, step = 0, startDelay = 0, morphFrom = null, silent = false }: PreviewStageProps) {
+function PreviewStageInner({ page, designWidth, designHeight, animated = true, playKey = 0, reduceMotion = false, step = 0, startDelay = 0, morphFrom = null, silent = false }: PreviewStageProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const layerRef = useRef<Konva.Layer | null>(null)
   const bgRef = useRef<Konva.Rect | null>(null)
@@ -101,7 +101,8 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
 
   useEffect(() => {
     const layer = layerRef.current
-    if (!layer || !stageReady) return
+    // Static thumbnails (animated === false) never run timelines or mutate wrapper transforms
+    if (!layer || !stageReady || !animated) return
     const { items } = animationSchedule({ elements })
     const schedule = new Map(items.map((it) => [it.el.id, it]))
     const playing = animated && !reduceMotion
@@ -343,6 +344,14 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
         ? (bg.fallbackColor ?? '#FFFFFF')
         : bg.color
 
+  const visibleEmbeds = useMemo(
+    () =>
+      animated
+        ? page.elements.filter((el): el is import('@/lib/types').EmbedElement => el.type === 'embed' && el.visible)
+        : [],
+    [animated, page.elements]
+  )
+
   return (
     <div
       ref={containerRef}
@@ -376,11 +385,10 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
             })()}
             <PreviewElements elements={page.elements} />
           </Layer>
-          {/* v0.6: embed cards are clickable in preview — open in a new tab */}
-          <Layer x={offsetX} y={offsetY} scale={{ x: scale, y: scale }}>
-            {page.elements
-              .filter((el): el is import('@/lib/types').EmbedElement => el.type === 'embed' && el.visible)
-              .map((el) => (
+          {/* Only mount interactive embed hit-layer when animated preview actually has visible embeds */}
+          {visibleEmbeds.length > 0 && (
+            <Layer x={offsetX} y={offsetY} scale={{ x: scale, y: scale }}>
+              {visibleEmbeds.map((el) => (
                 <Rect
                   key={el.id}
                   x={el.x}
@@ -401,9 +409,13 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
                   }}
                 />
               ))}
-          </Layer>
+            </Layer>
+          )}
         </Stage>
       )}
     </div>
   )
 }
+
+const PreviewStage = memo(PreviewStageInner)
+export default PreviewStage

@@ -608,6 +608,13 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
       node.clearCache()
     }
     node.getLayer()?.batchDraw()
+    return () => {
+      try {
+        node.clearCache()
+      } catch {
+        /* node already destroyed */
+      }
+    }
     // size and radius are baked into the filter cache
   }, [image, bright, contrast, sat, warmth, highlights, shadows, blurAmount, vignetteAmount, preset, intensity, duotoneShadow, duotoneHighlight, duotoneIntensity, tintColor, tintOpacity, el.width, el.height, el.radius])
 

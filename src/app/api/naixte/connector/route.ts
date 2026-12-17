@@ -445,5 +445,40 @@ async function __naixte_connector_post(req: NextRequest) {
   return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 })
 }
 
-export const GET = withLogging('GET /api/naixte/connector', __naixte_connector_get)
-export const POST = withLogging('POST /api/naixte/connector', __naixte_connector_post)
+async function safeConnectorGet(req: NextRequest) {
+  try {
+    return await __naixte_connector_get(req)
+  } catch (err) {
+    const code = (err as { code?: string })?.code
+    // Fresh DB without optional `naixte.*` schema: degrade gracefully instead of 500
+    if (code === '42P01' || code === '3F000') {
+      return NextResponse.json({
+        ok: true,
+        degraded: true,
+        endpointUrl: resolveEndpointUrl(req),
+        operatorTokenEnabled: Boolean(process.env.NAIXTE_MCP_TOKEN),
+        capabilities: { tools: buildNaixteTools().length, resources: 2, prompts: 2, liveSync: true },
+        counts: { templates: 0, brands: 0, assets: 0 },
+        brands: [],
+        governance: null,
+        activeWorksheet: null,
+        mcpKeys: [],
+        recentActivity: [],
+      })
+    }
+    console.error('GET /api/naixte/connector failed:', err)
+    return NextResponse.json({ error: 'Connector temporarily unavailable' }, { status: 503 })
+  }
+}
+
+async function safeConnectorPost(req: NextRequest) {
+  try {
+    return await __naixte_connector_post(req)
+  } catch (err) {
+    console.error('POST /api/naixte/connector failed:', err)
+    return NextResponse.json({ error: 'Connector action failed' }, { status: 500 })
+  }
+}
+
+export const GET = withLogging('GET /api/naixte/connector', safeConnectorGet)
+export const POST = withLogging('POST /api/naixte/connector', safeConnectorPost)

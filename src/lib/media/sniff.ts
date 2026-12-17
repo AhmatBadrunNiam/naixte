@@ -141,11 +141,31 @@ export function uploadBytesMatchMime(bytes: Uint8Array, declaredMime: string): b
   return sniffed !== null && sniffed === declaredMime
 }
 
+/** Exact font MIME from magic bytes, or null. Covers TTF, OTF, WOFF, WOFF2.
+ *  Binary font formats cannot carry executable HTML/SVG script. */
+export function sniffFontMime(b: Uint8Array): string | null {
+  if (b.length < 4) return null
+  const s4 = ascii(b, 0, 4)
+  if (s4 === 'wOF2') return 'font/woff2'
+  if (s4 === 'wOFF') return 'font/woff'
+  if (s4 === 'OTTO') return 'font/otf'
+  // TrueType sfnt (00 01 00 00) or Apple 'true' / 'ttcf' TrueType collection
+  if (
+    (b[0] === 0x00 && b[1] === 0x01 && b[2] === 0x00 && b[3] === 0x00) ||
+    s4 === 'true' ||
+    s4 === 'ttcf'
+  ) {
+    return 'font/ttf'
+  }
+  return null
+}
+
 /** GET-time verdict: may these bytes be served inline as the
  *  stored type? The exact-match rule means a legacy row claiming
  *  image/png while carrying SVG bytes is downgraded to a download —
  *  trust nothing that was stored before this hardening shipped. */
 export function mayServeInline(bytes: Uint8Array, storedMime: string): boolean {
   if (isAudioVideoMime(storedMime)) return sniffIsMediaContainer(bytes)
+  if (storedMime.startsWith('font/')) return sniffFontMime(bytes) === storedMime
   return sniffImageMime(bytes) === storedMime
 }

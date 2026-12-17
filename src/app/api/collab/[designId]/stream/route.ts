@@ -142,12 +142,12 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ de
               take: 30,
             }),
             // v0.9.2: the MAX(id) aggregate only matters for gap detection
-            // after pruning — every 5th tick is plenty.
-            tick % 5 === 0
+            // after pruning — skip tick 0 (design load already supplied seq).
+            tick > 0 && tick % 5 === 0
               ? db.designEvent.aggregate({ where: { designId }, _max: { id: true } })
               : Promise.resolve(null),
-            // heartbeat GC: drop presence rows older than 24 h (cheap, throttled by tick)
-            tick % 90 === 0
+            // heartbeat GC: drop presence rows older than 24 h (skip tick 0 burst)
+            tick > 0 && tick % 90 === 0
               ? db.presence.deleteMany({ where: { designId, lastSeen: { lt: new Date(Date.now() - 86_400_000) } } })
               : Promise.resolve({ count: 0 }),
           ])

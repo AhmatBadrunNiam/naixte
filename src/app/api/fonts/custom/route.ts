@@ -5,6 +5,7 @@ import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth/session'
 import { anonKeyHash, readAnonToken, newAnonToken, setAnonCookie } from '@/lib/auth/anon'
 import { withLogging } from '@/lib/observability'
+import { sniffFontMime } from '@/lib/media/sniff'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -84,6 +85,11 @@ async function __naixte_post(req: NextRequest) {
     if (!bytes.length || bytes.length > MAX_FONT_MB * 1024 * 1024) {
       return NextResponse.json({ error: `Font must be between 1 byte and ${MAX_FONT_MB} MB.` }, { status: 413 })
     }
+    const sniffedMime = sniffFontMime(bytes)
+    if (!sniffedMime) {
+      return NextResponse.json({ error: 'Invalid font file — magic bytes do not match TTF, OTF, WOFF or WOFF2.' }, { status: 415 })
+    }
+    const effectiveMime = sniffedMime || mime
 
     const user = await getSessionUser(req)
     const token = readAnonToken(req) ?? newAnonToken()
@@ -92,7 +98,7 @@ async function __naixte_post(req: NextRequest) {
 
     const media = await db.media.create({
       data: {
-        mime,
+        mime: effectiveMime,
         size: bytes.length,
         bytes,
         ownerId,

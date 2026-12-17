@@ -81,10 +81,21 @@ async function __naixte_get(req: NextRequest) {
       if (!token) return NextResponse.json({ kits: [] })
       anonKey = anonKeyHash(token)
     }
+    const summary = req.nextUrl.searchParams.get('summary') === '1'
     const kits = await db.brandKitRecord.findMany({
       where: user ? { ownerId: user.id } : { anonKey },
       orderBy: { updatedAt: 'desc' },
-      take: MAX_KITS,
+      take: summary ? 1 : MAX_KITS,
+      select: {
+        id: true,
+        name: true,
+        colors: true,
+        palettes: true,
+        headingFont: true,
+        bodyFont: true,
+        logos: !summary,
+        updatedAt: true,
+      },
     })
     return NextResponse.json({
       kits: kits.map((k) => ({
@@ -94,7 +105,7 @@ async function __naixte_get(req: NextRequest) {
         palettes: k.palettes,
         headingFont: k.headingFont,
         bodyFont: k.bodyFont,
-        logos: k.logos,
+        logos: summary ? [] : k.logos,
         updatedAt: k.updatedAt,
       })),
     })

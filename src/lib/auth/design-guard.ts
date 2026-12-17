@@ -55,6 +55,48 @@ export async function resolveDesignAccess(
   return { design: design as DesignAccess['design'], user, canEdit: canEditDesign(design, user) }
 }
 
+export interface DesignMetaAccess {
+  design: {
+    id: string
+    name: string
+    ownerId: string | null
+    width: number
+    height: number
+    updatedAt: Date
+    deletedAt: Date | null
+  }
+  user: SessionUser | null
+  canEdit: boolean
+}
+
+/**
+ * Lightweight alternative to resolveDesignAccess for mutating / metadata routes
+ * (PUT, DELETE, versions, move, restore) — avoids transferring multi-MB `pages`
+ * and `thumbnail` JSONB columns on every autosave or permission check.
+ */
+export async function resolveDesignMeta(
+  req: NextRequest,
+  id: string
+): Promise<DesignMetaAccess | null> {
+  const [design, user] = await Promise.all([
+    db.design.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        name: true,
+        ownerId: true,
+        width: true,
+        height: true,
+        updatedAt: true,
+        deletedAt: true,
+      },
+    }),
+    getSessionUser(req),
+  ])
+  if (!design) return null
+  return { design, user, canEdit: canEditDesign(design, user) }
+}
+
 /** Standard 403 body for mutating routes. */
 export const NOT_YOUR_DESIGN = {
   error: 'This design belongs to another account — it is view-only for you.',

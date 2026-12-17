@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@/generated/prisma/client'
 import { db } from '@/lib/db'
-import { resolveDesignAccess, NOT_YOUR_DESIGN } from '@/lib/auth/design-guard'
+import { resolveDesignMeta, NOT_YOUR_DESIGN } from '@/lib/auth/design-guard'
+import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { withLogging } from '@/lib/observability'
 
 // GET /api/designs/[id]/versions — list server-side version snapshots (newest first)
@@ -34,21 +36,27 @@ async function __naixte_get(_req: NextRequest, { params }: { params: Promise<{ i
 // POST /api/designs/[id]/versions — save a new version snapshot
 // v0.9: owner-only for owned designs (403 otherwise); ownerless unchanged.
 async function __naixte_post(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
+  const limit = checkRateLimit(req, 'designs:update')
+  if (!limit.ok) return rateLimitResponse(limit)
   try {
     const { id } = await params
-    const access = await resolveDesignAccess(req, id)
+    const access = await resolveDesignMeta(req, id)
     if (!access) return NextResponse.json({ error: 'Design not found' }, { status: 404 })
     if (!access.canEdit) return NextResponse.json(NOT_YOUR_DESIGN, { status: 403 })
 
-    const body = await req.json()
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    }
 
     const version = await db.designVersion.create({
       data: {
         designId: id,
         label: typeof body.label === 'string' && body.label.trim() ? body.label.trim().slice(0, 120) : 'Version',
         name: typeof body.name === 'string' ? body.name.slice(0, 120) : 'Untitled design',
-        width: Number.isFinite(body.width) ? Math.round(body.width) : 1080,
-        height: Number.isFinite(body.height) ? Math.round(body.height) : 1080,
+        width: typeof body.width === 'number' && Number.isFinite(body.width) ? Math.round(body.width) : 1080,
+        height: typeof body.height === 'number' && Number.isFinite(body.height) ? Math.round(body.height) : 1080,
         pages: (body.pages ?? []) as Prisma.InputJsonValue,
       },
     })

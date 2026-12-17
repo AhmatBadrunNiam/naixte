@@ -263,16 +263,19 @@ export function NaixteMcpRailItem({ vertical = true }: { vertical?: boolean }) {
     let cancelled = false
     const qs = designId ? `?designId=${encodeURIComponent(designId)}` : ''
     const poll = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
       void fetch(`/api/naixte/connector${qs}`, { cache: 'no-store' })
         .then((res) => (res.ok ? (res.json() as Promise<ConnectorPayload>) : null))
         .then((json) => {
           if (!cancelled && json) {
             setData(json)
-            try {
-              const saved = window.sessionStorage.getItem(`naixte_mcp_token:${json.user.id}`)
-              if (saved && saved.startsWith('cvx_')) setFreshToken((prev) => prev || saved)
-            } catch {
-              // ignore storage errors
+            if (json.user?.id) {
+              try {
+                const saved = window.sessionStorage.getItem(`naixte_mcp_token:${json.user.id}`)
+                if (saved && saved.startsWith('cvx_')) setFreshToken((prev) => prev || saved)
+              } catch {
+                // ignore storage errors
+              }
             }
           }
         })

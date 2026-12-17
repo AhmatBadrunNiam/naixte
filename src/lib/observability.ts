@@ -99,7 +99,7 @@ export function logApiRequest(entry: ApiRequestLog): void {
 function countTraffic(name: string, method: string, status: number): void {
   if (process.env.NEXT_RUNTIME === 'edge') return
   void import('@/lib/admin/traffic')
-    .then((m) => m.recordTraffic(name, method, status))
+    .then((m) => m.recordTrafficBatched(name, method, status))
     .catch(() => {})
 }
 

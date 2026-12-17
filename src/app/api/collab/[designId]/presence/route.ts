@@ -34,12 +34,6 @@ async function __naixte_post(req: NextRequest, { params }: { params: Promise<{ d
     const pid = (body.pid ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)
     if (!pid) return NextResponse.json({ error: 'A participant id is required.' }, { status: 400 })
 
-    // v0.11.8: verify the design exists (and is not trashed) before
-    // writing presence — this used to upsert blindly, leaving junk rows
-    // for arbitrary design ids. Presence stays open to signed-out visitors
-    // and read-only viewers ON PURPOSE: they are legitimate room members,
-    // and a presence row carries no document authority (element ops go
-    // through /events, which enforces ownership since v0.11.8).
     const design = await db.design.findUnique({
       where: { id: designId },
       select: { id: true, deletedAt: true },
@@ -66,12 +60,6 @@ async function __naixte_post(req: NextRequest, { params }: { params: Promise<{ d
     }
 
     const { Prisma } = await import('@/generated/prisma/client')
-    // v0.10.1 (incident 2026-10-29): this upsert used to 502 with P2002
-    // every heartbeat when one browser had presence in a second design
-    // (participant identity is per-browser; the PK used to be id alone —
-    // fixed by migration 0004). Belt-and-braces: a concurrent create race
-    // can still P2002 on the composite key — fall back to a plain update
-    // so the heartbeat lands and the route never 502s on a benign race.
     try {
       await db.presence.upsert({
         where: { designId_id: { designId, id: pid } },
@@ -87,7 +75,7 @@ async function __naixte_post(req: NextRequest, { params }: { params: Promise<{ d
           })
           .catch(() => { /* row vanished (24 h GC) — next heartbeat recreates */ })
       } else {
-        throw err // unexpected (pool timeout, DB down) — honest 502 below
+        throw err
       }
     }
 

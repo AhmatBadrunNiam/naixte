@@ -25,13 +25,17 @@ export function useComments(): void {
 
   const refetch = useCallback(async () => {
     if (!designId) return
+    const targetId = designId
     try {
-      const res = await fetch(`/api/designs/${encodeURIComponent(designId)}/comments`)
+      const res = await fetch(`/api/designs/${encodeURIComponent(targetId)}/comments`)
       if (!res.ok) return
+      // Guard against stale response after fast design switch
+      if (useEditorStore.getState().designId !== targetId) return
       const list = (await res.json()) as CommentRecord[]
       if (Array.isArray(list)) {
+        if (useEditorStore.getState().designId !== targetId) return
         const me = getIdentity().id
-        const lastRead = readLastReadAt(designId)
+        const lastRead = readLastReadAt(targetId)
         setComments(list, me)
         // unread = others' comments newer than our last read
         const unread = new Set(
@@ -65,11 +69,23 @@ export function useComments(): void {
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => refetchRef.current(), 250)
     }
+    const onVisible = () => {
+      if (typeof document !== 'undefined' && !document.hidden) refetchRef.current()
+    }
     window.addEventListener('naixte:comments-changed', onChanged)
-    // light backup poll (works even when the collab stream is proxied away)
-    const poll = setInterval(() => refetchRef.current(), 15_000)
+    document.addEventListener('visibilitychange', onVisible)
+    // Light backup poll: skip when tab is hidden; relax to 60s while SSE collab stream is live
+    let ticks = 0
+    const poll = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      ticks += 1
+      const isLive = useEditorStore.getState().collabStatus === 'live'
+      if (isLive && ticks % 4 !== 0) return
+      refetchRef.current()
+    }, 15_000)
     return () => {
       window.removeEventListener('naixte:comments-changed', onChanged)
+      document.removeEventListener('visibilitychange', onVisible)
       clearInterval(poll)
       if (timer) clearTimeout(timer)
       if (designId) writeLastReadAt(designId, Date.now())
