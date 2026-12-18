@@ -94,6 +94,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: naixte-windows-installer
+          path: release-assets
 
       - name: Publish release assets
         env:
@@ -102,6 +103,9 @@ jobs:
           VERSION: ${{ needs.windows-installer.outputs.version }}
           SHA: ${{ github.sha }}
         run: |
+          MSI_FILE="$(find release-assets -type f -name 'NaixteSetup.msi' | head -n 1)"
+          EXE_FILE="$(find release-assets -type f -name 'NaixteSetup.exe' | head -n 1)"
+          test -n "$MSI_FILE" && test -n "$EXE_FILE"
           printf '%s\n' \
             "NAIXTE standalone Windows desktop installer (v$VERSION)." \
             "" \
@@ -109,7 +113,7 @@ jobs:
             "Existing installations auto-update cleanly while preserving local designs in %ProgramData%\NAIXTE." \
             > notes.md
           if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "v$VERSION" --repo "$REPO" --clobber builds/NAIXTE-*/NaixteSetup.msi builds/NAIXTE-*/NaixteSetup.exe
+            gh release upload "v$VERSION" --repo "$REPO" --clobber "$MSI_FILE" "$EXE_FILE"
           else
-            gh release create "v$VERSION" --repo "$REPO" --target "$SHA" --title "v$VERSION" --notes-file notes.md --generate-notes builds/NAIXTE-*/NaixteSetup.msi builds/NAIXTE-*/NaixteSetup.exe
+            gh release create "v$VERSION" --repo "$REPO" --target "$SHA" --title "v$VERSION" --notes-file notes.md --generate-notes "$MSI_FILE" "$EXE_FILE"
           fi
