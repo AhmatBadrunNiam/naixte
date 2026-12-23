@@ -126,9 +126,9 @@ describe('Website & PDF Stress Improvements', () => {
     expect(autoFixed.fixesApplied).toBeGreaterThanOrEqual(8)
   })
 
-  it('registers all 34 NAIXTE MCP tools including naixte_import_pdf & naixte_repair_imported_deck cleanly', async () => {
+  it('registers all 35 NAIXTE MCP tools including naixte_import_pdf, naixte_repair_imported_deck & naixte_ai_deck_assist cleanly', async () => {
     const tools = buildNaixteTools()
-    expect(tools.length).toBe(34)
+    expect(tools.length).toBe(35)
 
     const importTool = tools.find((t) => t.name === 'naixte_import_pdf')
     const repairTool = tools.find((t) => t.name === 'naixte_repair_imported_deck')

@@ -175,10 +175,18 @@ function CropDialogInner({ element, onClose }: { element: ImageElement | ShapeEl
       if (handle.includes('n')) top = Math.min(bottom - MIN_CROP, base.y + dy)
       if (handle.includes('s')) bottom = Math.max(top + MIN_CROP, bottom + dy)
       if (aspect) {
+        const verticalOnly = (handle === 'n' || handle === 's')
         const anchorX = handle.includes('w') ? right : left
         const anchorY = handle.includes('n') ? bottom : top
-        let w = Math.max(MIN_CROP, Math.abs(right - left))
-        let h = w / aspect
+        let w: number
+        let h: number
+        if (verticalOnly) {
+          h = Math.max(MIN_CROP, Math.abs(bottom - top))
+          w = h * aspect
+        } else {
+          w = Math.max(MIN_CROP, Math.abs(right - left))
+          h = w / aspect
+        }
         if (h > fit.h) {
           h = fit.h
           w = h * aspect
@@ -187,7 +195,12 @@ function CropDialogInner({ element, onClose }: { element: ImageElement | ShapeEl
           w = fit.w
           h = w / aspect
         }
-        left = handle.includes('w') ? anchorX - w : anchorX
+        if (verticalOnly) {
+          const cx = (base.x + base.x + base.w) / 2
+          left = Math.max(0, Math.min(Math.max(0, fit.w - w), cx - w / 2))
+        } else {
+          left = handle.includes('w') ? anchorX - w : anchorX
+        }
         top = handle.includes('n') ? anchorY - h : anchorY
         right = left + w
         bottom = top + h

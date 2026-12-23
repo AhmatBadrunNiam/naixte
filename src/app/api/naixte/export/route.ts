@@ -71,9 +71,12 @@ async function __naixte_export_get(req: NextRequest) {
   } else if ((req.headers.get('authorization') ?? '').includes('cvx_')) {
     const apiRes = await authenticateApiKey(req, db)
     if (apiRes && apiRes.ok) {
+      if (!apiRes.user.scopes.includes('designs:read')) {
+        return NextResponse.json({ error: 'API key lacks designs:read scope.' }, { status: 403 })
+      }
       authorized = true
       allowedOwnerId = apiRes.user.id
-      isPrivileged = isAdminUser({ username: apiRes.user.username, role: 'user' })
+      isPrivileged = false
     }
   } else {
     const user = await getSessionUser(req)
@@ -88,8 +91,8 @@ async function __naixte_export_get(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized export request.' }, { status: 401 })
   }
 
-  const design = await db.design.findUnique({
-    where: { id: designId },
+  const design = await db.design.findFirst({
+    where: { id: designId, deletedAt: null },
     select: { id: true, ownerId: true, name: true, width: true, height: true, pages: true },
   })
   if (!design) {

@@ -3,6 +3,9 @@ import { db } from '@/lib/db'
 import { getSessionUser } from '@/lib/auth/session'
 import { isAdminUser } from '@/lib/admin/guard'
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
+import { sniffImageMime } from '@/lib/media/sniff'
+import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
 import { withLogging } from '@/lib/observability'
 import { naixteQuery } from '@/naixte/db/pg'
 import { parsePptxToNaixte } from '@/naixte/pptx-importer'
@@ -25,6 +28,8 @@ function slugify(input: string): string {
 
 async function __naixte_import_post(req: NextRequest) {
   if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
+  const limit = checkRateLimit(req, 'media:init')
+  if (!limit.ok) return rateLimitResponse(limit)
   const user = await getSessionUser(req)
   if (!user) return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 })
 
@@ -59,28 +64,26 @@ async function __naixte_import_post(req: NextRequest) {
 
     // ── Path A: Image / SVG Asset Upload directly to naixte.asset_catalog ──
     if (['svg', 'png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
-      const mime =
-        ext === 'svg'
-          ? 'image/svg+xml'
-          : ext === 'png'
-            ? 'image/png'
-            : ext === 'webp'
-              ? 'image/webp'
-              : 'image/jpeg'
       if (buffer.length > 4_000_000) {
         return NextResponse.json({ error: 'Ukuran gambar/SVG aset maksimal 4 MB.' }, { status: 400 })
       }
-      // Strip script tags if SVG
-      const safeBuf =
-        ext === 'svg'
-          ? Buffer.from(
-              buffer
-                .toString('utf8')
-                .replace(/<script[\s\S]*?<\/script>/gi, '')
-                .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, ''),
-              'utf8'
-            )
-          : buffer
+      let mime: string
+      let safeBuf: Buffer
+      if (ext === 'svg') {
+        const sanitized = sanitizePluginSvg(buffer.toString('utf8'))
+        if (!sanitized.ok) {
+          return NextResponse.json({ error: `SVG ditolak karena konten tidak aman: ${sanitized.error}` }, { status: 400 })
+        }
+        mime = 'image/svg+xml'
+        safeBuf = Buffer.from(sanitized.svg, 'utf8')
+      } else {
+        const sniffed = sniffImageMime(new Uint8Array(buffer))
+        if (!sniffed) {
+          return NextResponse.json({ error: 'Isi file bukan gambar raster yang valid (PNG/JPEG/WebP).' }, { status: 415 })
+        }
+        mime = sniffed
+        safeBuf = buffer
+      }
 
       const dataUrl = `data:${mime};base64,${safeBuf.toString('base64')}`
       const assetId = `asset-${slugify(title)}-${Date.now().toString(36)}`
@@ -187,6 +190,20 @@ async function __naixte_import_post(req: NextRequest) {
       .toUpperCase()
       .replace(/[^A-Z0-9-_]/g, '-')
       .slice(0, 40)
+
+    const existingTpl = await naixteQuery<{ owner_id: string | null }>(
+      `SELECT owner_id FROM naixte.slide_templates WHERE code = $1 LIMIT 1`,
+      [code]
+    )
+    if (existingTpl.rows.length > 0 && !isAdminUser(user)) {
+      const existingOwner = existingTpl.rows[0]?.owner_id ?? null
+      if (!existingOwner || existingOwner !== user.id) {
+        return NextResponse.json(
+          { error: `Kode template "${code}" sudah digunakan oleh template lain.` },
+          { status: 403 }
+        )
+      }
+    }
 
     const fieldsForNaixte = parsed.detectedSlots.slice(0, 24).map((s) => ({
       key: s.key,

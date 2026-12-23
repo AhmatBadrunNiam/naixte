@@ -104,6 +104,9 @@ const QUICK_REFLOW_LAYOUTS = [
 
 const MCP_TOOLS_CATALOG = [
   { name: 'naixte_get_active_worksheet', desc: 'Baca ID & outline lembar kerja yang sedang terbuka di browser' },
+  { name: 'naixte_ai_deck_assist', desc: 'Asisten AI 1-shot seluruh deck: extract/batch teks, speaker notes, & audit QA + auto-fix' },
+  { name: 'naixte_import_pdf', desc: 'Konversi PDF (base64 / URL) menjadi slide NAIXTE yang bisa diedit penuh' },
+  { name: 'naixte_repair_imported_deck', desc: 'Bersihkan hasil impor PDF bermasalah (kotak glyph, kontras, kartu bertumpuk)' },
   { name: 'naixte_catalog_search', desc: 'Cari 382+ template, 562+ icon/aset, & 14 tema (incl. CFO Navy)' },
   { name: 'naixte_list_fonts', desc: 'Cari 369 Google Fonts berdasarkan kategori (serif/display/sans/script)' },
   { name: 'naixte_list_media', desc: 'Daftar foto upload dari panel Uploads browser (/api/media/<id>)' },
@@ -117,16 +120,19 @@ const MCP_TOOLS_CATALOG = [
   { name: 'naixte_build_deck_batch', desc: 'Bangun 1–30 slide PPT 1-shot (17 layout + motion_preset)' },
   { name: 'naixte_compose_freeform', desc: 'Susun poster, Fishbone 5M, 15 bagan, sertifikat, mockup 3D, stempel 360°' },
   { name: 'naixte_animate_deck', desc: 'Koreografi 6 Motion Presets, 32 efek (KPI count_up, blur_in, loop) & 17 transisi' },
-  { name: 'naixte_patch_slides', desc: 'Edit teks/notes/elemen/animasi secara presisi + auto snapshot rollback' },
+  { name: 'naixte_patch_slides', desc: 'Edit teks/notes/sel tabel, tambah/ubah/hapus elemen secara presisi + snapshot rollback' },
   { name: 'naixte_rollback_deck', desc: 'Kembalikan lembar kerja ke versi snapshot sebelumnya (live)' },
-  { name: 'naixte_inspect_slide', desc: 'QA layout 0-token + auto_fix + PNG vision Google Fonts asli' },
+  { name: 'naixte_inspect_slide', desc: 'QA layout 0-token + auto_fix + peta elemen + PNG vision (s.d. 6 slide)' },
   { name: 'naixte_comments', desc: 'Pin, balas, dan selesaikan komentar langsung di kanvas' },
   { name: 'naixte_export_deck', desc: 'Ekspor headless server-side ke PPTX, SVG, atau PNG' },
-  { name: 'naixte_deck_manage', desc: 'Copy, merge, susun/sisip/hapus slide, hapus deck, & folder' },
+  { name: 'naixte_deck_manage', desc: 'Copy, merge, Slide Master (nomor halaman/footer), duplikat/susun/hapus slide, & folder' },
+  { name: 'naixte_find_replace_text', desc: 'Cari & ganti teks massal di seluruh slide, bentuk, tabel, dan grup' },
+  { name: 'naixte_color_ops', desc: 'Ekstrak & ganti warna (Change All / No Fill) serta ganti font global seluruh deck' },
+  { name: 'naixte_power_edit', desc: 'Align/distribute/group/lock, PowerClip, full-res crop, update chart, tidy-up, & batch style' },
   { name: 'naixte_resize_deck', desc: 'Smart Resize proporsional (16:9 ↔ A4 ↔ 4:5 ↔ 9:16 ↔ custom)' },
   { name: 'naixte_bulk_fill', desc: 'Mail-merge massal template {{placeholder}} dari data baris' },
   { name: 'naixte_retheme_deck', desc: '1-klik ganti tema seluruh deck (warna, kartu, tabel, grafik, font)' },
-  { name: 'naixte_reflow_slide', desc: 'Ubah bentuk 1 slide (bullets ↔ bento ↔ waterfall ↔ radar ↔ golden_circle)' },
+  { name: 'naixte_reflow_slide', desc: 'Ubah bentuk 1 slide across 17 layout (bento, waterfall, radar, golden_circle, dll.)' },
   { name: 'naixte_brand_guard', desc: 'Audit kepatuhan Brand Kit (0–100%), Brand Lock, & Auto-Fix' },
   { name: 'naixte_deck_approval', desc: 'Atur status persetujuan deck (Draft → Review → Approved + snapshot)' },
   { name: 'naixte_save_asset', desc: 'Simpan ilustrasi SVG vektor / icon / foto ke katalog aset AI' },
@@ -1010,9 +1016,10 @@ export function NaixteMcpRailItem({ vertical = true }: { vertical?: boolean }) {
             {tab === 'tools' && (
               <div className="space-y-2.5">
                 <div className="rounded-xl border border-cyan-500/20 bg-cyan-500/5 p-3 text-[11px] text-cyan-100">
-                  Server MCP ini otomatis menyertakan <strong>28 Tools</strong>, <strong>2 Resources</strong> (
+                  Server MCP ini otomatis menyertakan <strong>{data?.capabilities.tools ?? MCP_TOOLS_CATALOG.length} Tools</strong>,{' '}
+                  <strong>{data?.capabilities.resources ?? 2} Resources</strong> (
                   <code>naixte://skill/operator</code>, <code>naixte://workspace/active</code>), dan{' '}
-                  <strong>2 Prompts</strong> siap pakai di Desktop AI Harness.
+                  <strong>{data?.capabilities.prompts ?? 2} Prompts</strong> siap pakai di Desktop AI Harness.
                 </div>
                 {MCP_TOOLS_CATALOG.map((tool) => (
                   <div key={tool.name} className="rounded-xl border border-white/10 bg-black/25 p-2.5">

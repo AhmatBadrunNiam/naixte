@@ -46,8 +46,29 @@ const svgRenderer: DesignRenderer = {
     try {
       const svg = exportPageToSVG(pages[0], spec.format.width, spec.format.height)
       if (!svg) return null
-      const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf-8').toString('base64')}`
-      return { image: dataUrl }
+      // Rasterize SVG -> PNG via sharp so OpenAI-compatible vision models
+      // receive a supported raster format (most reject image/svg+xml).
+      try {
+        const sharpName = 'sharp'
+        const mod = (await import(/* turbopackIgnore: true */ sharpName)) as {
+          default?: (input: Buffer) => {
+            resize: (w: number, h: number, opts: { fit: string; withoutEnlargement: boolean }) => {
+              png: () => { toBuffer: () => Promise<Buffer> }
+            }
+          }
+        }
+        const sharpFn = mod.default
+        if (typeof sharpFn === 'function') {
+          const pngBuf = await sharpFn(Buffer.from(svg, 'utf-8'))
+            .resize(1280, 1280, { fit: 'inside', withoutEnlargement: true })
+            .png()
+            .toBuffer()
+          return { image: `data:image/png;base64,${pngBuf.toString('base64')}` }
+        }
+      } catch {
+        /* sharp unavailable — fail closed rather than sending unsupported SVG */
+      }
+      return null
     } catch {
       return null
     }

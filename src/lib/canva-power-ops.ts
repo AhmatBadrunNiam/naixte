@@ -401,6 +401,7 @@ export function replaceColorInPages(
   }
 
   const patchEl = (el: AnyElement, pi: number): AnyElement => {
+    if (el.locked) return el
     switch (el.type) {
       case 'text': {
         const nextFill = swap(el.fill, pi)
@@ -1944,4 +1945,273 @@ export function computeMeasurementRedlines(
 
   return { lines, extensions }
 }
+
+// ── Group-safe Element Translation Helper ─────────────────────
+
+/**
+ * Translate an element by (dx, dy), recursively shifting children of any GroupElement
+ * so group children (stored in page-absolute coords) never desync from the group box.
+ */
+export function translateElementBy<T extends AnyElement>(el: T, dx: number, dy: number): T {
+  if (!dx && !dy) return el
+  if (el.type === 'group') {
+    return {
+      ...el,
+      x: el.x + dx,
+      y: el.y + dy,
+      children: el.children.map((c) => translateElementBy(c, dx, dy)),
+    } as T
+  }
+  return {
+    ...el,
+    x: el.x + dx,
+    y: el.y + dy,
+  }
+}
+
+// ── Dynamic Slide Master: Auto Slide Numbers & Synced Deck Footer ──
+
+export const DECK_PAGE_NUM_NAME = '__naixte_master_page_num'
+export const DECK_FOOTER_NAME = '__naixte_master_footer'
+
+export type SlideNumberPosition = 'bottom-right' | 'bottom-center' | 'bottom-left' | 'top-right'
+export type SlideNumberFormat = 'current_total' | 'current_only' | 'slide_label'
+
+export interface SlideNumberOptions {
+  position?: SlideNumberPosition
+  format?: SlideNumberFormat
+  skipFirst?: boolean
+  color?: string
+  fontSize?: number
+  fontFamily?: string
+}
+
+export interface DeckFooterOptions {
+  text: string
+  position?: 'bottom-left' | 'bottom-center' | 'bottom-right'
+  skipFirst?: boolean
+  color?: string
+  fontSize?: number
+  fontFamily?: string
+}
+
+function formatSlideNumberText(slideNum: number, total: number, format: SlideNumberFormat): string {
+  switch (format) {
+    case 'current_only':
+      return String(slideNum)
+    case 'slide_label':
+      return `Slide ${slideNum} / ${total}`
+    case 'current_total':
+    default:
+      return `${slideNum} / ${total}`
+  }
+}
+
+function inferSlideNumberFormat(sample: string): SlideNumberFormat {
+  const s = sample.trim()
+  if (/^slide\s+\d+/i.test(s)) return 'slide_label'
+  if (/^\d+\s*\/\s*\d+$/.test(s)) return 'current_total'
+  return 'current_only'
+}
+
+function slideNumberCoords(pos: SlideNumberPosition, pw: number, ph: number, boxW: number, boxH: number) {
+  const marginX = Math.max(24, Math.round(pw * 0.03))
+  const marginY = Math.max(18, Math.round(ph * 0.03))
+  switch (pos) {
+    case 'bottom-left':
+      return { x: marginX, y: ph - marginY - boxH, align: 'left' as const }
+    case 'bottom-center':
+      return { x: Math.round((pw - boxW) / 2), y: ph - marginY - boxH, align: 'center' as const }
+    case 'top-right':
+      return { x: pw - marginX - boxW, y: marginY, align: 'right' as const }
+    case 'bottom-right':
+    default:
+      return { x: pw - marginX - boxW, y: ph - marginY - boxH, align: 'right' as const }
+  }
+}
+
+/**
+ * Apply or update dynamic auto slide numbers across all unlocked pages.
+ */
+export function applyDeckSlideNumbers(
+  pages: PageData[],
+  designWidth: number,
+  designHeight: number,
+  opts: SlideNumberOptions = {}
+): { pages: PageData[]; count: number } {
+  const position: SlideNumberPosition = opts.position ?? 'bottom-right'
+  const format: SlideNumberFormat = opts.format ?? 'current_total'
+  const skipFirst = opts.skipFirst ?? true
+  const color = opts.color ?? '#64748B'
+  const fontSize = Math.max(10, Math.min(48, Math.round(opts.fontSize ?? Math.max(14, Math.round(designHeight * 0.018)))))
+  const fontFamily = opts.fontFamily ?? 'Inter'
+  const total = pages.length
+  let count = 0
+
+  const nextPages = pages.map((p, idx) => {
+    if (p.locked) return p
+    const pw = p.width || designWidth || 1920
+    const ph = p.height || designHeight || 1080
+    const filtered = p.elements.filter((e) => e.name !== DECK_PAGE_NUM_NAME)
+    if (skipFirst && idx === 0 && total > 1) {
+      return filtered.length === p.elements.length ? p : { ...p, elements: filtered }
+    }
+    const boxW = Math.max(120, Math.round(fontSize * 7.5))
+    const boxH = Math.max(24, Math.round(fontSize * 1.5))
+    const { x, y, align } = slideNumberCoords(position, pw, ph, boxW, boxH)
+    const numEl = createTextElement({
+      name: DECK_PAGE_NUM_NAME,
+      text: formatSlideNumberText(idx + 1, total, format),
+      x,
+      y,
+      width: boxW,
+      height: boxH,
+      fontSize,
+      fontFamily,
+      fill: color,
+      align,
+      bold: false,
+      opacity: 0.85,
+    })
+    count++
+    return { ...p, elements: [...filtered, numEl] }
+  })
+
+  return { pages: nextPages, count }
+}
+
+/** Remove all master slide-number elements from unlocked pages. */
+export function removeDeckSlideNumbers(pages: PageData[]): { pages: PageData[]; removed: number } {
+  let removed = 0
+  const nextPages = pages.map((p) => {
+    if (p.locked) return p
+    const kept = p.elements.filter((e) => e.name !== DECK_PAGE_NUM_NAME)
+    if (kept.length === p.elements.length) return p
+    removed += p.elements.length - kept.length
+    return { ...p, elements: kept }
+  })
+  return { pages: nextPages, removed }
+}
+
+/**
+ * Automatically refresh existing `__naixte_master_page_num` text labels whenever
+ * slides are added, deleted, duplicated, or reordered — no-op if deck has no slide numbers.
+ */
+export function refreshDeckSlideNumbers(pages: PageData[]): PageData[] {
+  let templateEl: TextElement | null = null
+  let hasAny = false
+  for (const p of pages) {
+    const found = p.elements.find((e): e is TextElement => e.type === 'text' && e.name === DECK_PAGE_NUM_NAME)
+    if (found) {
+      hasAny = true
+      if (!templateEl) templateEl = found
+    }
+  }
+  if (!hasAny || !templateEl) return pages
+
+  const total = pages.length
+  const format = inferSlideNumberFormat(templateEl.text)
+  const skipFirst = total > 1 && !pages[0]?.elements.some((e) => e.name === DECK_PAGE_NUM_NAME)
+
+  let changed = false
+  const nextPages = pages.map((p, idx) => {
+    if (p.locked) return p
+    const existing = p.elements.find((e): e is TextElement => e.type === 'text' && e.name === DECK_PAGE_NUM_NAME)
+    if (skipFirst && idx === 0) {
+      if (!existing) return p
+      changed = true
+      return { ...p, elements: p.elements.filter((e) => e.name !== DECK_PAGE_NUM_NAME) }
+    }
+    const desiredText = formatSlideNumberText(idx + 1, total, format)
+    if (existing) {
+      if (existing.text === desiredText) return p
+      changed = true
+      return {
+        ...p,
+        elements: p.elements.map((e) => (e.id === existing.id ? { ...existing, text: desiredText } : e)),
+      }
+    }
+    // Newly added page inherits the master page number style & position
+    changed = true
+    const cloneNum: TextElement = {
+      ...templateEl,
+      id: uid('text'),
+      text: desiredText,
+      spans: null,
+    }
+    return { ...p, elements: [...p.elements, cloneNum] }
+  })
+  return changed ? nextPages : pages
+}
+
+/** Apply or update a synced master footer text across all unlocked slides. */
+export function applyDeckFooter(
+  pages: PageData[],
+  designWidth: number,
+  designHeight: number,
+  opts: DeckFooterOptions
+): { pages: PageData[]; count: number } {
+  const cleanText = opts.text.trim()
+  if (!cleanText) return { pages, count: 0 }
+  const position = opts.position ?? 'bottom-left'
+  const skipFirst = opts.skipFirst ?? true
+  const color = opts.color ?? '#64748B'
+  const fontSize = Math.max(10, Math.min(36, Math.round(opts.fontSize ?? Math.max(13, Math.round(designHeight * 0.016)))))
+  const fontFamily = opts.fontFamily ?? 'Inter'
+  const total = pages.length
+  let count = 0
+
+  const nextPages = pages.map((p, idx) => {
+    if (p.locked) return p
+    const pw = p.width || designWidth || 1920
+    const ph = p.height || designHeight || 1080
+    const filtered = p.elements.filter((e) => e.name !== DECK_FOOTER_NAME)
+    if (skipFirst && idx === 0 && total > 1) {
+      return filtered.length === p.elements.length ? p : { ...p, elements: filtered }
+    }
+    const marginX = Math.max(24, Math.round(pw * 0.03))
+    const marginY = Math.max(18, Math.round(ph * 0.03))
+    const boxW = Math.round(pw * 0.45)
+    const boxH = Math.max(22, Math.round(fontSize * 1.5))
+    const x =
+      position === 'bottom-center'
+        ? Math.round((pw - boxW) / 2)
+        : position === 'bottom-right'
+          ? pw - marginX - boxW
+          : marginX
+    const align = position === 'bottom-center' ? 'center' : position === 'bottom-right' ? 'right' : 'left'
+    const footerEl = createTextElement({
+      name: DECK_FOOTER_NAME,
+      text: cleanText,
+      x,
+      y: ph - marginY - boxH,
+      width: boxW,
+      height: boxH,
+      fontSize,
+      fontFamily,
+      fill: color,
+      align,
+      bold: false,
+      opacity: 0.78,
+    })
+    count++
+    return { ...p, elements: [...filtered, footerEl] }
+  })
+
+  return { pages: nextPages, count }
+}
+
+/** Remove all synced master footer elements from unlocked pages. */
+export function removeDeckFooter(pages: PageData[]): { pages: PageData[]; removed: number } {
+  let removed = 0
+  const nextPages = pages.map((p) => {
+    if (p.locked) return p
+    const kept = p.elements.filter((e) => e.name !== DECK_FOOTER_NAME)
+    if (kept.length === p.elements.length) return p
+    removed += p.elements.length - kept.length
+    return { ...p, elements: kept }
+  })
+  return { pages: nextPages, removed }
+}
+
 

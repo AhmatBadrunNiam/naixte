@@ -816,7 +816,8 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
       for (let i = 0; i + 1 < s.points.length; i += 2) {
         pts.push(`${(s.x + s.points[i]).toFixed(1)},${(s.y + s.points[i + 1]).toFixed(1)}`)
       }
-      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="${esc(s.lineCap ?? 'round')}" stroke-linejoin="round"${opacityAttr(s)}${shadowAttrs(s, ctx)}${transformBase} />`
+      const strokeTransform = transformBase.trim() ? ` transform="${transformBase.trim()}"` : ''
+      return `  <polyline points="${pts.join(' ')}" fill="none" stroke="${esc(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="${esc(s.lineCap ?? 'round')}" stroke-linejoin="round"${opacityAttr(s)}${shadowAttrs(s, ctx)}${strokeTransform} />`
     }
 
     case 'image': {
@@ -852,7 +853,9 @@ function serializeElement(el: AnyElement, ctx: SvgContext): string {
         { x: im.x, y: im.y, w: im.width, h: im.height },
         `${clipId ? ` clip-path="url(#${clipId})"` : ''}${transform ? ` transform="${transform}"` : ''}`
       )
-      const image = `  <image href="${esc(href)}" x="${im.x}" y="${im.y}" width="${im.width}" height="${im.height}"${clipId ? ` clip-path="url(#${clipId})"` : ''}${transform ? ` transform="${transform}"` : ''}${filt.attr}${opacityAttr(im)}${shadowAttrs(im, ctx)} preserveAspectRatio="none" />`
+      const imgShadow = shadowAttrs(im, ctx)
+      const imageCore = `  <image href="${esc(href)}" x="${im.x}" y="${im.y}" width="${im.width}" height="${im.height}"${clipId ? ` clip-path="url(#${clipId})"` : ''}${transform ? ` transform="${transform}"` : ''}${filt.attr}${opacityAttr(im)}${filt.attr ? '' : imgShadow} preserveAspectRatio="none" />`
+      const image = filt.attr && imgShadow ? `  <g${imgShadow}>\n${imageCore}\n  </g>` : imageCore
       const border =
         (im.borderWidth ?? 0) > 0 && im.borderColor
           ? `\n  <rect x="${im.x}" y="${im.y}" width="${im.width}" height="${im.height}"${im.radius && !maskPts ? ` rx="${im.radius}"` : ''} fill="none" stroke="${esc(im.borderColor)}" stroke-width="${im.borderWidth}"${im.rotation ? ` transform="rotate(${im.rotation} ${im.x} ${im.y})"` : ''}${opacityAttr(im)} />`
@@ -1083,8 +1086,8 @@ function gradientRefFor(el: { fillGradient?: GradientFill | null; width: number;
 
 /** Path data sanitizer — keeps a safe subset of SVG path commands. */
 function sanitizePathData(d: string): string {
-  // allow M,m,L,l,H,h,V,v,C,c,S,s,Q,q,T,t,A,a,Z,z + numbers/commas/spaces
-  const cleaned = d.replace(/[^MmLlHhVvCcSsQqTtAaZz0-9.,\s+-]/g, '')
+  // allow M,m,L,l,H,h,V,v,C,c,S,s,Q,q,T,t,A,a,Z,z + numbers (including scientific e/E)/commas/spaces
+  const cleaned = d.replace(/[^MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]/g, '')
   return esc(cleaned)
 }
 

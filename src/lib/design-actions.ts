@@ -8,6 +8,7 @@
 
 import {
   createImageElement,
+  createLineElement,
   createPluginElement,
   createShapeElement,
   createStickerElement,
@@ -144,20 +145,42 @@ export async function applyDesignAction(action: DesignAction, caller?: ActionCal
     // v0.27 (agent): addShape — the agent's add_shape tool compiles here.
     case 'addShape': {
       const shape = String(action.shape ?? '')
-      const w = Number(action.width) || 0
-      const h = Number(action.height) || 0
-      const x = Number(action.x)
-      const y = Number(action.y)
+      const finite = (v: unknown): number | null =>
+        typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null
+      const colorOk = (v: unknown): v is string =>
+        typeof v === 'string' && (HEX.test(v) || /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(v.trim()) || v.trim().toLowerCase() === 'transparent')
+      const w = finite(action.width) ?? 0
+      const h = finite(action.height) ?? 0
+      const x = finite(action.x)
+      const y = finite(action.y)
       if (!['rect', 'ellipse', 'triangle', 'star', 'line'].includes(shape)) return 'Unknown shape'
-      if (!Number.isFinite(x) || !Number.isFinite(y) || w < 4 || h < 4) return 'Bad geometry'
-      const el = createShapeElement(shape as 'rect', {
+      if (x === null || y === null || w < 4 || (shape !== 'line' && h < 4)) return 'Bad geometry'
+      const rot = finite(action.rotation)
+      const sw = finite(action.strokeWidth)
+      if (shape === 'line') {
+        const lineEl = createLineElement({
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.round(w),
+          height: Math.max(0, Math.round(h)),
+          stroke: colorOk(action.stroke) ? action.stroke : colorOk(action.fill) ? action.fill : '#1F2226',
+          strokeWidth: sw !== null ? Math.min(60, Math.max(1, Math.round(sw))) : 4,
+          ...(rot !== null ? { rotation: rot } : {}),
+        })
+        useEditorStore.getState().addElement(lineEl)
+        return 'line added'
+      }
+      const cr = finite(action.cornerRadius)
+      const el = createShapeElement(shape as 'rect' | 'ellipse' | 'triangle' | 'star', {
         x: Math.round(x),
         y: Math.round(y),
         width: Math.round(w),
         height: Math.round(h),
-        ...(typeof action.fill === 'string' && HEX.test(action.fill) ? { fill: action.fill } : {}),
-        ...(Number.isFinite(Number(action.cornerRadius)) ? { cornerRadius: Math.round(Number(action.cornerRadius)) } : {}),
-        ...(Number.isFinite(Number(action.rotation)) ? { rotation: Number(action.rotation) } : {}),
+        ...(colorOk(action.fill) ? { fill: action.fill } : {}),
+        ...(colorOk(action.stroke) ? { stroke: action.stroke } : {}),
+        ...(sw !== null ? { strokeWidth: Math.min(60, Math.max(0, Math.round(sw))) } : {}),
+        ...(cr !== null ? { cornerRadius: Math.max(0, Math.round(cr)) } : {}),
+        ...(rot !== null ? { rotation: rot } : {}),
       })
       // v0.33 (agent): native gradient fill (add_shape gradientFrom/To).
       const gradient = normalizeGradient(action.gradient)
@@ -310,32 +333,52 @@ export async function applyDesignAction(action: DesignAction, caller?: ActionCal
       const ids = resolveIds(action.ids)
       if (!ids.length) return 'No matching elements'
       const raw = (action.patch ?? {}) as Record<string, unknown>
+      const finite = (v: unknown): number | null =>
+        typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null
+      const colorOk = (v: unknown): v is string =>
+        typeof v === 'string' && (HEX.test(v) || /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(v.trim()) || v.trim().toLowerCase() === 'transparent')
       const patch: Record<string, unknown> = {}
-      if (typeof raw.fill === 'string' && HEX.test(raw.fill)) patch.fill = raw.fill
+      if (colorOk(raw.fill)) patch.fill = raw.fill
+      if (colorOk(raw.stroke)) patch.stroke = raw.stroke
+      const sw = finite(raw.strokeWidth)
+      if (sw !== null) patch.strokeWidth = Math.min(60, Math.max(0, sw))
+      const cr = finite(raw.cornerRadius)
+      if (cr !== null) patch.cornerRadius = Math.min(400, Math.max(0, cr))
       if (typeof raw.text === 'string' && raw.text.length <= 400) patch.text = raw.text
-      if (Number.isFinite(Number(raw.fontSize))) patch.fontSize = Math.min(300, Math.max(6, Number(raw.fontSize)))
+      const fs = finite(raw.fontSize)
+      if (fs !== null) patch.fontSize = Math.min(300, Math.max(6, fs))
       if (typeof raw.bold === 'boolean') patch.bold = raw.bold
       if (typeof raw.fontFamily === 'string' && raw.fontFamily.length <= 60) patch.fontFamily = raw.fontFamily
-      if (Number.isFinite(Number(raw.x))) patch.x = Number(raw.x)
-      if (Number.isFinite(Number(raw.y))) patch.y = Number(raw.y)
-      if (Number.isFinite(Number(raw.width))) patch.width = Math.max(8, Number(raw.width))
-      if (Number.isFinite(Number(raw.height))) patch.height = Math.max(8, Number(raw.height))
-      if (Number.isFinite(Number(raw.lineHeight))) patch.lineHeight = Math.min(3, Math.max(0.8, Number(raw.lineHeight)))
-      if (Number.isFinite(Number(raw.letterSpacing))) patch.letterSpacing = Number(raw.letterSpacing)
+      const px = finite(raw.x)
+      if (px !== null) patch.x = px
+      const py = finite(raw.y)
+      if (py !== null) patch.y = py
+      const pw = finite(raw.width)
+      if (pw !== null) patch.width = Math.max(8, pw)
+      const ph = finite(raw.height)
+      if (ph !== null) patch.height = Math.max(8, ph)
+      const lh = finite(raw.lineHeight)
+      if (lh !== null) patch.lineHeight = Math.min(3, Math.max(0.8, lh))
+      const ls = finite(raw.letterSpacing)
+      if (ls !== null) patch.letterSpacing = ls
       // v0.33: the server-validated surface the client used to DROP —
       // rotation/opacity/align/curve/brightness… were advertised by the
       // tool, validated server-side, then silently ignored here (the
       // same "acked but not applied" class as the missing stickers).
       // Everything the agent is promised now actually applies.
-      if (Number.isFinite(Number(raw.rotation))) patch.rotation = Number(raw.rotation)
-      if (Number.isFinite(Number(raw.opacity))) patch.opacity = Math.min(1, Math.max(0, Number(raw.opacity)))
+      const rot = finite(raw.rotation)
+      if (rot !== null) patch.rotation = rot
+      const op = finite(raw.opacity)
+      if (op !== null) patch.opacity = Math.min(1, Math.max(0, op))
       if (raw.align === 'left' || raw.align === 'center' || raw.align === 'right') patch.align = raw.align
-      if (Number.isFinite(Number(raw.curve))) patch.curve = Math.min(180, Math.max(-180, Number(raw.curve)))
+      const cv = finite(raw.curve)
+      if (cv !== null) patch.curve = Math.min(180, Math.max(-180, cv))
       for (const flag of ['italic', 'underline', 'strike', 'uppercase', 'flipH', 'flipV', 'locked', 'visible'] as const) {
         if (typeof raw[flag] === 'boolean') patch[flag] = raw[flag] === true
       }
       for (const adj of ['brightness', 'contrast', 'saturation'] as const) {
-        if (Number.isFinite(Number(raw[adj]))) patch[adj] = Math.min(100, Math.max(-100, Number(raw[adj])))
+        const av = finite(raw[adj])
+        if (av !== null) patch[adj] = Math.min(100, Math.max(-100, av))
       }
       // v0.33: the native effects surface — gradient fills, text
       // effects (neon/glow/drop…), per-element shadows.
@@ -345,12 +388,15 @@ export async function applyDesignAction(action: DesignAction, caller?: ActionCal
       if (eff && TEXT_EFFECTS.some((t) => t.id === eff)) patch.effect = eff
       if (raw.shadow && typeof raw.shadow === 'object') {
         const s = raw.shadow as Record<string, unknown>
+        const sb = finite(s.blur)
+        const sox = finite(s.offsetX)
+        const soy = finite(s.offsetY)
         patch.shadow = {
           ...DEFAULT_SHADOW,
           ...(typeof s.color === 'string' && HEX.test(s.color) ? { color: s.color } : {}),
-          ...(Number.isFinite(Number(s.blur)) ? { blur: Math.min(120, Math.max(0, Number(s.blur))) } : {}),
-          ...(Number.isFinite(Number(s.offsetX)) ? { offsetX: Number(s.offsetX) } : {}),
-          ...(Number.isFinite(Number(s.offsetY)) ? { offsetY: Number(s.offsetY) } : {}),
+          ...(sb !== null ? { blur: Math.min(120, Math.max(0, sb)) } : {}),
+          ...(sox !== null ? { offsetX: sox } : {}),
+          ...(soy !== null ? { offsetY: soy } : {}),
           enabled: true,
         }
       }

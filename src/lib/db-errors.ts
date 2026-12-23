@@ -43,13 +43,14 @@ export function classifyDbError(error: unknown): DbErrorPayload['code'] {
   const code = e?.code ?? ''
   const message = e?.message ?? ''
 
+  // Check PgBouncer prepared-statement errors BEFORE generic "does not exist"
+  if (/prepared statement .* does not exist/i.test(message) || code === 'P2023') return 'DB_UNREACHABLE'
   // P2021 table does not exist / P2022 column does not exist / P2025 record not found on bootstrap
   if (code === 'P2021' || code === 'P2022' || /does not exist/i.test(message)) return 'DB_NOT_MIGRATED'
   // P1001 can't reach / P1002 timed out connecting / P1000 auth failed
   if (code === 'P1001') return 'DB_UNREACHABLE'
   if (code === 'P1002') return 'DB_TIMEOUT'
   if (code === 'P1000' || /password authentication failed/i.test(message)) return 'DB_UNREACHABLE'
-  if (/prepared statement .* does not exist/i.test(message) || code === 'P2023') return 'DB_UNREACHABLE'
   if (/timed out|timeout|ETIMEDOUT/i.test(message)) return 'DB_TIMEOUT'
   if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET/i.test(message)) return 'DB_UNREACHABLE'
   return 'DB_UNKNOWN'

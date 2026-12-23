@@ -1,5 +1,8 @@
+import crypto from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { withProvider } from '@/lib/ai/provider'
+import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
+import { anonHashFrom } from '@/lib/auth/anon'
 import { withLogging } from '@/lib/observability'
 import {
   AGENT_PROTOCOL_VERSION,
@@ -63,6 +66,8 @@ interface RunBridge {
   confirms: Map<string, (ok: boolean) => void>
   /** apply acks, FIFO */
   acks: ((ack: { ok: boolean; message?: string; design?: AgentDesignCtx }) => void)[]
+  /** early apply acks that arrived before awaitApply registered */
+  pendingAcks: { ok: boolean; message?: string; design?: AgentDesignCtx }[]
   /** brief validation result pushed by the client (Phase 5) */
   briefResult: ((r: { satisfied: boolean; unmet: string[] } | null) => void) | null
   /** briefResult that arrived before the loop asked (the panel answers
@@ -77,14 +82,26 @@ interface RunBridge {
   /** client-abort flag (Stop button closes the stream; the route
    *  notices via req.signal too) */
   aborted: boolean
+  /** caller identity that created this run — only the same user/anon session may post bridge messages */
+  callerKey: string
 }
 
 /** live runs keyed by run id — the side-channel POST targets these */
 const bridges = new Map<string, RunBridge>()
 
-/** tiny id for runs */
+/** cryptographically unguessable id for runs */
 function newRunId(): string {
-  return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  return `run-${crypto.randomBytes(24).toString('base64url')}`
+}
+
+async function resolveBridgeCallerKey(req: NextRequest): Promise<string> {
+  try {
+    const user = await getSessionUser(req)
+    if (user?.id) return `u:${user.id}`
+  } catch {
+    /* ignore session failure */
+  }
+  return `a:${anonHashFrom(req)}`
 }
 
 /** v0.32.1 (review P1): the stored brief, read AUTHORITATIVELY. When
@@ -93,8 +110,29 @@ function newRunId(): string {
  *  post cannot tamper with what the run is gated on. The posted
  *  aiBrief is only the fallback (designs whose provenance is not yet
  *  persisted, or a DB hiccup). */
-async function authoritativeStoredBrief(design: AgentDesignCtx): Promise<DesignBrief | null> {
-  if (design.designId) {
+/** Verify the caller is authorized to read/write DB records for designId. */
+async function canAccessDesignForAgent(
+  designId: string | null | undefined,
+  userId: string | null,
+  req: NextRequest,
+): Promise<boolean> {
+  if (!designId) return false
+  try {
+    const row = await db.design.findUnique({
+      where: { id: designId },
+      select: { id: true, ownerId: true, anonKey: true, deletedAt: true },
+    })
+    if (!row || row.deletedAt) return false
+    if (userId && row.ownerId === userId) return true
+    if (!row.ownerId && row.anonKey && row.anonKey === anonHashFrom(req)) return true
+    return false
+  } catch {
+    return false
+  }
+}
+
+async function authoritativeStoredBrief(design: AgentDesignCtx, allowDb: boolean): Promise<DesignBrief | null> {
+  if (design.designId && allowDb) {
     try {
       const row = await getDesignProvenance(design.designId)
       if (row) return row.brief
@@ -153,8 +191,28 @@ async function __naixte_post(req: NextRequest) {
   // assistant feature's rate-limit budget.
   const bridgeId = req.nextUrl.searchParams.get('bridge')
   if (bridgeId && !message) {
+    const originHeader = req.headers.get('origin') ?? req.headers.get('referer')
+    const sameOriginOk =
+      isSameOrigin(req) ||
+      Boolean(
+        originHeader &&
+          !req.headers.get('host') &&
+          !req.headers.get('x-forwarded-host') &&
+          (() => {
+            try {
+              return new URL(originHeader).host === req.nextUrl.host
+            } catch {
+              return false
+            }
+          })(),
+      )
+    if (!sameOriginOk) return new Response(JSON.stringify(CSRF_REJECTED), { status: 403 })
     const bridge = bridges.get(bridgeId)
     if (!bridge) return new Response(JSON.stringify({ error: 'Unknown or finished run.' }), { status: 404 })
+    const callerKey = await resolveBridgeCallerKey(req)
+    if (bridge.callerKey !== callerKey) {
+      return new Response(JSON.stringify({ error: 'Unknown or finished run.' }), { status: 404 })
+    }
     if (body.confirm) {
       const pending = bridge.confirms.get(body.confirm.tool)
       if (pending) {
@@ -165,7 +223,11 @@ async function __naixte_post(req: NextRequest) {
     if (body.ack) {
       if (body.ack.design) bridge.latestDesign = body.ack.design
       const resolve = bridge.acks.shift()
-      resolve?.({ ok: body.ack.ok, message: body.ack.message, design: body.ack.design })
+      if (resolve) {
+        resolve({ ok: body.ack.ok, message: body.ack.message, design: body.ack.design })
+      } else {
+        bridge.pendingAcks.push({ ok: body.ack.ok, message: body.ack.message, design: body.ack.design })
+      }
     }
     if (body.briefResult !== undefined) {
       const resolve = bridge.briefResult
@@ -231,7 +293,11 @@ async function __naixte_post(req: NextRequest) {
       t.zai.chat.completions.create as unknown as RawCreate
     /** one turn through ONE target (json-mode negotiation included).
      *  Token usage is accumulated when the gateway reports it. */
-    const callOnce = async (t: ChatTarget, msgs: { role: 'system' | 'user' | 'assistant'; content: string }[]) => {
+    const callOnce = async (
+      t: ChatTarget,
+      msgs: { role: 'system' | 'user' | 'assistant'; content: string }[],
+      expectJson = true,
+    ) => {
       const base: Record<string, unknown> = {
         ...(t.model ? { model: t.model } : {}),
         messages: msgs,
@@ -245,12 +311,13 @@ async function __naixte_post(req: NextRequest) {
         if (u && typeof u.completion_tokens === 'number') completionTokens += u.completion_tokens
       }
       try {
-        const completion = await callJson(jsonModeLive)
+        const completion = await callJson(expectJson && jsonModeLive)
         capture(completion)
         return String(completion.choices[0]?.message?.content ?? '')
       } catch (e) {
         const msg = String((e as Error | undefined)?.message ?? e)
         if (
+          expectJson &&
           jsonModeLive &&
           jsonModePref === 'auto' &&
           /(?:\b(?:400|404|422)\b|response_format|json_object|unknown field|not supported|unsupported)/i.test(msg)
@@ -315,9 +382,12 @@ async function __naixte_post(req: NextRequest) {
           const slots = r.slots.split(',').map((s) => s.trim())
           if (!slots.includes('text')) continue
           const model = (() => { try { const m = r.models as { text?: string } | null; return m?.text } catch { return undefined } })()
-          if (seenBase.has(`byok:${r.id}`)) continue
+          // Skip the primary BYOK provider (which matches ctx.label and ctx.model when ctx.source === 'user')
+          if (ctx.source === 'user' && r.label === ctx.label && (model ?? undefined) === (ctx.model ?? undefined)) continue
+          const key = `byok:${r.id}`
+          if (seenBase.has(key)) continue
           const zai = await makeClient(r.baseUrl, r.apiKey)
-          await addTarget({ key: `byok:${r.label}`, zai: zai as unknown as ChatTarget['zai'], model })
+          await addTarget({ key, zai: zai as unknown as ChatTarget['zai'], model })
         }
       } catch {
         /* BYOK must never break the fallback chain */
@@ -329,9 +399,12 @@ async function __naixte_post(req: NextRequest) {
     // report nothing). Surfaced in the run's final usage event.
     let promptTokens = 0
     let completionTokens = 0
-    const chat = async (msgs: { role: 'system' | 'user' | 'assistant'; content: string }[]) => {
+    const chat = async (
+      msgs: { role: 'system' | 'user' | 'assistant'; content: string }[],
+      expectJson = true,
+    ) => {
       const text = await chatResilient(
-        chatTargets.map((t) => ({ key: t.key, fn: () => callOnce(t, msgs) })),
+        chatTargets.map((t) => ({ key: t.key, fn: () => callOnce(t, msgs, expectJson) })),
         {
           attempts: 3,
           onRetry: (attempt, err, delay) => {
@@ -386,7 +459,8 @@ async function __naixte_post(req: NextRequest) {
     // server-verified — so a client post cannot tamper with what the
     // run is gated on. The client-posted aiBrief stays as the fallback
     // for designs whose provenance is not (yet) persisted.
-    const storedBrief = await authoritativeStoredBrief(design)
+    const designAccessOk = await canAccessDesignForAgent(design.designId, userId, req)
+    const storedBrief = await authoritativeStoredBrief(design, designAccessOk)
     const extracted =
       mode === 'create' || mode === 'improve'
         ? extractBrief(message, design.width, design.height)
@@ -455,31 +529,37 @@ async function __naixte_post(req: NextRequest) {
           // ── 3a. discuss → one completion, no canvas loop ────
           // (product/engineering talk; the design is irrelevant)
           if (mode === 'discuss') {
-            const answer = await chat([
-              {
-                role: 'system',
-                content:
-                  'You are the NAIXTE assistant in a product/engineering discussion. Answer concisely (max 200 words), plain text, practical. Do not output JSON. Do not modify anything.',
-              },
-              ...history,
-              { role: 'user', content: message },
-            ])
+            const answer = await chat(
+              [
+                {
+                  role: 'system',
+                  content:
+                    'You are the NAIXTE assistant in a product/engineering discussion. Answer concisely (max 200 words), plain text, practical. Do not output JSON. Do not modify anything.',
+                },
+                ...history,
+                { role: 'user', content: message },
+              ],
+              false,
+            )
             emit({ v: AGENT_PROTOCOL_VERSION, type: 'done', summary: answer.slice(0, 1600), steps: 1, toolCalls: 0 })
             return
           }
 
           // ── 3b. explain → one grounded answer ───────────────
           if (mode === 'explain') {
-            const answer = await chat([
-              {
-                role: 'system',
-                content:
-                  'You are the NAIXTE design assistant. Answer the question about the CURRENT design below concisely (max 150 words), plain text. Ground every claim in the state shown — never invent elements. Do not output JSON.\n\nCURRENT DESIGN:\n' +
-                  serializeDesignContext(design),
-              },
-              ...history,
-              { role: 'user', content: message },
-            ])
+            const answer = await chat(
+              [
+                {
+                  role: 'system',
+                  content:
+                    'You are the NAIXTE design assistant. Answer the question about the CURRENT design below concisely (max 150 words), plain text. Ground every claim in the state shown — never invent elements. Do not output JSON.\n\nCURRENT DESIGN:\n' +
+                    serializeDesignContext(design),
+                },
+                ...history,
+                { role: 'user', content: message },
+              ],
+              false,
+            )
             emit({ v: AGENT_PROTOCOL_VERSION, type: 'done', summary: answer.slice(0, 1600), steps: 1, toolCalls: 0 })
             return
           }
@@ -489,11 +569,13 @@ async function __naixte_post(req: NextRequest) {
           const bridge: RunBridge = {
             confirms: new Map(),
             acks: [],
+            pendingAcks: [],
             briefResult: null,
             pendingBriefResult: null,
             capture: null,
             latestDesign: design,
             aborted: false,
+            callerKey: userId ? `u:${userId}` : `a:${anonHashFrom(req)}`,
           }
           bridges.set(runId, bridge)
           // tell the client the run id so its side-channel POSTs can
@@ -511,7 +593,7 @@ async function __naixte_post(req: NextRequest) {
           // of restarting (and duplicating) it.
           let ledgerLines: string[] = []
           let recoveryLines: string[] = []
-          if (design.designId) {
+          if (design.designId && designAccessOk) {
             try {
               const rows = await db.designAgentRun.findMany({
                 where: { designId: design.designId, NOT: { status: 'running' } },
@@ -561,7 +643,7 @@ async function __naixte_post(req: NextRequest) {
           // the recoverable trace.
           const runStartedAt = Date.now()
           let runRowId: string | null = null
-          if (design.designId) {
+          if (design.designId && designAccessOk) {
             try {
               const row = await db.designAgentRun.create({
                 data: {
@@ -646,19 +728,27 @@ async function __naixte_post(req: NextRequest) {
                     resolve({ ok: false, message: 'the run was stopped — the document was not verified as changed' })
                     return
                   }
-                  bridge.acks.push((ack) => resolve({ ok: ack.ok, message: ack.message }))
-                  // v0.29.3 — FAIL CLOSED: a timed-out apply ack now
-                  // resolves ok:false. The old "ack timeout — assumed
-                  // applied" let the model believe edits landed when
-                  // the client never confirmed them, so it built on a
-                  // fiction and the completion summary described work
-                  // that was never applied. The model is told the
-                  // action was NOT applied; it can retry or finish
-                  // honestly.
-                  setTimeout(
-                    () => resolve({ ok: false, message: 'ack timeout — the client did NOT confirm the apply; the document was not verified as changed. Retry once, or verify with get_page_state.' }),
-                    60_000,
-                  )
+                  const early = bridge.pendingAcks.shift()
+                  if (early) {
+                    resolve({ ok: early.ok, message: early.message })
+                    return
+                  }
+                  let settled = false
+                  const waiter = (ack: { ok: boolean; message?: string; design?: AgentDesignCtx }) => {
+                    if (settled) return
+                    settled = true
+                    clearTimeout(timer)
+                    resolve({ ok: ack.ok, message: ack.message })
+                  }
+                  bridge.acks.push(waiter)
+                  // v0.29.3 — FAIL CLOSED: a timed-out apply ack resolves ok:false and removes its waiter from FIFO.
+                  const timer = setTimeout(() => {
+                    if (settled) return
+                    settled = true
+                    const idx = bridge.acks.indexOf(waiter)
+                    if (idx >= 0) bridge.acks.splice(idx, 1)
+                    resolve({ ok: false, message: 'ack timeout — the client did NOT confirm the apply; the document was not verified as changed. Retry once, or verify with get_page_state.' })
+                  }, 60_000)
                 }),
               // v0.29.3: the loop's mid-run capture — the panel answers
               // on the bridge with {capture: {image: dataUrl}}. A
@@ -725,7 +815,7 @@ async function __naixte_post(req: NextRequest) {
                 turns: loopResult.steps,
                 toolCalls: loopResult.toolCalls,
                 elapsedMs: Date.now() - runStartedAt,
-                modelCalls: 0,
+                modelCalls: loopResult.modelCalls ?? 0,
                 ...(promptTokens || completionTokens ? { promptTokens, completionTokens } : {}),
               })
             }
@@ -737,7 +827,7 @@ async function __naixte_post(req: NextRequest) {
             // exception path (loopResult null) marks the row
             // interrupted — its applied work is recoverable. Best-effort:
             // a ledger write failure never surfaces as an agent error.
-            if (design.designId) {
+            if (design.designId && designAccessOk) {
               try {
                 const interrupted = loopResult === null
                 // v0.34.2: a client-aborted run finalizes as STOPPED

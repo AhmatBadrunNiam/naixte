@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { withProvider, resolveSlot, rateLimit, describeProviderError, recordUsage, type ResolvedSlot } from '@/lib/ai/provider'
+import { withProvider, resolveSlotForUser, rateLimit, describeProviderError, recordUsage, type ResolvedSlot } from '@/lib/ai/provider'
+import { getSessionUser } from '@/lib/auth/session'
+import { safeFetch } from '@/lib/mcp/ssrf-guard'
 import { aiFeatureEnabled } from '@/lib/admin/config'
 import { withLogging } from '@/lib/observability'
+
+const SAFE_VIDEO_MIME = /^video\/(mp4|webm|ogg|quicktime)\b/i
+function safeVideoContentType(raw: string | null): string {
+  return raw && SAFE_VIDEO_MIME.test(raw) ? raw.split(';')[0]!.trim() : 'video/mp4'
+}
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -149,7 +156,8 @@ async function __naixte_post(req: NextRequest) {
     : '1024x576'
 
   return withProvider('video', req, { limit: 3, windowSec: 60 }, async () => {
-    const slot = await resolveSlot('video')
+    const user = await getSessionUser(req)
+    const slot = await resolveSlotForUser('video', user?.id ?? null)
     if (!slot) {
       // unreachable — withProvider already 503'd — but stay total
       return NextResponse.json({ error: 'No video provider configured.' }, { status: 503 })
@@ -227,14 +235,16 @@ async function __naixte_get(req: NextRequest) {
   if (!rl.ok) {
     return NextResponse.json({ error: `Too many requests — retry in ${rl.retryAfterSec}s.` }, { status: 429 })
   }
-  const slot = await resolveSlot('video')
+  const user = await getSessionUser(req)
+  const slot = await resolveSlotForUser('video', user?.id ?? null)
   if (!slot) {
     return NextResponse.json({ error: 'No video provider configured.' }, { status: 503 })
   }
 
+  try {
   // ── z-ai dialect: one poll endpoint for both status and content ──
   if (isZai) {
-    const r = await fetch(zaiPollUrl(slot.baseUrl, taskId), { headers: providerHeaders(slot) })
+    const r = await fetch(zaiPollUrl(slot.baseUrl, taskId), { headers: providerHeaders(slot), signal: AbortSignal.timeout(20_000) })
     const text = await r.text()
     let parsed: Record<string, unknown> = {}
     try {
@@ -255,14 +265,16 @@ async function __naixte_get(req: NextRequest) {
       if (!item?.url) {
         return NextResponse.json({ error: 'The video is not ready yet.' }, { status: 404 })
       }
-      const upstream = await fetch(item.url)
+      const upstream = await safeFetch(item.url, { signal: AbortSignal.timeout(25_000) })
       if (!upstream.ok || !upstream.body) {
         void recordUsage('video', slot.label ?? slot.source, false, { status: upstream.status })
         return NextResponse.json({ error: 'The video is not ready yet.' }, { status: 502 })
       }
       return new NextResponse(upstream.body, {
         headers: {
-          'Content-Type': upstream.headers.get('content-type') ?? 'video/mp4',
+          'Content-Type': safeVideoContentType(upstream.headers.get('content-type')),
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
           'Cache-Control': 'private, max-age=300',
           'Content-Disposition': `inline; filename="naixte-video-${taskId}-${index}.mp4"`,
         },
@@ -271,7 +283,7 @@ async function __naixte_get(req: NextRequest) {
     // status poll — the "z:" prefix rides along so the client's next
     // poll (and the video element's src) keeps routing correctly
     const status = normalizeVideoStatus(parsed, id)
-    void recordUsage('video', slot.label ?? slot.source, status.status === 'failed', {
+    void recordUsage('video', slot.label ?? slot.source, status.status !== 'failed', {
       status: r.status,
       error: status.error,
     })
@@ -284,6 +296,7 @@ async function __naixte_get(req: NextRequest) {
     const index = Math.max(0, Math.round(Number(url.searchParams.get('index')) || 0))
     const upstream = await fetch(`${videoBase(slot.baseUrl)}/${taskId}/content?index=${index}`, {
       headers: providerHeaders(slot),
+      signal: AbortSignal.timeout(25_000),
     })
     if (!upstream.ok || !upstream.body) {
       void recordUsage('video', slot.label ?? slot.source, false, { status: upstream.status })
@@ -291,7 +304,9 @@ async function __naixte_get(req: NextRequest) {
     }
     return new NextResponse(upstream.body, {
       headers: {
-        'Content-Type': upstream.headers.get('content-type') ?? 'video/mp4',
+        'Content-Type': safeVideoContentType(upstream.headers.get('content-type')),
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
         'Cache-Control': 'private, max-age=300',
         'Content-Disposition': `inline; filename="naixte-video-${taskId}-${index}.mp4"`,
       },
@@ -301,6 +316,7 @@ async function __naixte_get(req: NextRequest) {
   // status poll
   const r = await fetch(`${videoBase(slot.baseUrl)}/${taskId}`, {
     headers: providerHeaders(slot),
+    signal: AbortSignal.timeout(20_000),
   })
   const text = await r.text()
   let parsed: unknown = {}
@@ -315,11 +331,16 @@ async function __naixte_get(req: NextRequest) {
     return NextResponse.json({ error: 'Polling failed.', ...(info.message ? { detail: info.message } : {}) }, { status: 502 })
   }
   const status = normalizeVideoStatus(parsed, id)
-  void recordUsage('video', slot.label ?? slot.source, status.status === 'failed', {
+  void recordUsage('video', slot.label ?? slot.source, status.status !== 'failed', {
     status: r.status,
     error: status.error,
   })
   return NextResponse.json(status)
+  } catch (err) {
+    const info = describeProviderError(err)
+    void recordUsage('video', slot.label ?? slot.source, false, { error: info.message })
+    return NextResponse.json({ error: 'Video service unreachable.', ...(info.message ? { detail: info.message } : {}) }, { status: 502 })
+  }
 }
 
 // v0.12.5 (H7): opt-in request logging wrapper — passthrough

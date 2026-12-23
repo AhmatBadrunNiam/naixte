@@ -318,8 +318,17 @@ export async function runDesignAgent(opts: {
       stages.push({ name: `render (pass ${passes})`, ok: true, detail: 'rendered the real pages for visual review', modelCall: false })
 
       if (isAborted()) return abortedRun({ brief, spec: current.spec })
-      const critiqueRaw = await opts.model.critique!({ brief, image: rendered.image })
-      modelCalls += 1
+      let critiqueRaw: string
+      try {
+        critiqueRaw = await opts.model.critique!({ brief, image: rendered.image })
+        modelCalls += 1
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.slice(0, 140) : 'vision critique failed'
+        stages.push({ name: `critique (pass ${passes})`, ok: false, detail: `vision provider failed (${msg}) — visual verification unavailable; passing design kept`, modelCall: true })
+        visualPasses.push({ round: passes, issues: [], summary: '', action: 'unavailable' })
+        visualVerification = 'unavailable'
+        break
+      }
       const critique = parseCritiqueResponse(critiqueRaw)
       if (!critique) {
         stages.push({ name: `critique (pass ${passes})`, ok: false, detail: 'critique reply unparseable — discarded (fail-closed; no invented issues)', modelCall: true })
@@ -386,16 +395,25 @@ export async function runDesignAgent(opts: {
       const triggering = actionableIssues({ summary: '', issues: visualPasses[visualPasses.length - 1].issues, advisory: true })
       const reRendered = await opts.renderer!.render(accepted.compiled.pages, accepted.spec)
       if (reRendered) {
-        const reCritiqueRaw = await opts.model.critique!({ brief, image: reRendered.image })
-        modelCalls += 1
-        const reCritique = parseCritiqueResponse(reCritiqueRaw)
-        if (reCritique) {
-          const remaining = actionableIssues(reCritique)
-          stages.push({ name: 'verify (post-revision)', ok: remaining.length === 0, detail: `${remaining.length} actionable issue(s) after the correction (was ${triggering.length})`, modelCall: true })
-          visualVerification = remaining.length < triggering.length ? 'improved' : 'unverified'
-        } else {
-          stages.push({ name: 'verify (post-revision)', ok: false, detail: 'verification critique unparseable — discarded (fail-closed)', modelCall: true })
+        let reCritiqueRaw: string | null = null
+        try {
+          reCritiqueRaw = await opts.model.critique!({ brief, image: reRendered.image })
+          modelCalls += 1
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.slice(0, 140) : 'vision critique failed'
+          stages.push({ name: 'verify (post-revision)', ok: false, detail: `verification critique failed (${msg}) — passing design kept`, modelCall: true })
           visualVerification = 'unverified'
+        }
+        if (reCritiqueRaw !== null) {
+          const reCritique = parseCritiqueResponse(reCritiqueRaw)
+          if (reCritique) {
+            const remaining = actionableIssues(reCritique)
+            stages.push({ name: 'verify (post-revision)', ok: remaining.length === 0, detail: `${remaining.length} actionable issue(s) after the correction (was ${triggering.length})`, modelCall: true })
+            visualVerification = remaining.length < triggering.length ? 'improved' : 'unverified'
+          } else {
+            stages.push({ name: 'verify (post-revision)', ok: false, detail: 'verification critique unparseable — discarded (fail-closed)', modelCall: true })
+            visualVerification = 'unverified'
+          }
         }
       } else {
         stages.push({ name: 'verify (post-revision)', ok: false, detail: 'renderer unavailable for the verification pass', modelCall: false })

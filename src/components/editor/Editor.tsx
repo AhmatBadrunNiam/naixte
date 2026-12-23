@@ -191,20 +191,27 @@ export default function Editor() {
   // ── v0.5: comments (live refresh) ──
   useComments()
 
-  // ── load pending design (from dashboard) ───────────────────
+  // ── load pending design (from dashboard or live MCP open) ───
   useEffect(() => {
-    if (loadedRef.current) return
-    loadedRef.current = true
-    if (pendingDesign) {
-      loadDesign(pendingDesign)
-      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('split') === '1') {
-        useEditorStore.getState().openSameDesignSplit()
+    if (!loadedRef.current) {
+      loadedRef.current = true
+      if (pendingDesign) {
+        loadDesign(pendingDesign)
+        if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('split') === '1') {
+          useEditorStore.getState().openSameDesignSplit()
+        }
+      } else if (!designId) {
+        // no design to open → back home
+        goDashboard()
       }
-    } else if (!designId) {
-      // no design to open → back home
-      goDashboard()
+      return
     }
-  }, [])
+    // If openEditor(newDesign) was triggered while Editor is already mounted (e.g. MCP rail),
+    // switch smoothly to the new design instead of staying stuck on the previous one.
+    if (pendingDesign && pendingDesign.id !== useEditorStore.getState().designId) {
+      loadDesign(pendingDesign)
+    }
+  }, [pendingDesign, designId, loadDesign, goDashboard])
 
   // ── v0.17 (Wave 2): on-demand webfonts (debounced so live drags/typing don't scan 40+ slides per frame) ──
   useEffect(() => {
@@ -351,10 +358,18 @@ export default function Editor() {
     }
   }, [])
 
+  const saveRetryTimerRef = useRef<number | null>(null)
+  const saveRetryCountRef = useRef(0)
+  const saveRef = useRef<((withThumbnail: boolean) => Promise<boolean>) | null>(null)
+
   const save = useCallback(
-    async (withThumbnail: boolean) => {
+    async (withThumbnail: boolean): Promise<boolean> => {
       const state = useEditorStore.getState()
-      if (!state.designId || state.saving || state.readOnly) return
+      if (!state.designId || state.saving || state.readOnly) return false
+      if (saveRetryTimerRef.current) {
+        window.clearTimeout(saveRetryTimerRef.current)
+        saveRetryTimerRef.current = null
+      }
       state.markSaving()
       try {
         let thumbnail: string | null = null
@@ -367,6 +382,8 @@ export default function Editor() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: state.designName,
+            width: state.width,
+            height: state.height,
             pages: state.pages,
             baseUpdatedAt: state.baseUpdatedAt,
             ...(thumbnail ? { thumbnail } : {}),
@@ -388,9 +405,13 @@ export default function Editor() {
         // loadDesign ran meanwhile (it drops our `saving` lock) — this answer
         // is not about the document that is open now
         const now = useEditorStore.getState()
-        if (now.designId !== state.designId || !now.saving) return
+        if (now.designId !== state.designId || !now.saving) return false
         // compared before the merge below, which replaces `pages` itself
-        const edited = now.pages !== state.pages || now.designName !== state.designName
+        const edited =
+          now.pages !== state.pages ||
+          now.designName !== state.designName ||
+          now.width !== state.width ||
+          now.height !== state.height
         // v0.32.1: the contract was stored or explicitly rejected —
         // either way the pending payload is settled (a rejection is
         // surfaced, never silently retried into a weakened store)
@@ -418,6 +439,7 @@ export default function Editor() {
             createdAt: new Date().toISOString(),
           })
         }
+        saveRetryCountRef.current = 0
         useEditorStore.getState().setBaseUpdatedAt(saved.updatedAt ?? null)
         useEditorStore.getState().markSaved(edited)
         // Server now holds the canonical copy; purge stale IndexedDB mirror when
@@ -427,14 +449,97 @@ export default function Editor() {
         } else if (edited) {
           void persistOfflineDoc()
         }
+        return true
       } catch (err) {
         console.error('Autosave failed', err)
         useEditorStore.setState({ saving: false })
         void persistOfflineDoc()
+        // Schedule exponential backoff retry so a transient blip never leaves changes unsaved forever
+        const attempt = saveRetryCountRef.current + 1
+        saveRetryCountRef.current = attempt
+        if (attempt <= 5 && typeof window !== 'undefined') {
+          const delayMs = Math.min(30_000, 3000 * 2 ** (attempt - 1))
+          saveRetryTimerRef.current = window.setTimeout(() => {
+            saveRetryTimerRef.current = null
+            const latest = useEditorStore.getState()
+            if (latest.dirty && !latest.saving && !latest.readOnly && latest.designId === state.designId) {
+              void saveRef.current?.(false)
+            }
+          }, delayMs)
+        }
+        return false
       }
     },
     [persistOfflineDoc]
   )
+
+  useEffect(() => {
+    saveRef.current = save
+  }, [save])
+
+  useEffect(() => {
+    const onOnline = () => {
+      const latest = useEditorStore.getState()
+      if (latest.dirty && !latest.saving && !latest.readOnly && latest.designId) {
+        saveRetryCountRef.current = 0
+        void save(false)
+      }
+    }
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const latest = useEditorStore.getState()
+      if (latest.dirty || latest.standbyDoc?.dirty) {
+        e.preventDefault()
+      }
+    }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      if (saveRetryTimerRef.current) {
+        window.clearTimeout(saveRetryTimerRef.current)
+        saveRetryTimerRef.current = null
+      }
+    }
+  }, [save])
+
+  // Autosave dirty Split View standby document so cross-file transfers persist automatically
+  useEffect(() => {
+    if (!standbyDoc?.dirty || standbyDoc.readOnly || !standbyDoc.designId || standbyDoc.designId === designId) return
+    const targetId = standbyDoc.designId
+    const t = window.setTimeout(() => {
+      const sb = useEditorStore.getState().standbyDoc
+      if (!sb || !sb.dirty || sb.readOnly || sb.designId !== targetId) return
+      void fetch(`/api/designs/${encodeURIComponent(sb.designId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: sb.designName,
+          width: sb.width,
+          height: sb.height,
+          pages: sb.pages,
+          baseUpdatedAt: sb.baseUpdatedAt,
+        }),
+      })
+        .then(async (r) => {
+          if (!r.ok) return
+          const saved = (await r.json().catch(() => ({}))) as { updatedAt?: string }
+          useEditorStore.setState((cur) => {
+            if (!cur.standbyDoc || cur.standbyDoc.designId !== targetId) return cur
+            const stillEdited = cur.standbyDoc.version !== sb.version
+            return {
+              standbyDoc: {
+                ...cur.standbyDoc,
+                dirty: stillEdited,
+                baseUpdatedAt: saved.updatedAt ?? cur.standbyDoc.baseUpdatedAt,
+              },
+            }
+          })
+        })
+        .catch(() => {})
+    }, 1800)
+    return () => window.clearTimeout(t)
+  }, [standbyDoc?.dirty, standbyDoc?.version, standbyDoc?.designId, standbyDoc?.readOnly, designId])
 
   // debounced autosave on changes; savedAt re-arms it for edits made while
   // a save was in flight (their own timer hit the `saving` guard)
@@ -628,7 +733,9 @@ export default function Editor() {
       if (mod && e.altKey && (e.code === 'KeyV' || e.key.toLowerCase() === 'v') && canMutate) {
         e.preventDefault()
         if (state.copiedStyle && state.selectedIds.length) {
-          state.applyCopiedStyleTo(state.selectedIds[0])
+          for (const targetId of state.selectedIds) {
+            state.applyCopiedStyleTo(targetId)
+          }
         }
         return
       }
@@ -677,7 +784,7 @@ export default function Editor() {
 
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault()
-        if (!state.readOnly) {
+        if (!state.readOnly && state.editingMode === 'editing') {
           if (e.shiftKey) state.redo()
           else state.undo()
         }
@@ -685,14 +792,16 @@ export default function Editor() {
       }
       if (mod && e.key.toLowerCase() === 'y') {
         e.preventDefault()
-        if (!state.readOnly) state.redo()
+        if (!state.readOnly && state.editingMode === 'editing') state.redo()
         return
       }
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault()
         if (!state.readOnly) {
-          void save(true)
-          toast({ title: 'Design saved' })
+          void save(true).then((ok) => {
+            if (ok) toast({ title: 'Design saved' })
+            else if (!useEditorStore.getState().saving) toast({ title: 'Save failed — will retry automatically', variant: 'destructive' })
+          })
         }
         return
       }
@@ -723,14 +832,6 @@ export default function Editor() {
         e.preventDefault()
         const els = (curPage?.elements ?? []).filter((el) => !el.locked)
         state.setSelection(els.map((el) => el.id))
-        return
-      }
-      if (mod && e.key.toLowerCase() === 'l') {
-        e.preventDefault()
-        if (canMutate && state.selectedIds.length) {
-          const hasLocked = (curPage?.elements ?? []).some((el) => state.selectedIds.includes(el.id) && el.locked)
-          state.setLock(state.selectedIds, !hasLocked)
-        }
         return
       }
       if (mod && (e.code === 'BracketRight' || e.code === 'BracketLeft' || e.key === ']' || e.key === '[' || e.key === '}' || e.key === '{')) {
@@ -788,7 +889,16 @@ export default function Editor() {
     const onPaste = (e: ClipboardEvent) => {
       if (isTyping()) return
       const state = useEditorStore.getState()
-      if (state.readOnly) return
+      if (
+        state.readOnly ||
+        state.editingMode !== 'editing' ||
+        state.presentOpen ||
+        state.previewOpen ||
+        state.fileManagerOpen ||
+        state.pages[state.currentPage]?.locked
+      ) {
+        return
+      }
       const dt = e.clipboardData
       if (!dt) return
 
@@ -1056,7 +1166,7 @@ export default function Editor() {
 
   return (
     <div className="h-screen w-full flex flex-col bg-[#0F1015] overflow-hidden">
-      <TopBar onSave={() => save(true)} onShortcuts={() => setShortcutsOpen(true)} />
+      <TopBar onSave={async () => { await save(true) }} onShortcuts={() => setShortcutsOpen(true)} />
       {readOnly && (
         <div className="flex items-center justify-center gap-2 bg-[#3B2A00] border-b border-[#F59E0B]/25 px-4 py-1.5 text-[12px] text-[#FBBF24]" role="status">
           <Eye size={13} /> View-only — this design belongs to another account. Sign in as its owner to edit it.

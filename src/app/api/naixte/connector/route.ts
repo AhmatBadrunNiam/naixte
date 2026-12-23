@@ -3,12 +3,13 @@ import { db } from '@/lib/db'
 import { getSessionUser } from '@/lib/auth/session'
 import { isAdminUser } from '@/lib/admin/guard'
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
+import { rateLimit } from '@/lib/ai/provider'
 import { withLogging } from '@/lib/observability'
 import type { PageData } from '@/lib/types'
 import { naixteQuery } from '@/naixte/db/pg'
 import { auditBrandCompliance, type BrandAuditReport } from '@/naixte/brand-guard'
 import { buildNaixteOperatorSkill } from '@/naixte/mcp/skill-doc'
-import { buildNaixteTools, emitLivePagesReplace, resolveBrandProfile } from '@/naixte/mcp/tools'
+import { buildNaixteTools, emitLivePagesReplace, nextServerHlc, resolveBrandProfile } from '@/naixte/mcp/tools'
 import {
   reflowSlidePage,
   rethemeDeckPages,
@@ -16,12 +17,34 @@ import {
   type SlideLayoutPreset,
 } from '@/naixte/slide-engine'
 
+const VALID_REFLOW_LAYOUTS = new Set<string>([
+  'cover',
+  'agenda',
+  'kpi_grid',
+  'bullets',
+  'two_column',
+  'table',
+  'chart_bar',
+  'timeline',
+  'quote',
+  'closing',
+  'bento_grid',
+  'split_hero',
+  'metrics_chart',
+  'comparison_matrix',
+  'waterfall_bridge',
+  'radar_chart',
+  'golden_circle',
+])
+
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 function resolveEndpointUrl(req: NextRequest): string {
-  const proto = req.headers.get('x-forwarded-proto') || 'http'
-  const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || 'localhost:3000'
+  const rawProto = (req.headers.get('x-forwarded-proto') || 'http').split(',')[0].trim().toLowerCase()
+  const proto = rawProto === 'https' ? 'https' : 'http'
+  const rawHost = (req.headers.get('x-forwarded-host') || req.headers.get('host') || 'localhost:3000').split(',')[0].trim()
+  const host = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : 'localhost:3000'
   return `${proto}://${host}/api/naixte/mcp`
 }
 
@@ -173,6 +196,9 @@ async function __naixte_connector_get(req: NextRequest) {
 
 async function __naixte_connector_post(req: NextRequest) {
   if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
+  if (!rateLimit('naixte-connector', req, 60, 60).ok) {
+    return NextResponse.json({ error: 'Too many requests, please retry shortly.' }, { status: 429 })
+  }
   const user = await getSessionUser(req)
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
 
@@ -227,18 +253,37 @@ async function __naixte_connector_post(req: NextRequest) {
       return NextResponse.json({ error: 'Snapshot not found' }, { status: 404 })
     }
 
+    const oldPages = (Array.isArray(design.pages) ? design.pages : []) as unknown as PageData[]
+    const restoredRaw = (Array.isArray(version.pages) ? version.pages : []) as unknown as PageData[]
+    const stampedRestored = await emitLivePagesReplace(design.id, restoredRaw, {
+      prevPages: oldPages,
+      width: version.width,
+      height: version.height,
+      rename: version.name !== design.name ? version.name : undefined,
+    })
+
     await db.design.update({
       where: { id: design.id },
       data: {
         name: version.name,
         width: version.width,
         height: version.height,
-        pages: version.pages as object,
+        pages: stampedRestored as unknown as object,
       },
     })
 
-    const pages = (Array.isArray(version.pages) ? version.pages : []) as unknown as PageData[]
-    await emitLivePagesReplace(design.id, pages)
+    await naixteQuery(
+      `INSERT INTO naixte.deck_index (canvix_design_id, owner_id, title, slide_count, width, height, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW())
+       ON CONFLICT (canvix_design_id) DO UPDATE SET
+         title = EXCLUDED.title, slide_count = EXCLUDED.slide_count, width = EXCLUDED.width, height = EXCLUDED.height, updated_at = NOW()`,
+      [design.id, design.ownerId, version.name, stampedRestored.length, version.width, version.height]
+    ).catch(() => {})
+    await naixteQuery(
+      `INSERT INTO naixte.mcp_audit_log (actor_kind, user_id, tool_name, design_id, snapshot_version_id, summary)
+       VALUES ('user', $1, 'naixte_rollback_deck', $2, $3, $4)`,
+      [user.id, design.id, version.id, `Rolled back to "${version.label}"`]
+    ).catch(() => {})
 
     return NextResponse.json({ ok: true, designId: design.id, restoredLabel: version.label })
   }
@@ -271,14 +316,19 @@ async function __naixte_connector_post(req: NextRequest) {
     })
 
     const rethemed = rethemeDeckPages(oldPages, brand)
+    const stampedRethemed = await emitLivePagesReplace(design.id, rethemed, { prevPages: oldPages })
     await db.design.update({
       where: { id: design.id },
-      data: { pages: rethemed as unknown as object },
+      data: { pages: stampedRethemed as unknown as object },
     })
-    await emitLivePagesReplace(design.id, rethemed)
     await naixteQuery(
-      `UPDATE naixte.deck_index SET brand_profile_id = $1, updated_at = NOW() WHERE canvix_design_id = $2`,
-      [brand.id, design.id]
+      `INSERT INTO naixte.deck_index (canvix_design_id, owner_id, title, slide_count, width, height, brand_profile_id, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (canvix_design_id) DO UPDATE SET
+         brand_profile_id = EXCLUDED.brand_profile_id,
+         slide_count = EXCLUDED.slide_count,
+         updated_at = NOW()`,
+      [design.id, design.ownerId, design.name, stampedRethemed.length, design.width, design.height, brand.id]
     ).catch(() => {})
     await naixteQuery(
       `INSERT INTO naixte.mcp_audit_log (actor_kind, user_id, tool_name, design_id, snapshot_version_id, summary)
@@ -293,8 +343,8 @@ async function __naixte_connector_post(req: NextRequest) {
     const designId = typeof body.designId === 'string' ? body.designId.trim() : ''
     const slideIndex = Math.max(0, Math.round(Number(body.slideIndex) || 0))
     const targetLayout = typeof body.targetLayout === 'string' ? (body.targetLayout.trim() as SlideLayoutPreset) : null
-    if (!designId || !targetLayout) {
-      return NextResponse.json({ error: 'designId and targetLayout required' }, { status: 400 })
+    if (!designId || !targetLayout || !VALID_REFLOW_LAYOUTS.has(targetLayout)) {
+      return NextResponse.json({ error: 'designId and valid targetLayout required' }, { status: 400 })
     }
     const design = await db.design.findUnique({ where: { id: designId } })
     if (!design || design.deletedAt) return NextResponse.json({ error: 'Design not found' }, { status: 404 })
@@ -328,7 +378,7 @@ async function __naixte_connector_post(req: NextRequest) {
       },
     })
 
-    const stamp = `w:${Date.now().toString(36)}:rf:naixte-mcp-agent`
+    const stamp = nextServerHlc()
     const oldTarget = oldPages[slideIndex]
     const tombstones: Record<string, string> = { ...(oldTarget.tombstones ?? {}) }
     for (const el of oldTarget.elements ?? []) tombstones[el.id] = stamp
@@ -346,7 +396,7 @@ async function __naixte_connector_post(req: NextRequest) {
       where: { id: design.id },
       data: { pages: nextPages as unknown as object },
     })
-    await emitLivePagesReplace(design.id, nextPages)
+    await emitLivePagesReplace(design.id, nextPages, { alreadyStamped: true })
     await naixteQuery(
       `INSERT INTO naixte.mcp_audit_log (actor_kind, user_id, tool_name, design_id, snapshot_version_id, summary)
        VALUES ('user', $1, 'naixte_reflow_slide', $2, $3, $4)`,

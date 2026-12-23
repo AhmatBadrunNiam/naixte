@@ -154,7 +154,9 @@ export default function AudienceDisplayPage() {
       }
       if (msg.kind === 'ZOOM_UPDATE') {
         setConnected(true)
-        setZoomed(Boolean(msg.zoomed))
+        if (blankModeRef.current !== 'frozen') {
+          setZoomed(Boolean(msg.zoomed))
+        }
         return
       }
       if (msg.kind === 'BLANK_UPDATE') {

@@ -161,6 +161,7 @@ export interface LoopResult {
   summary: string
   steps: number
   toolCalls: number
+  modelCalls?: number
   findings?: { severity: 'P0' | 'P1' | 'P2' | 'P3'; issue: string; fix?: string }[]
   plan?: string[]
   verification?: string
@@ -640,7 +641,7 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
     }
 
     // ── compaction (memory + provider context protection) ───
-    if (messages.length > AGENT_GUARDS.maxMessages) {
+    if (messages.length > AGENT_GUARDS.compactAtMessages) {
       const { compacted, from } = compactMessages(messages, requestIndex)
       const to = compacted.length
       messages.length = 0
@@ -937,6 +938,7 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
         summary,
         steps,
         toolCalls,
+        modelCalls,
         findings: [...(turn.findings ?? []), ...(visionFindings ?? [])],
         plan: turn.plan,
         verification,
@@ -1138,6 +1140,7 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
     }
 
     // ── destructive gate ────────────────────────────────────
+    let applyAck: { ok: boolean; message?: string } = { ok: true }
     if (tool.risk === 'destructive' && !deps.confirmed?.has(toolName)) {
       emit({
         v: AGENT_PROTOCOL_VERSION,
@@ -1156,11 +1159,11 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
         })
         continue
       }
-      const ack = (await deps.awaitApply?.()) ?? { ok: true }
-      if (!ack.ok) {
+      applyAck = (await deps.awaitApply?.()) ?? { ok: true }
+      if (!applyAck.ok) {
         messages.push({
           role: 'user',
-          content: `ERROR applying ${toolName}: ${ack.message ?? 'client rejected the action'}. The document was NOT changed. Adjust and retry or finish.`,
+          content: `ERROR applying ${toolName}: ${applyAck.message ?? 'client rejected the action'}. The document was NOT changed. Adjust and retry or finish.`,
         })
         continue
       }
@@ -1174,11 +1177,11 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
         tool: toolName,
         actions: result.actions,
       })
-      const ack = (await deps.awaitApply?.()) ?? { ok: true }
-      if (!ack.ok) {
+      applyAck = (await deps.awaitApply?.()) ?? { ok: true }
+      if (!applyAck.ok) {
         messages.push({
           role: 'user',
-          content: `ERROR applying ${toolName}: ${ack.message ?? 'client rejected the action'}. The document was NOT changed. Adjust and retry or finish.`,
+          content: `ERROR applying ${toolName}: ${applyAck.message ?? 'client rejected the action'}. The document was NOT changed. Adjust and retry or finish.`,
         })
         continue
       }
@@ -1191,6 +1194,14 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
     // get_page_state/measure/plan/validate — never do)
     if (tool.risk === 'write' || tool.risk === 'destructive') {
       designChanges += 1
+      // Subsequent edits invalidate prior brief validation so the final state is re-verified.
+      briefValidated = false
+      // Refresh validIds & 2D spatial context immediately from latest acked client state.
+      if (deps.refreshedContext) {
+        const refreshed = deps.refreshedContext()
+        toolCtx.validIds = contextValidIds(refreshed)
+        Object.assign(toolCtx, spatialCtx(refreshed))
+      }
       // v0.32.7 · persistent execution: applied writes ride the
       // run state — recovery knows what already landed
       appliedLog.push({
@@ -1199,7 +1210,11 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
       })
       persist('running')
     }
-    emit({ v: AGENT_PROTOCOL_VERSION, type: 'observation', stepIndex: steps - 1, message: result.observation })
+    const effectiveObservation =
+      toolName === 'measure_text' && applyAck.message
+        ? `${result.observation} Result: ${applyAck.message}`
+        : result.observation
+    emit({ v: AGENT_PROTOCOL_VERSION, type: 'observation', stepIndex: steps - 1, message: effectiveObservation })
 
     // usage telemetry: immediately on the first apply, then at most
     // every 2s (the panel shows live counts without waiting)
@@ -1224,7 +1239,13 @@ export async function runAgentLoop(deps: LoopDeps): Promise<LoopResult> {
     }
 
 
-    messages.push({ role: 'user', content: observationFor(toolName, result, true) })
+    messages.push({
+      role: 'user',
+      content:
+        toolName === 'measure_text' && applyAck.message
+          ? `Tool measure_text: ${applyAck.message}`
+          : observationFor(toolName, result, true),
+    })
 
     // disclose approaching compaction so the model wraps up cleanly
     if (messages.length === AGENT_GUARDS.turnWarnAt) {

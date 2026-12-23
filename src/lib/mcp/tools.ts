@@ -159,17 +159,21 @@ async function getDesign(designId: string, scope: OwnerScope = null) {
 }
 
 async function saveDesign(designId: string, pages: PageData[], scope: OwnerScope = null): Promise<void> {
-  // user rail: the write is re-scoped at the DB (updateMany + ownerId)
-  // so an id swap between getDesign and save can never leak a write
-  // onto someone else's design; 0 rows updated = silently no-op.
-  const where = scope ? { id: designId, ownerId: scope.ownerId } : { id: designId }
-  await db.design.updateMany({
+  // user rail: the write is re-scoped at the DB (updateMany + ownerId + deletedAt: null)
+  // so an id swap or concurrent soft-delete can never leak a write or broadcast a phantom event.
+  const where = scope
+    ? { id: designId, ownerId: scope.ownerId, deletedAt: null }
+    : { id: designId, deletedAt: null }
+  const updated = await db.design.updateMany({
     where,
     data: {
       pages: pages as unknown as object,
       updatedAt: new Date(),
     },
   })
+  if (updated.count === 0) {
+    throw new Error('Design not found or no longer editable.')
+  }
   // propagate to live collaborators — the same op the collab client replays
   await db.designEvent
     .create({
@@ -719,6 +723,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
     handler: async (args) => {
       const designId = asString(args.design_id)
       const url = asString(args.url)
+      // Verify design exists & caller owns it BEFORE issuing outbound image fetch.
+      const precheck = await getDesign(designId, ownerFilter ?? null)
+      if (!precheck) return fail(`Design "${designId}" not found.`)
       let fetched: { src: string; width: number; height: number }
       try {
         fetched = await fetchImageAsDataUrl(url)
@@ -1213,23 +1220,43 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
     name: 'vision_ground',
     description:
       'Analyze a canvas/page SCREENSHOT with the vision provider and return a grounded element inventory: what is visible, ' +
-      'where (normalized 0..1 bounds AND page-pixel boxes), in what colors. Use it to reason about layout before acting with ' +
-      'update_element / add_text / add_shape, or to answer "what does this design look like". Requires the vision slot provider. ' +
-      'Input: image (dataURL) + optional width/height of the page the screenshot shows (for pixel mapping) + optional question (focus).',
+      'where (normalized 0..1 bounds AND page-pixel boxes), in what colors. Pass EITHER `design_id` (recommended: server renders the page directly to PNG) OR `image` (PNG/JPEG/WebP dataURL).',
     inputSchema: {
       type: 'object',
       properties: {
-        image: { type: 'string', description: 'PNG/JPEG dataURL of the canvas screenshot' },
-        width: { type: 'number', minimum: 1, maximum: 8000, description: 'Page width in px (default 1080)' },
-        height: { type: 'number', minimum: 1, maximum: 8000, description: 'Page height in px (default 1080)' },
+        design_id: { type: 'string', description: 'Optional NAIXTE design ID — server renders the page to PNG directly' },
+        page: { type: 'number', minimum: 0, description: '0-based page index when design_id is supplied (default 0)' },
+        image: { type: 'string', description: 'PNG/JPEG/WebP dataURL of the canvas screenshot (alternative to design_id)' },
+        width: { type: 'number', minimum: 1, maximum: 8000, description: 'Page width in px (default 1080 or design width)' },
+        height: { type: 'number', minimum: 1, maximum: 8000, description: 'Page height in px (default 1080 or design height)' },
         question: { type: 'string', description: 'Optional focus, e.g. "where is the headline?"' },
       },
-      required: ['image'],
     },
     handler: async (args) => {
-      const image = asString(args.image)
+      let image = asString(args.image)
+      let width = clamp(asInt(args.width, 1080), 1, 8000)
+      let height = clamp(asInt(args.height, 1080), 1, 8000)
+      const designId = asString(args.design_id)
+      if (!image && designId) {
+        const design = await getDesign(designId, ownerFilter ?? null)
+        if (!design) return fail(`Design "${designId}" not found.`)
+        const pages = parsePages(design)
+        const pageIdx = clamp(asInt(args.page, 0), 0, Math.max(0, pages.length - 1))
+        const targetPage = pageAt(pages, pageIdx)
+        if (!targetPage) return fail('Design has no pages.')
+        width = design.width
+        height = design.height
+        const svg = exportPageToSVG(targetPage, width, height)
+        const sharpFn = await loadSharp()
+        if (!sharpFn) return fail('Server-side PNG rasterizer (sharp) is unavailable; pass `image` dataURL directly.')
+        const pngBuf = await sharpFn(Buffer.from(svg, 'utf-8'))
+          .resize(1280, 1280, { fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer()
+        image = `data:image/png;base64,${pngBuf.toString('base64')}`
+      }
       if (!image || !/^data:image\/(png|jpeg|webp);base64,/.test(image)) {
-        return fail('Provide a PNG/JPEG/WebP dataURL screenshot in `image`.')
+        return fail('Provide `design_id` or a PNG/JPEG/WebP dataURL screenshot in `image`.')
       }
       if (image.length > 8 * 1024 * 1024) return fail('Screenshot too large — max ~6 MB.')
       // BYO-MCP: user tokens resolve the owner's BYOK vision slot first
@@ -1246,8 +1273,6 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       }
       const rl = rateLimit('mcp-vision', deps.req, 6, 60)
       if (!rl.ok) return fail('Rate limit reached — try again in a minute.')
-      const width = clamp(asInt(args.width, 1080), 1, 8000)
-      const height = clamp(asInt(args.height, 1080), 1, 8000)
       const question = asString(args.question).slice(0, 200)
 
       try {
@@ -1402,23 +1427,65 @@ function sanitizePatch(patch: Record<string, unknown>, el: AnyElement, pageW: nu
         out[key] = asString(value).slice(0, 500)
         break
       // v0.15 (R1): rich text — runs are normalized against the possibly-
-      // patched text (patch {text, spans} lands atomically); a malformed
-      // array is dropped to null (flat), never stored, never corrupts text
+      // patched text (patch {text, spans} lands atomically regardless of key order)
       case 'spans': {
-        const effectiveText = typeof out.text === 'string' ? out.text : ((el as { text?: string }).text ?? '')
+        const effectiveText =
+          typeof patch.text === 'string'
+            ? asString(patch.text).slice(0, 500)
+            : typeof out.text === 'string'
+              ? out.text
+              : ((el as { text?: string }).text ?? '')
         out.spans = normalizeSpans(Array.isArray(value) ? (value as import('@/lib/types').TextSpan[]) : null, effectiveText)
         break
       }
       case 'fill':
       case 'stroke':
+        out[key] = typeof value === 'string' && value.trim().toLowerCase() === 'transparent' ? 'transparent' : asHex(value, '#000000')
+        break
       case 'borderColor':
       case 'headerFill':
       case 'textColor':
       case 'tint':
         out[key] = asHex(value, '#000000')
         break
-      case 'src':
-        out.src = isHttpsUrl(value) || (typeof value === 'string' && value.startsWith('data:image/')) ? value : ((el as { src?: string }).src ?? '')
+      case 'src': {
+        const s = typeof value === 'string' ? value.trim() : ''
+        const safeRasterData = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s) && s.length <= 8 * 1024 * 1024
+        const safeLocalMedia = /^\/api\/media\/[A-Za-z0-9_-]{1,64}$/.test(s) || /^\/photos\/[A-Za-z0-9._/-]+$/.test(s)
+        out.src = safeRasterData || safeLocalMedia ? s : ((el as { src?: string }).src ?? '')
+        break
+      }
+      case 'cells': {
+        if (Array.isArray(value)) {
+          out.cells = value.slice(0, 240).map((c) => {
+            const cell = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>
+            return {
+              text: asString(cell.text).slice(0, 200),
+              ...(typeof cell.fill === 'string' && /^#[0-9a-fA-F]{6}$/.test(cell.fill) ? { fill: cell.fill } : {}),
+              ...(typeof cell.textColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(cell.textColor) ? { textColor: cell.textColor } : {}),
+              ...(typeof cell.bold === 'boolean' ? { bold: cell.bold } : {}),
+            }
+          })
+        }
+        break
+      }
+      case 'colWidths': {
+        if (Array.isArray(value)) {
+          const nums = value.slice(0, 12).map((n) => clamp(asNumber(n, 1), 0.05, 10))
+          if (nums.length > 0) out.colWidths = nums
+        }
+        break
+      }
+      case 'frameShape': {
+        const allowedShapes = ['rect', 'rounded', 'circle', 'pill', 'arch', 'hexagon', 'diamond', 'star'] as const
+        out.frameShape = asEnum(value, allowedShapes, 'rect')
+        break
+      }
+      case 'rows':
+        out.rows = clamp(asInt(value, (el as { rows?: number }).rows ?? 3), 1, 20)
+        break
+      case 'cols':
+        out.cols = clamp(asInt(value, (el as { cols?: number }).cols ?? 3), 1, 12)
         break
       case 'brightness':
       case 'contrast':
@@ -1444,7 +1511,8 @@ function sanitizePatch(patch: Record<string, unknown>, el: AnyElement, pageW: nu
         out.labels = sanitizeChartLabels(value)
         break
       case 'series': {
-        const effective = (out.kind ?? (el as { kind?: unknown }).kind) === 'scatter'
+        const effectiveKind = isChartKind(patch.kind) ? patch.kind : (out.kind ?? (el as { kind?: unknown }).kind)
+        const effective = effectiveKind === 'scatter'
         out.series = sanitizeChartSeries(value, effective)
         break
       }

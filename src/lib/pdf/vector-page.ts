@@ -796,8 +796,6 @@ export class VectorPageRenderer {
     if (im.shadow?.enabled || filtered) return this.rasterStrip(im)
     const img = await this.embedImage(im.src, im.width, im.height)
     if (!img) return null
-    const cxImg = im.x + im.width / 2
-    const cyImg = im.y + im.height / 2
     // v0.18 (Wave 3): validated shape mask — clip polygon from the
     // shared geometry module (scalePts = the mask convention, same as
     // the canvas clipShapeFunc and the SVG clipPath)
@@ -815,7 +813,8 @@ export class VectorPageRenderer {
     } else {
       body = this.imagePaint(img.name, im.x, im.y, im.width, im.height, im.flipH, im.flipV)
     }
-    return this.wrapRotation(im, this.wrapOpacity(im, body), cxImg, cyImg)
+    // Rotate around top-left (im.x, im.y) to match Konva ImageNode & SVG export
+    return this.wrapRotation(im, this.wrapOpacity(im, body))
   }
 
   private async renderTable(tb: TableElement): Promise<string | null> {
@@ -1098,8 +1097,9 @@ export class VectorPageRenderer {
       const host = document.createElement('div')
       host.style.cssText = 'position:fixed;left:-99999px;top:0;'
       document.body.appendChild(host)
+      let stage: InstanceType<typeof K.Stage> | null = null
       try {
-        const stage = new K.Stage({ container: host, width: cw, height: chh })
+        stage = new K.Stage({ container: host, width: cw, height: chh })
         const layer = new K.Layer({
           listening: false,
           scale: { x: scale, y: scale },
@@ -1121,6 +1121,7 @@ export class VectorPageRenderer {
         this.xobjects.set(name, img.objNum)
         return this.imagePaint(name, bx, by, bw, bh)
       } finally {
+        stage?.destroy()
         host.remove()
       }
     } catch {

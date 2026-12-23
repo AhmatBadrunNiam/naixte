@@ -70,14 +70,19 @@ export function FindReplaceDialog() {
     })
   }, [open, tab, pages, query, caseSensitive, wholeWord, scope, currentPage])
 
+  const scopedPages = useMemo(
+    () => (scope === 'page' && pages[currentPage] ? [pages[currentPage]] : pages),
+    [scope, pages, currentPage]
+  )
+
   const docColors = useMemo(
-    () => (open && tab === 'colors' ? extractDocumentColors(pages) : []),
-    [open, tab, pages]
+    () => (open && tab === 'colors' ? extractDocumentColors(scopedPages) : []),
+    [open, tab, scopedPages]
   )
 
   const docFonts = useMemo(
-    () => (open && tab === 'fonts' ? extractDocumentFonts(pages) : []),
-    [open, tab, pages]
+    () => (open && tab === 'fonts' ? extractDocumentFonts(scopedPages) : []),
+    [open, tab, scopedPages]
   )
 
   const filteredFonts = useMemo(() => {
@@ -447,7 +452,10 @@ export function FindReplaceDialog() {
               <input
                 value={toColor}
                 onChange={(e) => setToColor(e.target.value.toUpperCase())}
-                onKeyDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setOpen(false)
+                  e.stopPropagation()
+                }}
                 maxLength={7}
                 aria-label="Target hex colour"
                 className="w-full bg-transparent text-[11px] font-mono text-white outline-none"
@@ -525,7 +533,10 @@ export function FindReplaceDialog() {
             <input
               value={fontFilter}
               onChange={(e) => setFontFilter(e.target.value)}
-              onKeyDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setOpen(false)
+                e.stopPropagation()
+              }}
               placeholder="Filter font catalog…"
               aria-label="Filter replacement fonts"
               className="w-full h-7 rounded-lg bg-white/[0.07] border border-white/12 px-2.5 text-[11.5px] text-white placeholder:text-white/35 outline-none focus:border-[#02C0CC]"

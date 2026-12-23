@@ -252,7 +252,7 @@ describe('Dual-Track parity — Store actions & MCP tool registration', () => {
     expect((grp.children[0] as TextElement).text).toBe('Direct Edit')
   })
 
-  it('Track 1 MCP server registers all new Canva-parity AI tools (34 total)', () => {
+  it('Track 1 MCP server registers all new Canva-parity & AI Deck Assist tools (35 total)', () => {
     const tools = buildNaixteTools()
     const names = tools.map((t) => t.name)
     expect(names).toContain('naixte_find_replace_text')
@@ -261,13 +261,18 @@ describe('Dual-Track parity — Store actions & MCP tool registration', () => {
     expect(names).toContain('naixte_deck_manage')
     expect(names).toContain('naixte_import_pdf')
     expect(names).toContain('naixte_repair_imported_deck')
-    expect(tools.length).toBe(34)
+    expect(names).toContain('naixte_ai_deck_assist')
+    expect(tools.length).toBe(35)
     const powerEdit = tools.find((t) => t.name === 'naixte_power_edit')
     const schemaJson = JSON.stringify(powerEdit?.inputSchema ?? {})
     expect(schemaJson).toContain('powerclip_shape')
     expect(schemaJson).toContain('flip_h')
     expect(schemaJson).toContain('crop_image')
     expect(schemaJson).toContain('update_chart')
+    expect(schemaJson).toContain('align_elements')
+    expect(schemaJson).toContain('distribute_elements')
+    expect(schemaJson).toContain('group_elements')
+    expect(schemaJson).toContain('ungroup_elements')
   })
 })
 

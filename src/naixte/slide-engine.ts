@@ -1,3 +1,4 @@
+import { formatHlc } from '@/lib/collab/hlc'
 import {
   createChartElement,
   createImageElement,
@@ -2697,7 +2698,7 @@ export function rethemeDeckPages(pages: PageData[], brand: BrandProfile): PageDa
   const { palette: p, fonts: f } = brand
   const accents = [p.primary, p.secondary, p.accent]
   const chartColors = [p.primary, p.secondary, p.accent, '#10B981']
-  const stamp = `w:${Date.now().toString(36)}:rt:naixte-mcp-agent`
+  const stamp = formatHlc(Date.now(), 0, 'naixte-mcp-agent')
 
   const pickAccentByName = (name: string): string => {
     const numMatch = name.match(/(\d+)/)

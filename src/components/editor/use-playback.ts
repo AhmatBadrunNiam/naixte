@@ -21,13 +21,22 @@ export function usePlayback(pages: PageData[], startIndex: number, startStep = 0
     setPos((p) => ({ index: safeIdx, from: null, step: Math.max(0, targetStep), key: p.key + 1 }))
   }, [pages.length])
   const next = useCallback(() => {
-    if (pos.step < steps) setPos((p) => ({ ...p, step: p.step + 1 }))
-    else goTo(index + 1)
-  }, [pos.step, steps, goTo, index])
+    setPos((p) => {
+      const curIdx = Math.max(0, Math.min(p.index, pages.length - 1))
+      const curSteps = pages[curIdx] ? animationSchedule(pages[curIdx]).steps : 0
+      if (p.step < curSteps) return { ...p, step: p.step + 1 }
+      const nextIdx = Math.max(0, Math.min(curIdx + 1, pages.length - 1))
+      return nextIdx === curIdx ? p : { index: nextIdx, from: curIdx, step: 0, key: p.key + 1 }
+    })
+  }, [pages])
   const prev = useCallback(() => {
-    if (pos.step > 0) setPos((p) => ({ ...p, step: p.step - 1 }))
-    else goTo(index - 1)
-  }, [pos.step, goTo, index])
+    setPos((p) => {
+      if (p.step > 0) return { ...p, step: p.step - 1 }
+      const curIdx = Math.max(0, Math.min(p.index, pages.length - 1))
+      const prevIdx = Math.max(0, curIdx - 1)
+      return prevIdx === curIdx ? p : { index: prevIdx, from: null, step: 0, key: p.key + 1 }
+    })
+  }, [pages.length])
   const replay = useCallback(() => setPos((p) => ({ ...p, step: 0, key: p.key + 1 })), [])
 
   const atEnd = index >= pages.length - 1 && pos.step >= steps
@@ -38,7 +47,7 @@ export function usePlayback(pages: PageData[], startIndex: number, startStep = 0
     step: pos.step,
     playKey: pos.key,
     // going back shows the page at once, like any slide show
-    withTransition: pos.from !== null || pos.key === 0 || index === 0,
+    withTransition: pos.from !== null || pos.key === 0,
   }
   return { index, fromIndex: pos.from, steps, step: pos.step, next, prev, goTo, setPosition, replay, atEnd, atStart, stage }
 }

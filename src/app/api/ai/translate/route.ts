@@ -59,7 +59,7 @@ async function __naixte_post(req: NextRequest) {
     const completion = await ctx.zai.chat.completions.create({
       model: ctx.model,
       messages: [
-        { role: 'assistant', content: system },
+        { role: 'system', content: system },
         { role: 'user', content: user },
       ],
       thinking: { type: 'disabled' },

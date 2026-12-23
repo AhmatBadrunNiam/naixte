@@ -23,6 +23,7 @@ export const maxDuration = 30
 // as an opaque download with a sandboxing CSP.
 
 const MAX_CHUNK = 3 * 1024 * 1024 + 64 * 1024 // transport headroom over the client chunk size
+const MAX_MEDIA_BYTES = Math.max(1, Number(process.env.NAIXTE_MAX_MEDIA_MB ?? 32)) * 1024 * 1024
 
 /** Hard headers for EVERY media response: nosniff plus a CSP that,
  *  should the bytes ever be instantiated as a document, strips them
@@ -69,21 +70,30 @@ async function __naixte_patch(req: NextRequest, { params }: { params: Promise<{ 
 
     // v0.31: the uploader's attribution must match the row — a flat
     // 404 (no existence oracle) mirrors the library routes.
-    const ownerRows = await db.$queryRawUnsafe<{ ownerId: string | null; anonKey: string | null }[]>(
-      `SELECT "ownerId", "anonKey" FROM "Media" WHERE id = $1 AND "finalizedAt" IS NULL`,
+    const ownerRows = await db.$queryRawUnsafe<
+      { ownerId: string | null; anonKey: string | null; size?: number | null }[]
+    >(
+      `SELECT "ownerId", "anonKey", size FROM "Media" WHERE id = $1 AND "finalizedAt" IS NULL`,
       id,
     )
     if (!ownerRows.length || !attributionMatches(await callerAttribution(req), ownerRows[0]!)) {
       return NextResponse.json({ error: 'Not found or already finalized.' }, { status: 404 })
     }
 
+    const declaredSize = typeof ownerRows[0]!.size === 'number' ? ownerRows[0]!.size : MAX_MEDIA_BYTES
+    const effectiveLimit = Math.min(declaredSize, MAX_MEDIA_BYTES)
+    if (offset + chunk.length > effectiveLimit) {
+      return NextResponse.json({ error: 'Upload exceeds declared or maximum file size.' }, { status: 413 })
+    }
+
     // offset-guarded append: the UPDATE only lands when the stored length
-    // matches — a replayed/racing chunk is rejected instead of interleaved
+    // matches and total bytes stay within the declared cap
     const updated = await db.$executeRawUnsafe(
-      `UPDATE "Media" SET bytes = bytes || $1 WHERE id = $2 AND "finalizedAt" IS NULL AND octet_length(bytes) = $3`,
+      `UPDATE "Media" SET bytes = bytes || $1 WHERE id = $2 AND "finalizedAt" IS NULL AND octet_length(bytes) = $3 AND octet_length(bytes) + $4 <= GREATEST(size, 0)`,
       Buffer.from(chunk),
       id,
       Math.round(offset),
+      chunk.length,
     )
     if (updated === 0) {
       return NextResponse.json({ error: 'Offset mismatch — restart the upload.' }, { status: 409 })
@@ -109,11 +119,27 @@ async function __naixte_put(req: NextRequest, { params }: { params: Promise<{ id
     if (!Number.isFinite(expected) || expected <= 0) {
       return NextResponse.json({ error: 'Bad expectedSize.' }, { status: 400 })
     }
-    const rows = await db.$queryRawUnsafe<{ len: number }[]>(
-      `SELECT octet_length(bytes)::int AS len FROM "Media" WHERE id = $1 AND "finalizedAt" IS NULL`,
+    if (Math.round(expected) > MAX_MEDIA_BYTES) {
+      return NextResponse.json({ error: 'Upload exceeds maximum file size.' }, { status: 413 })
+    }
+    const rows = await db.$queryRawUnsafe<
+      { len: number; size?: number | null; ownerId?: string | null; anonKey?: string | null }[]
+    >(
+      `SELECT octet_length(bytes)::int AS len, size, "ownerId", "anonKey" FROM "Media" WHERE id = $1 AND "finalizedAt" IS NULL`,
       id,
     )
     if (!rows.length) return NextResponse.json({ error: 'Not found or already finalized.' }, { status: 404 })
+    if (rows[0].ownerId !== undefined || rows[0].anonKey !== undefined) {
+      if (!attributionMatches(await callerAttribution(req), { ownerId: rows[0].ownerId ?? null, anonKey: rows[0].anonKey ?? null })) {
+        return NextResponse.json({ error: 'Not found or already finalized.' }, { status: 404 })
+      }
+    }
+    if (typeof rows[0].size === 'number' && rows[0].size > 0 && Math.round(expected) !== rows[0].size) {
+      return NextResponse.json(
+        { error: `Expected size (${Math.round(expected)}) does not match declared upload size (${rows[0].size}).` },
+        { status: 409 },
+      )
+    }
     if (rows[0].len !== Math.round(expected)) {
       return NextResponse.json(
         { error: `Upload incomplete (${rows[0].len}/${Math.round(expected)} bytes).` },
@@ -228,11 +254,23 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ id
 
     const range = req.headers.get('range')
     if (range) {
-      const m = /bytes=(\d*)-(\d*)/.exec(range)
-      if (m) {
-        const start = m[1] ? Number(m[1]) : 0
-        const end = m[2] ? Math.min(Number(m[2]), total - 1) : total - 1
-        if (Number.isFinite(start) && start <= end && start < total) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+      if (m && (m[1] !== '' || m[2] !== '') && total > 0) {
+        let start: number
+        let end: number
+        if (m[1] === '') {
+          // RFC 9110 suffix-byte-range-spec: bytes=-N → last N bytes
+          const suffixLen = Number(m[2])
+          if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+            return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
+          }
+          start = Math.max(0, total - suffixLen)
+          end = total - 1
+        } else {
+          start = Number(m[1])
+          end = m[2] !== '' ? Math.min(Number(m[2]), total - 1) : total - 1
+        }
+        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < total) {
           const slice = buf.subarray(start, end + 1)
           return new Response(new Uint8Array(slice), {
             status: 206,

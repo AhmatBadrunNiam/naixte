@@ -48,8 +48,10 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ id
     ])
     // v0.16 (A1): opening the editor counts as daily activity (reuse resolved user)
     void recordActive(access.user?.id ?? anonHashFrom(req))
+    const { anonKey: _anonKey, ...safeDesign } = design as typeof design & { anonKey?: unknown }
+    void _anonKey
     return NextResponse.json({
-      ...design,
+      ...safeDesign,
       pages: design.pages ?? [],
       readOnly: !access.canEdit,
       seq: maxEvent ? Number(maxEvent._max.id ?? 0) : 0,
@@ -96,6 +98,12 @@ async function __naixte_put(req: NextRequest, { params }: { params: Promise<{ id
     }
     const data: Record<string, unknown> = {}
     if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 120)
+    if (typeof body.width === 'number' && Number.isFinite(body.width) && body.width >= 32 && body.width <= 8000) {
+      data.width = Math.round(body.width)
+    }
+    if (typeof body.height === 'number' && Number.isFinite(body.height) && body.height >= 32 && body.height <= 8000) {
+      data.height = Math.round(body.height)
+    }
     if (body.pages !== undefined) data.pages = toPages(body.pages)
     if (body.thumbnail !== undefined) {
       if (typeof body.thumbnail === 'string') {

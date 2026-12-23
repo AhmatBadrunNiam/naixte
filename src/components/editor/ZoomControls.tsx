@@ -39,7 +39,13 @@ export function ZoomControls({ pane }: { pane?: 1 | 2 } = {}) {
 
   const [open, setOpen] = useState(false)
   const percent = Math.round(zoom * 100)
-  const isFit = Math.abs(zoom - 1) < 0.001 || percent === 100
+  const vp = useEditorStore((s) => s.viewport)
+  const docW = useEditorStore((s) => s.width)
+  const docH = useEditorStore((s) => s.height)
+  const estFitZoom = vp.width > 80 && vp.height > 80 && docW > 0 && docH > 0
+    ? Math.min((vp.width - 80) / docW, (vp.height - 100) / docH)
+    : 1
+  const isFit = Math.abs(zoom - estFitZoom) < 0.025
 
   const applyPreset = (p: number) => {
     setZoom(p / 100)
@@ -139,10 +145,9 @@ export function ZoomControls({ pane }: { pane?: 1 | 2 } = {}) {
         <>
           <div className="fixed inset-0 z-[70]" onClick={() => setOpen(false)} onContextMenu={(e) => { e.preventDefault(); setOpen(false) }} />
           <div
-            className="cv-menu !min-w-[128px] !max-w-[128px] !p-1.5"
+            className="cv-menu !absolute !min-w-[128px] !max-w-[128px] !p-1.5 right-0 bottom-14 left-auto top-auto"
             role="listbox"
             aria-label="Zoom level"
-            style={{ right: 12, bottom: 56, left: 'auto', top: 'auto' }}
           >
             {PRESETS.map((p) => (
               <button

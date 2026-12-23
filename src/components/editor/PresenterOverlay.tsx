@@ -30,6 +30,7 @@ import {
   ZoomIn,
 } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
+import { reconcileSpans } from '@/lib/rich-text'
 import { Button } from '@/components/ui/button'
 import { DesignPreview } from '@/components/design-preview'
 import { cn } from '@/lib/utils'
@@ -380,6 +381,8 @@ function PresenterOverlayInner() {
 
   // Structural sync payload excludes live 60Hz `activeStroke` so drawing never
   // structured-clones the entire `pages[]` deck across BroadcastChannel at 60fps!
+  const effectivePages = liveSync || !pausedSyncPages ? pages : pausedSyncPages
+  const effectivePagesVersion = liveSync || !pausedSyncPages ? version : pausedAtVersion
   const syncPayload = useMemo(
     () =>
       designId
@@ -390,17 +393,17 @@ function PresenterOverlayInner() {
             fromIndex,
             step,
             playKey: stage.playKey,
-            pagesVersion: version,
+            pagesVersion: effectivePagesVersion,
             withTransition: stage.withTransition,
             blankMode,
-            pages: liveSync || !pausedSyncPages ? pages : pausedSyncPages,
+            pages: effectivePages,
             width,
             height,
             timestamp: Date.now(),
             inkStrokes: pageInk,
           }
         : null,
-    [designId, safeIndex, fromIndex, step, stage.playKey, version, stage.withTransition, blankMode, liveSync, pausedSyncPages, pages, width, height, pageInk]
+    [designId, safeIndex, fromIndex, step, stage.playKey, effectivePagesVersion, stage.withTransition, blankMode, effectivePages, width, height, pageInk]
   )
   const syncPayloadRef = useRef(syncPayload)
   useEffect(() => {
@@ -544,7 +547,9 @@ function PresenterOverlayInner() {
     if (nextText === undefined || readOnly) return
     const origIdx = visibleEntries[safeIndex]?.origIdx ?? safeIndex
     useEditorStore.getState().setCurrentPage(origIdx)
-    updateElements([elId], { text: nextText })
+    const curEl = page?.elements.find((e): e is TextElement => e.id === elId && e.type === 'text')
+    const nextSpans = curEl?.spans ? reconcileSpans(curEl.spans, curEl.text, nextText) : undefined
+    updateElements([elId], { text: nextText, ...(nextSpans !== undefined ? { spans: nextSpans } : {}) })
     setDrafts((prevMap) => {
       const copy = { ...prevMap }
       delete copy[key]
@@ -899,7 +904,13 @@ function PresenterOverlayInner() {
                   onChange={(e) => {
                     const checked = e.target.checked
                     setLiveSync(checked)
-                    setPausedSyncPages(checked ? null : pages)
+                    if (checked) {
+                      setPausedSyncPages(null)
+                      setPausedAtVersion(version)
+                    } else {
+                      setPausedSyncPages(pages)
+                      setPausedAtVersion(version)
+                    }
                   }}
                   className="accent-[#02C0CC]"
                 />

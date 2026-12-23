@@ -552,8 +552,9 @@ async function rasterXml(
     const host = document.createElement('div')
     host.style.cssText = 'position:fixed;left:-99999px;top:0;'
     document.body.appendChild(host)
+    let stage: InstanceType<typeof K.Stage> | null = null
     try {
-      const stage = new K.Stage({ container: host, width: cw, height: chh })
+      stage = new K.Stage({ container: host, width: cw, height: chh })
       const layer = new K.Layer({ listening: false, scale: { x: scale, y: scale }, x: -bx * scale, y: -by * scale })
       const { buildKonvaNode, applyShadowToKonvaNode } = await import('@/lib/video-export')
       const node = buildKonvaNode(el, ctx.images, new Map())
@@ -580,6 +581,7 @@ async function rasterXml(
         `</p:pic>`
       )
     } finally {
+      stage?.destroy()
       host.remove()
     }
   } catch {
@@ -604,7 +606,7 @@ function pageTransform(page: PageData, designW: number, designH: number): { f: n
 }
 
 function transformElement(el: AnyElement, t: { f: number; ox: number; oy: number }): AnyElement {
-  if (t.f === 1) return el
+  if (t.f === 1 && Math.abs(t.ox) < 0.01 && Math.abs(t.oy) < 0.01) return el
   const f = t.f
   const scaled: Record<string, unknown> = {
     ...el,
@@ -691,10 +693,6 @@ export async function mapSlide(
       const id = ctx.nextId()
       let xml: string | null = null
       let native = true
-      // v0.22: entrance animations carry into the timing tree — collect
-      // every visible animated element (native or raster, both are real
-      // shapes with ids) with the id it got on THIS slide
-      if (el.animation && el.animation.kind !== 'none') animated.push({ spid: id, animation: el.animation })
       if (el.type === 'text') {
         const te = el as TextElement
         // curved text / active text effects / shadowed text → raster
@@ -714,7 +712,7 @@ export async function mapSlide(
       } else if (el.type === 'image') {
         xml = await imageXml(el as ImageElement, id, ctx, registerImageRel)
       } else if (el.type === 'group') {
-        // children are page-absolute (svg-export parity) — recurse
+        // children are page-absolute (svg-export parity) — recurse without emitting a dangling group spid
         await walk((el as { children: AnyElement[] }).children)
         continue
       } else {
@@ -724,11 +722,13 @@ export async function mapSlide(
         const r = await rasterXml(el, id, ctx, registerImageRel)
         if (r) {
           shapes.push(r)
+          if (el.animation && el.animation.kind !== 'none') animated.push({ spid: id, animation: el.animation })
           rasters++
         }
         continue
       }
       shapes.push(xml)
+      if (el.animation && el.animation.kind !== 'none') animated.push({ spid: id, animation: el.animation })
       natives++
     }
   }

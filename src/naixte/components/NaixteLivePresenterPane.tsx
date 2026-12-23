@@ -69,12 +69,14 @@ export function NaixteLivePresenterPane({
 
   const setPausedIndex = useEditorStore((s) => s.setPausedIndex)
   const setPausedLiveSync = useEditorStore((s) => s.setPausedLiveSync)
+  const setPausedBlankMode = useEditorStore((s) => s.setPausedBlankMode)
   const resumePresentation = useEditorStore((s) => s.resumePresentation)
   const endPresentationSession = useEditorStore((s) => s.endPresentationSession)
 
   const [audienceConnected, setAudienceConnected] = useState(Boolean(paused?.audienceOpen))
-  const [blankMode, setBlankMode] = useState<BlankMode>(paused?.blankMode ?? 'none')
+  const blankMode: BlankMode = paused?.blankMode ?? 'none'
   const [notesExpanded, setNotesExpanded] = useState(false)
+  const hasPaused = Boolean(paused)
 
   const onPushRef = useRef(onPushSlide)
   useEffect(() => {
@@ -141,7 +143,7 @@ export function NaixteLivePresenterPane({
           lastPong = 0
           setAudienceConnected(false)
         } else if (msg.kind === 'BLANK_UPDATE') {
-          setBlankMode(msg.blankMode)
+          useEditorStore.getState().setPausedBlankMode(msg.blankMode)
         }
       }
       postPresenterMessage(ch, { kind: 'AUDIENCE_PING', designId: presDesignId })
@@ -162,7 +164,7 @@ export function NaixteLivePresenterPane({
       window.removeEventListener('keydown', onKeyDown, true)
       ch?.close()
     }
-  }, [Boolean(paused), presentOpen, presDesignId])
+  }, [hasPaused, presentOpen, presDesignId])
 
   if (!paused || presentOpen) return null
 
@@ -182,7 +184,7 @@ export function NaixteLivePresenterPane({
 
   const toggleBlank = (mode: 'frozen' | 'black' | 'white') => {
     const nextMode: BlankMode = blankMode === mode ? 'none' : mode
-    setBlankMode(nextMode)
+    setPausedBlankMode(nextMode)
     if (presDesignId) {
       const ch = openPresenterChannel(presDesignId)
       postPresenterMessage(ch, { kind: 'BLANK_UPDATE', designId: presDesignId, blankMode: nextMode })
@@ -416,7 +418,7 @@ export function NaixteLivePresenterPane({
             type="button"
             onClick={() => {
               setPausedIndex(currentPage, 0)
-              setBlankMode('none')
+              setPausedBlankMode('none')
               onPushSlide(currentPage, { blankMode: 'none' })
               toast({ title: `Slide ${currentPage + 1} ditayangkan ke Layar Audience` })
             }}

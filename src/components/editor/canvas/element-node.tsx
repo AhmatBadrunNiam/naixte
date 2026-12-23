@@ -33,6 +33,10 @@ import { CurvedTextNode, EmbedNode, FrameNode, TableNode, type TableCellRef } fr
 import { PluginNode } from './PluginNode'
 import { ChartNode } from './chart-node'
 import { transformPathDataToPixels } from '@/naixte/vector-utils'
+
+// Deduplicate Konva multi-select Transformer batch gesture starts (same native DOM event)
+let lastGestureStartEvent: Event | null = null
+let lastTransformStartEvent: Event | null = null
 import { isMaskShape, maskPolygon, polygonPoints, starPointsEx, stretchPts, tracePts, type MaskShape } from '@/lib/shapes'
 import { computePowerClipImageRect, isPowerClipShape, normalizeFlippedTransformBox } from '@/lib/canva-power-ops'
 import { traceShapeClipPath } from '@/lib/konva-shape-clip'
@@ -850,7 +854,14 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
   const handleDragStart = (e?: KonvaEventObject<DragEvent>) => {
     if (!interactive) return
     const sink = getSink()
-    const altPressed = Boolean(e?.evt && 'altKey' in e.evt && (e.evt as MouseEvent).altKey)
+    // Konva's multi-select Transformer fires dragstart on EVERY attached node in the same event tick.
+    // Deduplicate by native event object so pushHistory() and Alt+Drag cloning execute ONCE per gesture!
+    const nativeEvt = e?.evt ?? null
+    if (nativeEvt && nativeEvt === lastGestureStartEvent) {
+      return
+    }
+    lastGestureStartEvent = nativeEvt
+    const altPressed = Boolean(nativeEvt && 'altKey' in nativeEvt && (nativeEvt as MouseEvent).altKey)
     if (altPressed && sink.duplicateElementsForAltDrag) {
       // Feature 7: Alt + Drag leaves a fresh clone in place while dragging the element
       const curIds = sink.getSelectedIds()
@@ -899,8 +910,13 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
     }
   }
 
-  const handleTransformStart = () => {
+  const handleTransformStart = (e?: KonvaEventObject<Event>) => {
     if (!interactive) return
+    const nativeEvt = e?.evt ?? null
+    if (nativeEvt && nativeEvt === lastTransformStartEvent) {
+      return
+    }
+    lastTransformStartEvent = nativeEvt
     const sink = getSink()
     sink.pushHistory()
     if (!sink.getSelectedIds().includes(el.id)) sink.setSelection([el.id])
@@ -1456,7 +1472,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
       const labelW = l.label ? Math.max(44, l.label.length * labelSize * 0.68 + 16) : 0
       const labelH = labelSize + 10
       return (
-        <Group {...common} x={l.x} y={l.y} rotation={geom.isSmart ? 0 : l.rotation}>
+        <Group {...common} visible={el.visible} x={l.x} y={l.y} rotation={geom.isSmart ? 0 : l.rotation}>
           <Line
             points={geom.points}
             stroke={l.stroke}

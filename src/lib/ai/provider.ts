@@ -451,9 +451,11 @@ export async function getZAI(): Promise<import('z-ai-web-dev-sdk').default | nul
 
 interface Bucket {
   hits: number[]
+  windowMs: number
 }
 
 const buckets = new Map<string, Bucket>()
+const MAX_RATE_BUCKETS = 4096
 
 export interface RateLimitResult {
   ok: boolean
@@ -478,21 +480,32 @@ export function rateLimit(feature: string, req: Pick<NextRequest, 'headers'>, li
     'local'
   const key = `${feature}:${ip}`
   const now = Date.now()
+  const windowMs = windowSec * 1000
   let bucket = buckets.get(key)
   if (!bucket) {
-    bucket = { hits: [] }
+    bucket = { hits: [], windowMs }
     buckets.set(key, bucket)
+  } else {
+    bucket.windowMs = windowMs
   }
-  bucket.hits = bucket.hits.filter((t) => now - t < windowSec * 1000)
+  bucket.hits = bucket.hits.filter((t) => now - t < windowMs)
   if (bucket.hits.length >= limit) {
     const oldest = bucket.hits[0]
-    return { ok: false, retryAfterSec: Math.max(1, Math.ceil((oldest + windowSec * 1000 - now) / 1000)) }
+    return { ok: false, retryAfterSec: Math.max(1, Math.ceil((oldest + windowMs - now) / 1000)) }
   }
   bucket.hits.push(now)
-  // lazy GC: occasionally drop stale buckets so the map cannot grow unbounded
+  // lazy GC: drop only buckets expired under THEIR OWN window so short-window routes
+  // never wipe long-window auth brute-force buckets, and cap map size against spoofed IPs.
   if (buckets.size > 512) {
     for (const [k, b] of buckets) {
-      if (!b.hits.length || now - b.hits[b.hits.length - 1] > windowSec * 1000 * 2) buckets.delete(k)
+      if (!b.hits.length || now - b.hits[b.hits.length - 1] > b.windowMs * 2) buckets.delete(k)
+    }
+    if (buckets.size > MAX_RATE_BUCKETS) {
+      let overflow = buckets.size - MAX_RATE_BUCKETS
+      for (const k of buckets.keys()) {
+        if (overflow-- <= 0) break
+        buckets.delete(k)
+      }
     }
   }
   return { ok: true, retryAfterSec: 0 }

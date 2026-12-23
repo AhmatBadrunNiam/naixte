@@ -226,7 +226,7 @@ export async function storeBinaryMedia(opts: {
  * Pre-inlines local `/photos/...` and `/api/media/<id>` image references into data URIs
  * so `sharp` (librsvg) renders embedded photos cleanly during server-side PNG preview rendering.
  */
-async function inlinePageMediaForServerSvg(page: PageData): Promise<PageData> {
+async function inlinePageMediaForServerSvg(page: PageData, ownerId?: string | null): Promise<PageData> {
   const copy = JSON.parse(JSON.stringify(page)) as PageData
   const cache = new Map<string, string>()
 
@@ -239,10 +239,16 @@ async function inlinePageMediaForServerSvg(page: PageData): Promise<PageData> {
       const m = src.match(/^\/api\/media\/([a-zA-Z0-9_-]+)/)
       if (m) {
         try {
-          const rows = await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
-            `SELECT mime, bytes FROM "Media" WHERE id = $1 LIMIT 1`,
-            m[1]
-          )
+          const rows = ownerId
+            ? await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
+                `SELECT mime, bytes FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL AND ("ownerId" = $2 OR "ownerId" IS NULL) LIMIT 1`,
+                m[1],
+                ownerId
+              )
+            : await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
+                `SELECT mime, bytes FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL LIMIT 1`,
+                m[1]
+              )
           if (rows[0]?.bytes) {
             const dataUrl = `data:${rows[0].mime || 'image/png'};base64,${Buffer.from(rows[0].bytes).toString('base64')}`
             cache.set(src, dataUrl)
@@ -496,9 +502,10 @@ export async function renderSlideToPng(
   page: PageData,
   designWidth: number,
   designHeight: number,
-  maxWidth = 960
+  maxWidth = 960,
+  ownerId?: string | null
 ): Promise<SlidePngPreview> {
-  const inlined = await inlinePageMediaForServerSvg(page)
+  const inlined = await inlinePageMediaForServerSvg(page, ownerId)
   const clampedW = Math.min(1920, Math.max(240, Math.round(maxWidth)))
 
   try {
@@ -816,7 +823,10 @@ export async function processImageSharp(opts: ProcessImageOptions): Promise<{ by
  * Loads image bytes from a local `/api/media/<id>`, `/photos/...`, `data:image/...`,
  * or public `https://` URL for processing by `naixte_image_process` / `naixte_image_edit`.
  */
-export async function loadImageSourceBytes(src: string): Promise<{ bytes: Buffer; mime: string }> {
+export async function loadImageSourceBytes(
+  src: string,
+  ownerId?: string | null
+): Promise<{ bytes: Buffer; mime: string }> {
   const s = src.trim()
   const dataMatch = s.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i)
   if (dataMatch) {
@@ -825,10 +835,16 @@ export async function loadImageSourceBytes(src: string): Promise<{ bytes: Buffer
   if (s.startsWith('/api/media/')) {
     const m = s.match(/^\/api\/media\/([a-zA-Z0-9_-]+)/)
     if (m) {
-      const rows = await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
-        `SELECT mime, bytes FROM "Media" WHERE id = $1 LIMIT 1`,
-        m[1]
-      )
+      const rows = ownerId
+        ? await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
+            `SELECT mime, bytes FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL AND ("ownerId" = $2 OR "ownerId" IS NULL) LIMIT 1`,
+            m[1],
+            ownerId
+          )
+        : await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
+            `SELECT mime, bytes FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL LIMIT 1`,
+            m[1]
+          )
       if (rows[0]?.bytes) {
         return { bytes: Buffer.from(rows[0].bytes), mime: rows[0].mime || 'image/png' }
       }
@@ -860,10 +876,11 @@ export async function loadImageSourceBytes(src: string): Promise<{ bytes: Buffer
  * so `FrameElement` and `ImageElement` never distort non-square photos inside circular/custom frames.
  */
 export async function probeImageDimensions(
-  src: string
+  src: string,
+  ownerId?: string | null
 ): Promise<{ width: number; height: number } | null> {
   try {
-    const loaded = await loadImageSourceBytes(src)
+    const loaded = await loadImageSourceBytes(src, ownerId)
     const meta = await sharp(loaded.bytes).metadata()
     if (meta.width && meta.height) {
       return { width: meta.width, height: meta.height }

@@ -111,35 +111,38 @@ export class PdfImageEmbedder {
     return { objNum: obj, width: canvas.width, height: canvas.height }
   }
 
-  /** Embed a data-URL image. Returns null when unembeddable. */
+  /** Embed a data-URL or loadable image URL. Returns null when unembeddable. */
   async embedDataUrl(src: string, opts: { maxW?: number; maxH?: number } = {}): Promise<EmbeddedImage | null> {
-    if (this.cache.has(src)) return this.cache.get(src) ?? null
+    const cacheKey = `${src}|${opts.maxW ?? 0}x${opts.maxH ?? 0}`
+    if (this.cache.has(cacheKey)) return this.cache.get(cacheKey) ?? null
     const result = await this.embedDataUrlUncached(src, opts)
-    this.cache.set(src, result)
+    this.cache.set(cacheKey, result)
     return result
   }
 
   private async embedDataUrlUncached(src: string, opts: { maxW?: number; maxH?: number }): Promise<EmbeddedImage | null> {
     const decoded = dataUrlBytes(src)
-    if (!decoded) return null
-    const { bytes, mime } = decoded
-    const isJpeg = mime === 'image/jpeg' || mime === 'image/jpg'
-    const dims = isJpeg ? parseJpegInfo(bytes) : null
-    const fits = dims
-      ? (!opts.maxW || dims.width <= opts.maxW) && (!opts.maxH || dims.height <= opts.maxH)
-      : false
-    if (isJpeg && dims && fits && dims.precision === 8 && (dims.components === 3 || dims.components === 1) && !dims.progressive) {
-      // passthrough — baseline 8-bit RGB or Grayscale JPEG is valid DCTDecode directly.
-      // CMYK (4-component), 12-bit, or progressive JPEGs fall through to the canvas RGB path
-      // so strict PDF viewers (Foxit, Acrobat) never report "Insufficient data for an image".
-      const cs = dims.components === 1 ? '/DeviceGray' : '/DeviceRGB'
-      const obj = this.pdf.addStreamObject(
-        `/Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace ${cs} /BitsPerComponent 8 /Filter /DCTDecode`,
-        bytes,
-      )
-      return { objNum: obj, width: dims.width, height: dims.height }
+    if (decoded) {
+      const { bytes, mime } = decoded
+      const isJpeg = mime === 'image/jpeg' || mime === 'image/jpg'
+      const dims = isJpeg ? parseJpegInfo(bytes) : null
+      const fits = dims
+        ? (!opts.maxW || dims.width <= opts.maxW) && (!opts.maxH || dims.height <= opts.maxH)
+        : false
+      if (isJpeg && dims && fits && dims.precision === 8 && (dims.components === 3 || dims.components === 1) && !dims.progressive) {
+        // passthrough — baseline 8-bit RGB or Grayscale JPEG is valid DCTDecode directly.
+        // CMYK (4-component), 12-bit, or progressive JPEGs fall through to the canvas RGB path
+        // so strict PDF viewers (Foxit, Acrobat) never report "Insufficient data for an image".
+        const cs = dims.components === 1 ? '/DeviceGray' : '/DeviceRGB'
+        const obj = this.pdf.addStreamObject(
+          `/Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace ${cs} /BitsPerComponent 8 /Filter /DCTDecode`,
+          bytes,
+        )
+        return { objNum: obj, width: dims.width, height: dims.height }
+      }
     }
-    // canvas path (browser); in non-DOM environments this degrades to null
+    // canvas path (browser) — handles PNG/WebP/SVG data URLs as well as /photos/..., /api/media/..., and https:// images;
+    // in non-DOM environments this degrades cleanly to null
     const canvas = await rasterizeToEmbedCanvas(src, opts)
     if (!canvas) return null
     return this.embedCanvas(canvas)

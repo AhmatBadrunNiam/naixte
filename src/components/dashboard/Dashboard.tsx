@@ -442,7 +442,7 @@ export function Dashboard() {
     setDeleteTarget(null)
     try {
       await deleteDesign(id)
-      await Promise.all([refresh(), refreshFolders()])
+      await Promise.all([refresh(), refreshFolders(), ...(trash !== null ? [refreshTrash()] : [])])
       toast({ title: 'Design deleted' })
     } catch {
       toast({ title: 'Could not delete', variant: 'destructive' })
@@ -830,34 +830,36 @@ export function Dashboard() {
         )}
 
         {/* ── Canva-faithful All Projects top Recents + Folders cards ── */}
-        {navTab === 'projects' && !activeFolder && (designs ?? []).length > 0 && (
+        {navTab === 'projects' && !activeFolder && (
           <section className="pt-8 space-y-6">
             <h1 className="text-3xl font-extrabold text-center">All projects</h1>
-            <div>
-              <h3 className="text-sm font-bold text-white/80 mb-3">Recents</h3>
-              <div className="flex items-stretch gap-3 overflow-x-auto cv-scroll-dark pb-2">
-                {filteredDesigns.slice(0, 10).map((d) => (
-                  <button
-                    key={`rec-${d.id}`}
-                    type="button"
-                    onClick={() => void openDesign(d.id)}
-                    className="w-40 shrink-0 group text-left cursor-pointer"
-                  >
-                    <div className="h-24 rounded-xl overflow-hidden border border-white/10 bg-[#0F1015] group-hover:border-[#02C0CC]/60 transition-colors">
-                      {d.thumbnail ? (
-                        <img src={d.thumbnail} alt={d.name} className="w-full h-full object-cover" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-[10px] text-white/30">
-                          Preview
-                        </div>
-                      )}
-                    </div>
-                    <div className="mt-1.5 text-xs font-medium text-white/85 truncate">{d.name}</div>
-                    <div className="text-[10px] text-white/40">{timeAgo(d.updatedAt)}</div>
-                  </button>
-                ))}
+            {(designs ?? []).length > 0 && (
+              <div>
+                <h3 className="text-sm font-bold text-white/80 mb-3">Recents</h3>
+                <div className="flex items-stretch gap-3 overflow-x-auto cv-scroll-dark pb-2">
+                  {filteredDesigns.slice(0, 10).map((d) => (
+                    <button
+                      key={`rec-${d.id}`}
+                      type="button"
+                      onClick={() => void openDesign(d.id)}
+                      className="w-40 shrink-0 group text-left cursor-pointer"
+                    >
+                      <div className="h-24 rounded-xl overflow-hidden border border-white/10 bg-[#0F1015] group-hover:border-[#02C0CC]/60 transition-colors">
+                        {d.thumbnail ? (
+                          <img src={d.thumbnail} alt={d.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[10px] text-white/30">
+                            Preview
+                          </div>
+                        )}
+                      </div>
+                      <div className="mt-1.5 text-xs font-medium text-white/85 truncate">{d.name}</div>
+                      <div className="text-[10px] text-white/40">{timeAgo(d.updatedAt)}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Canva-style Folders card grid */}
             <div>

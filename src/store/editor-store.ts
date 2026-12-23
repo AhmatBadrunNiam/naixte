@@ -29,6 +29,7 @@ import { distributeEvenly } from '@/lib/distribute'
 import { syncBoundConnectors } from '@/lib/connectors'
 import { pageSize } from '@/lib/editor-utils'
 import {
+  type BlankMode,
   type PresenterInkStroke,
   loadPausedPresentationStorage,
   savePausedPresentationStorage,
@@ -36,18 +37,26 @@ import {
 } from '@/naixte/presenter-sync'
 import {
   applyBatchStyleToElement,
+  applyDeckFooter,
+  applyDeckSlideNumbers,
   applyShapePowerClip,
   cloneElementFresh,
   computeTidyUpPatches,
   isPowerClipShape,
   movePageInList,
+  refreshDeckSlideNumbers,
+  removeDeckFooter,
+  removeDeckSlideNumbers,
   replaceColorInGroup,
   replaceColorInPages,
   replaceFontInPages,
   replaceTextInPages,
+  translateElementBy,
   updateGroupChildInElements,
   updatePageMeta,
   type BatchStylePatch,
+  type DeckFooterOptions,
+  type SlideNumberOptions,
 } from '@/lib/canva-power-ops'
 import type { GroupElement, ShapeImageFill } from '@/lib/types'
 import { applyCuratedStyleToPages, type CuratedStylePack } from '@/lib/canva-styles'
@@ -326,7 +335,20 @@ interface EditorState {
   // page ops
   addPage: () => void
   deletePage: (index: number) => void
+  deletePages: (indices: number[]) => number
   duplicatePage: (index: number) => void
+  duplicatePages: (indices: number[]) => number
+  setPagesHidden: (indices: number[], hidden: boolean) => number
+  setPagesLocked: (indices: number[], locked: boolean) => number
+  applySlideNumbers: (opts?: SlideNumberOptions) => number
+  removeSlideNumbers: () => number
+  applyDeckFooter: (opts: DeckFooterOptions) => number
+  removeDeckFooter: () => number
+  applyLayoutAutoFix: (
+    pageIndex: number,
+    removedIds: string[],
+    patches: Array<{ id: string; patch: Partial<Record<string, unknown>> }>
+  ) => number
   /** v0.19 (Wave 4): append fully-prepared pages (agentic plan apply).
    *  Coarse pages:replace sync — same event undo rides. */
   appendPages: (newPages: PageData[]) => void
@@ -360,6 +382,7 @@ interface EditorState {
   endPresentationSession: () => void
   setPausedLiveSync: (liveSync: boolean) => void
   setPausedIndex: (index: number, step?: number) => void
+  setPausedBlankMode: (blankMode: BlankMode) => void
   setPresenterPageInk: (designId: string, pageId: string, strokes: PresenterInkStroke[]) => void
   toggleSplitView: () => void
   setSplitTarget: (designId: string | null, pageIndex: number) => void
@@ -875,7 +898,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   reorderPage: (fromIndex, toIndex) => {
     const { pages, currentPage, version, readOnly } = get()
     if (readOnly) return
-    const next = movePageInList(pages, fromIndex, toIndex)
+    const next = refreshDeckSlideNumbers(movePageInList(pages, fromIndex, toIndex))
     if (next === pages) return
     get().pushHistory()
     let nextCur = currentPage
@@ -1197,7 +1220,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       'x' in patch || 'y' in patch || 'width' in patch || 'height' in patch || 'rotation' in patch
     const next = pages.map((p, i) => {
       if (i !== currentPage) return p
-      const mapped = p.elements.map((e) => (idSet.has(e.id) ? ({ ...e, ...stampedPatch } as AnyElement) : e))
+      const mapped = p.elements.map((e) => {
+        if (!idSet.has(e.id)) return e
+        // When translating a GroupElement without explicitly rewriting `children`,
+        // shift its children by the same delta so artwork stays aligned with the group box.
+        if (e.type === 'group' && !('children' in patch) && ('x' in patch || 'y' in patch)) {
+          const nextX = typeof patch.x === 'number' ? patch.x : e.x
+          const nextY = typeof patch.y === 'number' ? patch.y : e.y
+          const dx = nextX - e.x
+          const dy = nextY - e.y
+          const shifted = translateElementBy(e, dx, dy)
+          return { ...shifted, ...stampedPatch, children: shifted.children } as AnyElement
+        }
+        return { ...e, ...stampedPatch } as AnyElement
+      })
       const synced = geomMoved ? syncBoundConnectors(mapped, idSet) : mapped
       return { ...p, elements: synced }
     })
@@ -1248,15 +1284,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   duplicateSelection: () => {
-    const { selectedIds, pages, currentPage } = get()
-    if (!selectedIds.length) return
-    get().pushHistory()
+    const { selectedIds, pages, currentPage, readOnly } = get()
+    if (!selectedIds.length || readOnly) return
     const page = pages[currentPage]
+    if (!page || page.locked) return
     const originals = page.elements.filter((e) => selectedIds.includes(e.id))
+    if (!originals.length) return
+    get().pushHistory()
     const idMap = new Map<string, string>()
     for (const e of originals) idMap.set(e.id, uid(e.type))
     const clones = originals.map((e) => {
-      const copy = { ...clone(e), id: idMap.get(e.id)!, x: e.x + 32, y: e.y + 32, _m: nowHlc() } as AnyElement
+      const fresh = cloneElementFresh(e, 32, 32)
+      const copy = { ...fresh, id: idMap.get(e.id)!, _m: nowHlc() } as AnyElement
       if (copy.type === 'line') {
         if (copy.startBinding) {
           const mapped = idMap.get(copy.startBinding.elementId)
@@ -1277,7 +1316,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   copySelection: () => {
     const { selectedIds, pages, currentPage } = get()
-    clipboard = clone(pages[currentPage].elements.filter((e) => selectedIds.includes(e.id)))
+    if (!selectedIds.length) return
+    const picked = pages[currentPage]?.elements.filter((e) => selectedIds.includes(e.id)) ?? []
+    if (!picked.length) return
+    clipboard = clone(picked)
     // v0.14 (D2): mirror to the SYSTEM clipboard (custom MIME + text
     // fallback) so another tab — or another NAIXTE window — can paste.
     // Best-effort: no permissions → internal clipboard still works.
@@ -1311,10 +1353,28 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   // ALWAYS remapped (a paste never reuses an existing element id) and
   // the paste offset keeps stacks visually separated.
   pasteElements: (elements: AnyElement[]) => {
-    if (!elements.length) return
+    const { pages, currentPage, readOnly } = get()
+    if (!elements.length || readOnly) return
+    const curPage = pages[currentPage]
+    if (!curPage || curPage.locked) return
     get().pushHistory()
-    const clones = elements.map((e) => ({ ...clone(e), id: uid(e.type), x: e.x + 32, y: e.y + 32, _m: nowHlc() }) as AnyElement)
-    const { pages, currentPage } = get()
+    const idMap = new Map<string, string>()
+    for (const e of elements) idMap.set(e.id, uid(e.type))
+    const clones = elements.map((e) => {
+      const fresh = cloneElementFresh(e, 32, 32)
+      const copy = { ...fresh, id: idMap.get(e.id)!, _m: nowHlc() } as AnyElement
+      if (copy.type === 'line') {
+        if (copy.startBinding) {
+          const mapped = idMap.get(copy.startBinding.elementId)
+          copy.startBinding = mapped ? { ...copy.startBinding, elementId: mapped } : null
+        }
+        if (copy.endBinding) {
+          const mapped = idMap.get(copy.endBinding.elementId)
+          copy.endBinding = mapped ? { ...copy.endBinding, elementId: mapped } : null
+        }
+      }
+      return copy
+    })
     const next = editPage(pages, currentPage)
     next[currentPage].elements = [...next[currentPage].elements, ...clones]
     set({ pages: next, selectedIds: clones.map((c) => c.id), dirty: true, version: get().version + 1 })
@@ -1394,23 +1454,29 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setVisible: (ids, visible) => get().updateElements(ids, { visible }),
 
   groupSelection: () => {
-    const { selectedIds, pages, currentPage } = get()
+    const { selectedIds, pages, currentPage, readOnly } = get()
+    if (readOnly) return
     const page = pages[currentPage]
+    if (!page || page.locked) return
     const children = page.elements.filter((e) => selectedIds.includes(e.id) && !e.locked)
     if (children.length < 2) return
     get().pushHistory()
+    const groupedIds = new Set(children.map((c) => c.id))
     const group = createGroupElement(children)
     const next = editPage(pages, currentPage)
-    next[currentPage].elements = [...next[currentPage].elements.filter((e) => !selectedIds.includes(e.id)), group]
+    // Only strip the elements that actually entered the group (never drop locked elements!)
+    next[currentPage].elements = [...next[currentPage].elements.filter((e) => !groupedIds.has(e.id)), group]
     set({ pages: next, selectedIds: [group.id], dirty: true, version: get().version + 1 })
     // v0.10: structural page change — broadcast a fully stamped copy
     emit({ kind: 'page:replace', pageId: next[currentPage].id, page: stampPage(next[currentPage], nowHlc()) })
   },
 
   ungroupSelection: () => {
-    const { selectedIds, pages, currentPage } = get()
+    const { selectedIds, pages, currentPage, readOnly } = get()
+    if (readOnly) return
     const page = pages[currentPage]
-    const groups = page.elements.filter((e) => selectedIds.includes(e.id) && e.type === 'group')
+    if (!page || page.locked) return
+    const groups = page.elements.filter((e) => selectedIds.includes(e.id) && e.type === 'group' && !e.locked)
     if (!groups.length) return
     get().pushHistory()
     const next = editPage(pages, currentPage)
@@ -1419,17 +1485,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (g.type !== 'group') continue
       next[currentPage].elements = next[currentPage].elements.filter((e) => e.id !== g.id)
       // v0.3.1: children live in the group's local (unrotated) space — when the
-      // group has a rotation, orbit each child around the group origin and pass
-      // the rotation on, so nothing jumps on ungroup.
+      // group has a rotation, orbit each child around the group origin (respecting
+      // center-pivoted shapes vs top-left-pivoted elements) so nothing jumps on ungroup.
       const rad = ((g.rotation || 0) * Math.PI) / 180
       const cos = Math.cos(rad)
       const sin = Math.sin(rad)
       const releasedEls = g.children.map((c) => {
         if (!rad) return { ...clone(c) }
-        const cx = c.x + c.width / 2 - g.x
-        const cy = c.y + c.height / 2 - g.y
-        const nx = g.x + cx * cos - cy * sin - c.width / 2
-        const ny = g.y + cx * sin + cy * cos - c.height / 2
+        const centerPivot = c.type === 'ellipse' || c.type === 'star' || c.type === 'polygon'
+        if (centerPivot) {
+          const cx = c.x + c.width / 2 - g.x
+          const cy = c.y + c.height / 2 - g.y
+          const nx = g.x + cx * cos - cy * sin - c.width / 2
+          const ny = g.y + cx * sin + cy * cos - c.height / 2
+          return {
+            ...clone(c),
+            x: Math.round(nx),
+            y: Math.round(ny),
+            rotation: (c.rotation + (g.rotation || 0)) % 360,
+          }
+        }
+        const lx = c.x - g.x
+        const ly = c.y - g.y
+        const nx = g.x + lx * cos - ly * sin
+        const ny = g.y + lx * sin + ly * cos
         return {
           ...clone(c),
           x: Math.round(nx),
@@ -1478,7 +1557,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             case 'bottom': return { y: Math.round(maxY - el.height) }
           }
         })()
-        return { ...el, ...touched, _m: h } as AnyElement
+        const dx = 'x' in touched && typeof touched.x === 'number' ? touched.x - el.x : 0
+        const dy = 'y' in touched && typeof touched.y === 'number' ? touched.y - el.y : 0
+        return { ...translateElementBy(el, dx, dy), _m: h } as AnyElement
       })
       return { ...p, elements: syncBoundConnectors(moved, movedIds) }
     })
@@ -1505,7 +1586,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const byId = new Map(targets.map((el, idx) => [el.id, positions[idx]]))
       const moved = p.elements.map((el) => {
         const pos = byId.get(el.id)
-        return pos ? ({ ...el, ...pos, _m: h } as AnyElement) : el
+        if (!pos) return el
+        const dx = typeof pos.x === 'number' ? pos.x - el.x : 0
+        const dy = typeof pos.y === 'number' ? pos.y - el.y : 0
+        return { ...translateElementBy(el, dx, dy), _m: h } as AnyElement
       })
       return { ...p, elements: syncBoundConnectors(moved, movedIds) }
     })
@@ -1625,14 +1709,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     get().pushHistory()
     const { pages, activePane, panePages } = get()
     const page: PageData = { id: uid('page'), background: { type: 'solid', color: '#FFFFFF' }, elements: [] }
+    const rawNext = [...pages, page]
+    const next = refreshDeckSlideNumbers(rawNext)
     const newIdx = pages.length
     set({
-      pages: [...pages, page],
+      pages: next,
       currentPage: newIdx,
       panePages: { ...panePages, [activePane]: newIdx },
       selectedIds: [],
+      dirty: true,
+      version: get().version + 1,
     })
-    emit({ kind: 'page:add', page })
+    if (next !== rawNext) {
+      emit({ kind: 'pages:replace', pages: stampPages(next, nowHlc()), width: get().width, height: get().height })
+    } else {
+      emit({ kind: 'page:add', page })
+    }
   },
 
   appendPages: (newPages) => {
@@ -1657,11 +1749,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     get().autoVersion('page delete')
     get().pushHistory()
     const removedId = pages[index].id
-    const next = [...pages]
-    next.splice(index, 1)
+    const rawNext = [...pages]
+    rawNext.splice(index, 1)
+    const next = refreshDeckSlideNumbers(rawNext)
     const shiftAfterDelete = (idx: number) =>
       Math.max(0, Math.min(next.length - 1, idx > index ? idx - 1 : idx === index ? Math.min(index, next.length - 1) : idx))
-    const nextCur = Math.min(index, next.length - 1)
+    const nextCur = shiftAfterDelete(get().currentPage)
     const otherPane: 1 | 2 = activePane === 1 ? 2 : 1
     const isSameDeck = splitView && (!standbyDoc || standbyDoc.designId === designId)
     const nextPanePages = {
@@ -1681,19 +1774,70 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ...(isSameDeck ? { splitPageIndex: nextPanePages[otherPane] } : {}),
       ...(pausedPresentation ? { pausedPresentation: nextPaused } : {}),
       selectedIds: [],
+      dirty: true,
+      version: get().version + 1,
     })
-    emit({ kind: 'page:delete', pageId: removedId })
+    if (next !== rawNext) {
+      emit({ kind: 'pages:replace', pages: stampPages(next, nowHlc()), width: get().width, height: get().height })
+    } else {
+      emit({ kind: 'page:delete', pageId: removedId })
+    }
+  },
+
+  deletePages: (indices) => {
+    const { pages, activePane, panePages, splitView, standbyDoc, designId, readOnly } = get()
+    if (readOnly || pages.length <= 1) return 0
+    const delSet = new Set(indices.filter((i) => i >= 0 && i < pages.length))
+    if (!delSet.size || delSet.size >= pages.length) return 0
+    get().autoVersion('bulk slide delete')
+    get().pushHistory()
+    const remaining = refreshDeckSlideNumbers(pages.filter((_, i) => !delSet.has(i)))
+    const nextCur = Math.min(get().currentPage, remaining.length - 1)
+    const otherPane: 1 | 2 = activePane === 1 ? 2 : 1
+    const isSameDeck = splitView && (!standbyDoc || standbyDoc.designId === designId)
+    set({
+      pages: remaining,
+      currentPage: nextCur,
+      panePages: {
+        ...panePages,
+        [activePane]: nextCur,
+        ...(isSameDeck ? { [otherPane]: Math.min(panePages[otherPane], remaining.length - 1) } : {}),
+      },
+      selectedIds: [],
+      dirty: true,
+      version: get().version + 1,
+    })
+    emit({ kind: 'pages:replace', pages: stampPages(remaining, nowHlc()), width: get().width, height: get().height })
+    return delSet.size
   },
 
   duplicatePage: (index) => {
     if (get().readOnly) return
     get().pushHistory()
     const { pages, activePane, panePages, splitView, standbyDoc, designId, pausedPresentation } = get()
-    const next = [...pages]
+    const rawNext = [...pages]
     const copy = clonePage(pages[index])
     copy.id = uid('page')
-    copy.elements = copy.elements.map((e) => ({ ...e, id: uid(e.type) }))
-    next.splice(index + 1, 0, copy)
+    copy.tombstones = undefined
+    const idMap = new Map<string, string>()
+    for (const e of copy.elements) idMap.set(e.id, uid(e.type))
+    copy.elements = copy.elements.map((e) => {
+      const fresh = cloneElementFresh(e, 0, 0)
+      const mapped = { ...fresh, id: idMap.get(e.id)!, _m: nowHlc() } as AnyElement
+      if (mapped.type === 'line') {
+        if (mapped.startBinding) {
+          const t = idMap.get(mapped.startBinding.elementId)
+          mapped.startBinding = t ? { ...mapped.startBinding, elementId: t } : null
+        }
+        if (mapped.endBinding) {
+          const t = idMap.get(mapped.endBinding.elementId)
+          mapped.endBinding = t ? { ...mapped.endBinding, elementId: t } : null
+        }
+      }
+      return mapped
+    })
+    rawNext.splice(index + 1, 0, copy)
+    const next = refreshDeckSlideNumbers(rawNext)
     const nextCur = index + 1
     const otherPane: 1 | 2 = activePane === 1 ? 2 : 1
     const isSameDeck = splitView && (!standbyDoc || standbyDoc.designId === designId)
@@ -1881,11 +2025,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
   playAllPagesAnimation: (startIndex) => {
-    const { pages, currentPage } = get()
+    const { pages, currentPage, activePane, panePages } = get()
     if (!pages.length) return
     const idx = Math.max(0, Math.min(startIndex ?? 0, pages.length - 1))
     set({
       currentPage: idx,
+      panePages: { ...panePages, [activePane]: idx },
       selectedIds: [],
       pageSelected: false,
       canvasAnimPlayback: {
@@ -1897,7 +2042,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
   advanceAllPagesAnimation: (nextIndex) => {
-    const { pages, canvasAnimPlayback } = get()
+    const { pages, canvasAnimPlayback, activePane, panePages } = get()
     if (!canvasAnimPlayback || canvasAnimPlayback.mode !== 'all-pages') return
     if (nextIndex < 0 || nextIndex >= pages.length) {
       set({ canvasAnimPlayback: null })
@@ -1905,6 +2050,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
     set({
       currentPage: nextIndex,
+      panePages: { ...panePages, [activePane]: nextIndex },
       selectedIds: [],
       pageSelected: false,
       canvasAnimPlayback: {
@@ -2032,6 +2178,150 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const updated = { ...pausedPresentation, index: safeIdx, step }
     savePausedPresentationStorage(updated, targetId)
     set({ pausedPresentation: updated })
+  },
+  setPausedBlankMode: (blankMode) => {
+    const { pausedPresentation, designId } = get()
+    if (!pausedPresentation) return
+    const targetId = pausedPresentation.designId || designId
+    if (!targetId) return
+    const updated = { ...pausedPresentation, blankMode }
+    savePausedPresentationStorage(updated, targetId)
+    set({ pausedPresentation: updated })
+  },
+  duplicatePages: (indices) => {
+    const { pages, readOnly } = get()
+    if (readOnly || !indices.length) return 0
+    const sorted = [...new Set(indices.filter((i) => i >= 0 && i < pages.length))].sort((a, b) => a - b)
+    if (!sorted.length) return 0
+    get().pushHistory()
+    const rawNext = [...pages]
+    let inserted = 0
+    for (const origIdx of sorted) {
+      const insertAt = origIdx + inserted + 1
+      const copy = clonePage(pages[origIdx])
+      copy.id = uid('page')
+      copy.tombstones = undefined
+      copy.elements = copy.elements.map((e) => ({ ...cloneElementFresh(e, 0, 0), _m: nowHlc() }) as AnyElement)
+      rawNext.splice(insertAt, 0, copy)
+      inserted++
+    }
+    const next = refreshDeckSlideNumbers(rawNext)
+    set({ pages: next, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, nowHlc()), width: get().width, height: get().height })
+    return inserted
+  },
+  setPagesHidden: (indices, hidden) => {
+    const { pages, readOnly } = get()
+    if (readOnly || !indices.length) return 0
+    const idxSet = new Set(indices.filter((i) => i >= 0 && i < pages.length))
+    if (!idxSet.size) return 0
+    let changed = 0
+    const next = pages.map((p, i) => {
+      if (!idxSet.has(i) || Boolean(p.hidden) === hidden) return p
+      changed++
+      return { ...p, hidden }
+    })
+    if (!changed) return 0
+    get().pushHistory()
+    set({ pages: next, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, nowHlc()), width: get().width, height: get().height })
+    return changed
+  },
+  setPagesLocked: (indices, locked) => {
+    const { pages, readOnly } = get()
+    if (readOnly || !indices.length) return 0
+    const idxSet = new Set(indices.filter((i) => i >= 0 && i < pages.length))
+    if (!idxSet.size) return 0
+    let changed = 0
+    const next = pages.map((p, i) => {
+      if (!idxSet.has(i) || Boolean(p.locked) === locked) return p
+      changed++
+      return { ...p, locked }
+    })
+    if (!changed) return 0
+    get().pushHistory()
+    set({ pages: next, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPages(next, nowHlc()), width: get().width, height: get().height })
+    return changed
+  },
+  applySlideNumbers: (opts) => {
+    const { pages, width, height, readOnly, editingMode } = get()
+    if (readOnly || editingMode === 'viewing') return 0
+    const res = applyDeckSlideNumbers(pages, width, height, opts)
+    get().pushHistory()
+    const stamped = stampPagesWithDiff(pages, res.pages, nowHlc())
+    set({ pages: stamped, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stamped, width, height })
+    return res.count
+  },
+  removeSlideNumbers: () => {
+    const { pages, width, height, readOnly, editingMode } = get()
+    if (readOnly || editingMode === 'viewing') return 0
+    const res = removeDeckSlideNumbers(pages)
+    if (!res.removed) return 0
+    get().pushHistory()
+    const stamped = stampPagesWithDiff(pages, res.pages, nowHlc())
+    set({ pages: stamped, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stamped, width, height })
+    return res.removed
+  },
+  applyDeckFooter: (opts) => {
+    const { pages, width, height, readOnly, editingMode } = get()
+    if (readOnly || editingMode === 'viewing') return 0
+    const res = applyDeckFooter(pages, width, height, opts)
+    if (!res.count) return 0
+    get().pushHistory()
+    const stamped = stampPagesWithDiff(pages, res.pages, nowHlc())
+    set({ pages: stamped, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stamped, width, height })
+    return res.count
+  },
+  removeDeckFooter: () => {
+    const { pages, width, height, readOnly, editingMode } = get()
+    if (readOnly || editingMode === 'viewing') return 0
+    const res = removeDeckFooter(pages)
+    if (!res.removed) return 0
+    get().pushHistory()
+    const stamped = stampPagesWithDiff(pages, res.pages, nowHlc())
+    set({ pages: stamped, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stamped, width, height })
+    return res.removed
+  },
+  applyLayoutAutoFix: (pageIndex, removedIds, patches) => {
+    const { pages, readOnly, editingMode, width, height } = get()
+    if (readOnly || editingMode === 'viewing') return 0
+    const page = pages[pageIndex]
+    if (!page || page.locked) return 0
+    const removeSet = new Set(removedIds)
+    const patchMap = new Map(patches.map((p) => [p.id, p.patch]))
+    if (!removeSet.size && !patchMap.size) return 0
+    get().pushHistory()
+    const h = nowHlc()
+    let applied = 0
+    const nextPages = pages.map((p, idx) => {
+      if (idx !== pageIndex) return p
+      const kept: AnyElement[] = []
+      const tombs: Record<string, string> = { ...(p.tombstones ?? {}) }
+      for (const el of p.elements) {
+        if (removeSet.has(el.id) && !el.locked) {
+          tombs[el.id] = h
+          applied++
+          continue
+        }
+        const patch = patchMap.get(el.id)
+        if (patch && !el.locked) {
+          applied++
+          kept.push({ ...el, ...patch, _m: h } as AnyElement)
+        } else {
+          kept.push(el)
+        }
+      }
+      return { ...p, elements: kept, tombstones: tombs }
+    })
+    if (!applied) return 0
+    set({ pages: nextPages, dirty: true, version: get().version + 1 })
+    emit({ kind: 'pages:replace', pages: stampPagesWithDiff(pages, nextPages, h), width, height })
+    return applied
   },
   toggleSplitView: () => {
     const { splitView, pages, currentPage, designId, splitDesignId, panePages, standbyDoc, pausedPresentation, presentOpen } = get()
@@ -2826,23 +3116,32 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     persistVersions(designId, next)
   },
   restoreVersion: (id) => {
-    if (get().readOnly) return
+    if (get().readOnly || get().editingMode === 'viewing') return
     const v = get().versions.find((x) => x.id === id)
     if (!v) return
     get().pushHistory()
-    const restored = cloneAllPages(v.pages)
+    const prevPages = get().pages
+    const restored = stampPagesWithDiff(prevPages, cloneAllPages(v.pages), nowHlc())
+    const { activePane, panePages, splitView, standbyDoc, designId } = get()
+    const otherPane: 1 | 2 = activePane === 1 ? 2 : 1
+    const isSameDeck = splitView && (!standbyDoc || standbyDoc.designId === designId)
     set({
-      pages: restored, // detach from the stored version snapshot
+      pages: restored, // detached + HLC-diff-stamped so post-snapshot elements never resurrect on merge
       width: v.width,
       height: v.height,
       designName: v.name,
       currentPage: 0,
+      panePages: {
+        ...panePages,
+        [activePane]: 0,
+        ...(isSameDeck ? { [otherPane]: Math.min(panePages[otherPane], Math.max(0, restored.length - 1)) } : {}),
+      },
       selectedIds: [],
       pageSelected: false,
       dirty: true,
       version: get().version + 1,
     })
-    emit({ kind: 'pages:replace', pages: stampPages(restored, nowHlc()), width: v.width, height: v.height })
+    emit({ kind: 'pages:replace', pages: restored, width: v.width, height: v.height })
   },
   deleteVersion: (id) => {
     if (get().readOnly) return
@@ -2911,9 +3210,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     emit({ kind: 'page:replace', pageId: page.id, page: stampPage(clonePage(page), nowHlc()) })
   },
   appendPage: (page) => {
+    if (get().readOnly || get().editingMode === 'viewing') return
     get().pushHistory()
-    const { pages } = get()
-    set({ pages: [...pages, clonePage(page)], currentPage: pages.length, selectedIds: [] })
+    const { pages, activePane, panePages } = get()
+    const nextIdx = pages.length
+    const next = refreshDeckSlideNumbers([...pages, clonePage(page)])
+    set({
+      pages: next,
+      currentPage: nextIdx,
+      panePages: { ...panePages, [activePane]: nextIdx },
+      selectedIds: [],
+      dirty: true,
+      version: get().version + 1,
+    })
     emit({ kind: 'page:add', page })
   },
 
@@ -3295,9 +3604,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           // (identical rule to the server-side PUT merge → convergence).
           next = mergePages(pages, replaced)
           const currentPage = Math.min(get().currentPage, next.length - 1)
+          const { activePane, panePages } = get()
           const survivingIds = new Set((next[currentPage]?.elements ?? []).map((e) => e.id))
           const keptSelected = get().selectedIds.filter((id) => survivingIds.has(id))
-          set({ pages: next, currentPage, selectedIds: keptSelected, version: version + 1 })
+          set({
+            pages: next,
+            currentPage,
+            panePages: {
+              1: Math.min(panePages[1], next.length - 1),
+              2: Math.min(panePages[2], next.length - 1),
+              [activePane]: currentPage,
+            },
+            selectedIds: keptSelected,
+            version: version + 1,
+          })
           const w = Number(payload.width)
           const h = Number(payload.height)
           if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) set({ width: w, height: h })
@@ -3317,9 +3637,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // Skip no-op LWW updates so unchanged remote ops don't bump version or trigger autosave
     if (next === pages) return
     const currentPage = Math.min(get().currentPage, next.length - 1)
+    const { activePane, panePages } = get()
     const survivingIds = new Set((next[currentPage]?.elements ?? []).map((e) => e.id))
     const keptSelected = get().selectedIds.filter((id) => survivingIds.has(id))
-    set({ pages: next, currentPage, selectedIds: keptSelected, version: version + 1 })
+    set({
+      pages: next,
+      currentPage,
+      panePages: {
+        1: Math.min(panePages[1], next.length - 1),
+        2: Math.min(panePages[2], next.length - 1),
+        [activePane]: currentPage,
+      },
+      selectedIds: keptSelected,
+      version: version + 1,
+    })
   },
 
   markSaving: () => set({ saving: true }),

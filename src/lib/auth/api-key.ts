@@ -89,8 +89,9 @@ export async function authenticateApiKey(
   db: { apiKey: { findUnique: (a: { where: { id: string }; include: { user: boolean } }) => Promise<null | { id: string; user: { id: string; username: string } | null; scopes: string; expiresAt: Date | null; revokedAt: Date | null }> } }
 ): Promise<ApiKeyAuthResult | ApiKeyAuthError | null> {
   const header = req.headers.get('authorization') ?? ''
-  if (!header.startsWith('Bearer ')) return null
-  const token = header.slice(7).trim()
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(header.trim())
+  if (!bearerMatch) return null
+  const token = bearerMatch[1].trim()
   if (!token.startsWith(API_KEY_PREFIX)) {
     return { ok: false, status: 401, code: 'invalid_key', message: 'Malformed API key (expected cvx_… bearer token)' }
   }

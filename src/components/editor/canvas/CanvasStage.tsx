@@ -296,7 +296,9 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
 
   const page = currentPageData({ pages, currentPage })
   const pageLocked = page.locked === true
-  const interactive = editingMode === 'editing' && tool === 'select' && !commentsOpen && !pageLocked
+  const storeReadOnly = useEditorStore((s) => s.readOnly)
+  const paneReadOnly = isStandbyOtherFile ? Boolean(standbyDoc?.readOnly) : storeReadOnly
+  const interactive = !paneReadOnly && editingMode === 'editing' && tool === 'select' && !commentsOpen && !pageLocked
 
   const userZoomedRef = useRef(false)
   const prevZoomRef = useRef(zoom)
@@ -585,6 +587,8 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
       const snappedY = Math.round(topLeft.y / gs) * gs
       node.x(node.x() + (snappedX - topLeft.x))
       node.y(node.y() + (snappedY - topLeft.y))
+      rect.x = snappedX
+      rect.y = snappedY
     }
     const visibleOthers = p.elements.filter((e) => e.id !== id && e.visible)
     const others = visibleOthers.map((e) => ({
@@ -1852,7 +1856,7 @@ export default function CanvasStage({ pane }: { pane?: 1 | 2 } = {}) {
                     onDragMoveNode={handleDragMoveNode}
                     onDragEndNode={handleDragEndNode}
                     onDoubleClick={startEditText}
-                    hiding={editingTextId === el.id || editingShapeId === el.id}
+                    hiding={isFocusedPane && (editingTextId === el.id || editingShapeId === el.id)}
                     hideCell={editingCell && editingCell.id === el.id ? { row: editingCell.row, col: editingCell.col } : null}
                   />
                 </Group>

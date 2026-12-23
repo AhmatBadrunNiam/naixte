@@ -66,6 +66,9 @@ async function __naixte_post(req: NextRequest) {
   if (!image || !/^(data:image\/|https?:\/\/)/.test(image)) {
     return NextResponse.json({ error: 'A valid image is required.' }, { status: 400 })
   }
+  if (image.length > 8 * 1024 * 1024) {
+    return NextResponse.json({ error: 'Image too large (max ~8 MB).' }, { status: 413 })
+  }
 
   const mode = body.mode ?? 'edit'
   let prompt: string
@@ -76,8 +79,10 @@ async function __naixte_post(req: NextRequest) {
   } else if (mode === 'edit') {
     prompt = (body.prompt ?? '').trim().slice(0, 600)
     if (!prompt) return NextResponse.json({ error: 'A prompt is required.' }, { status: 400 })
+  } else if (Object.prototype.hasOwnProperty.call(MODE_PROMPTS, mode)) {
+    prompt = MODE_PROMPTS[mode]!
   } else {
-    prompt = MODE_PROMPTS[mode]
+    return NextResponse.json({ error: `Unsupported image edit mode: "${String(mode)}"` }, { status: 400 })
   }
 
   const w = Number(body.naturalWidth) || 0

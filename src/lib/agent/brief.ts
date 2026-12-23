@@ -427,7 +427,7 @@ function validateFeatures(
         if (w < 80 || h < 60 || w > 640 || h > 640) return false
         const fill = parseColor(r.fill)
         const semi = fill !== null && fill.a <= 0.92
-        const stroked = typeof r.stroke === 'string' && r.stroke.trim().length > 0
+        const stroked = typeof r.stroke === 'string' && r.stroke.trim().length > 0 && r.stroke.trim().toLowerCase() !== 'transparent'
         if (!semi && !stroked) return false
         const inside = texts.filter((t) => centerInside(t, r))
         return inside.length >= 1 && inside.length <= 3
@@ -440,7 +440,7 @@ function validateFeatures(
         const fill = parseColor(e.fill)
         return fill !== null && fill.a >= 0.03 && fill.a <= 0.6
       })
-      const bordered = glass.some((e) => typeof e.stroke === 'string' && e.stroke.trim().length > 0)
+      const bordered = glass.some((e) => typeof e.stroke === 'string' && e.stroke.trim().length > 0 && e.stroke.trim().toLowerCase() !== 'transparent')
       out.push({ label: f.label, found: glass.length >= 2 && bordered })
     } else if (f.kind === 'illustration') {
       // v0.34 · SEMANTIC verification, not an area threshold: only
@@ -758,9 +758,19 @@ export function normalizeStoredBrief(
     .slice(0, STORED_COLORS_CAP)
     .map((c) => ({ tier: 'mandatory' as const, hex: (c.hex as string).toLowerCase() }))
 
-  const KINDS: RequiredFeature['kind'][] = ['editor-mockup', 'feature-cards', 'glassmorphism']
-  const rawFeatures: { kind?: unknown; count?: unknown; label?: unknown }[] = Array.isArray(raw.requiredFeatures)
-    ? (raw.requiredFeatures as { kind?: unknown; count?: unknown; label?: unknown }[])
+  const KINDS: RequiredFeature['kind'][] = [
+    'editor-mockup',
+    'feature-cards',
+    'glassmorphism',
+    'illustration',
+    'stickers',
+    'cta-button',
+    'gradients',
+    'shadows',
+    'text-effects',
+  ]
+  const rawFeatures: { kind?: unknown; count?: unknown; label?: unknown; concept?: unknown }[] = Array.isArray(raw.requiredFeatures)
+    ? (raw.requiredFeatures as { kind?: unknown; count?: unknown; label?: unknown; concept?: unknown }[])
     : []
   const validFeatures = rawFeatures.filter((f) => !!f && KINDS.includes(f.kind as RequiredFeature['kind']))
   const featuresOver = Math.max(0, validFeatures.length - STORED_FEATURES_CAP)
@@ -772,6 +782,7 @@ export function normalizeStoredBrief(
       kind: f.kind as RequiredFeature['kind'],
       ...(typeof f.count === 'number' && f.count >= 1 ? { count: Math.min(Math.round(f.count), 8) } : {}),
       label: typeof f.label === 'string' ? f.label.slice(0, 160) : String(f.kind),
+      ...(typeof f.concept === 'string' && f.concept.trim() ? { concept: f.concept.trim().slice(0, 120) } : {}),
     }))
 
   // v0.32.1 (review P0): restrictions survive persistence — a "no

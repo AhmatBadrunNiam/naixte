@@ -83,6 +83,13 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ de
   let timer: ReturnType<typeof setTimeout> | null = null
   let pumpTimeout: ReturnType<typeof setTimeout> | null = null
   const born = Date.now()
+  let closeStream: () => void = () => {
+    if (closed) return
+    closed = true
+    releaseStreamSlot(ip)
+    if (timer) clearTimeout(timer)
+    if (pumpTimeout) clearTimeout(pumpTimeout)
+  }
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -106,6 +113,7 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ de
           /* already closed */
         }
       }
+      closeStream = close
 
       const send = (frame: unknown) => {
         if (closed) return
@@ -259,6 +267,10 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ de
       }
 
       req.signal.addEventListener('abort', close)
+      if (req.signal.aborted) {
+        close()
+        return
+      }
 
       // initial frame immediately (replay from `since`)
       comment(`open design=${designId} since=${since}`)
@@ -274,7 +286,7 @@ async function __naixte_get(req: NextRequest, { params }: { params: Promise<{ de
     },
     cancel() {
       // consumer went away without an abort signal (platform teardown)
-      close()
+      closeStream()
     },
   })
 

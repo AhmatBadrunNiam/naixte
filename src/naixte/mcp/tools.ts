@@ -45,12 +45,15 @@ import { auditBrandCompliance } from '@/naixte/brand-guard'
 import { extractPdfBuffer, MAX_PDF_IMPORT_BYTES } from '@/naixte/pdf-import'
 import { repairImportedPdfPage } from '@/naixte/pdf-repair'
 import { autoFixSlidePage, estimateTextHeight, inspectDeckLayout, type InspectDesignType } from '@/naixte/slide-inspector'
-import { safeFetch } from '@/lib/mcp/ssrf-guard'
+import { assertPublicHost, parseHttpUrl, safeFetch } from '@/lib/mcp/ssrf-guard'
+import { formatHlc } from '@/lib/collab/hlc'
+import { stampElementDeep, stampPages, stampPagesWithDiff } from '@/lib/collab/merge'
 import { reconcileSpans } from '@/lib/rich-text'
 import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
 import {
   exportDesignHeadlessPptx,
   exportDesignHeadlessSvg,
+  inlineServerMediaForPages,
   signExportUrlParams,
 } from '@/naixte/headless-export'
 import {
@@ -110,19 +113,27 @@ import {
 } from '@/lib/diagrams'
 import {
   applyBatchStyleToElement,
+  applyDeckFooter,
+  applyDeckSlideNumbers,
   applyImageStyle,
   applyShapePowerClip,
   buildQuickInsertElements,
+  cloneElementFresh,
   computeFullResCropGeometry,
   computeTidyUpPatches,
   extractDocumentColors,
+  extractDocumentFonts,
   filterLayersByQuery,
   findOverlappingLayers,
   findTextInPages,
   isPowerClipShape,
   QUICK_INSERT_ITEMS,
+  refreshDeckSlideNumbers,
+  removeDeckFooter,
+  removeDeckSlideNumbers,
   reorderElementsArray,
   replaceColorInPages,
+  replaceFontInPages,
   replaceTextInPages,
   updateGroupChildInElements,
   updatePageMeta,
@@ -300,31 +311,103 @@ async function logAudit(
 
 const NAIXTE_AGENT_ACTOR = 'naixte-mcp-agent'
 
+let serverHlcLastW = 0
+let serverHlcLastC = 0
+
+/**
+ * Issue a valid, monotonic, browser-compatible HLC stamp (`00xxxxxxxx:00000:actor`).
+ * NEVER uses non-HLC prefixes like `w:...` that would permanently outrank human edits.
+ */
+export function nextServerHlc(actor = NAIXTE_AGENT_ACTOR): string {
+  const now = Date.now()
+  if (now > serverHlcLastW) {
+    serverHlcLastW = now
+    serverHlcLastC = 0
+  } else {
+    serverHlcLastC += 1
+  }
+  return formatHlc(serverHlcLastW, serverHlcLastC, actor)
+}
+
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+export interface LivePagesReplaceOptions {
+  prevPages?: PageData[]
+  width?: number
+  height?: number
+  rename?: string
+  alreadyStamped?: boolean
+}
+
 /**
  * Broadcast live slide updates to any open NAIXTE editor browser tab via SSE collab log.
+ * Stamps pages with real monotonic HLC (and diff tombstones when prevPages is provided),
+ * emits `page:delete` for removed slides and `design:rename` when renamed, and returns
+ * the exact stamped PageData[] so callers can persist the identical stamped state to DB.
  */
-export async function emitLivePagesReplace(designId: string, pages: PageData[]) {
+export async function emitLivePagesReplace(
+  designId: string,
+  pages: PageData[],
+  opts?: LivePagesReplaceOptions
+): Promise<PageData[]> {
+  const hlc = nextServerHlc()
+  const stamped = opts?.alreadyStamped
+    ? pages
+    : opts?.prevPages
+      ? stampPagesWithDiff(opts.prevPages, pages, hlc)
+      : stampPages(pages, hlc)
+
   try {
+    if (opts?.prevPages) {
+      const nextIds = new Set(stamped.map((p) => p.id))
+      for (const prev of opts.prevPages) {
+        if (prev?.id && !nextIds.has(prev.id)) {
+          await db.designEvent.create({
+            data: {
+              designId,
+              actorId: NAIXTE_AGENT_ACTOR,
+              kind: 'page:delete',
+              payload: { kind: 'page:delete', pageId: prev.id } as object,
+            },
+          })
+        }
+      }
+    }
+    if (opts?.rename) {
+      await db.designEvent.create({
+        data: {
+          designId,
+          actorId: NAIXTE_AGENT_ACTOR,
+          kind: 'design:rename',
+          payload: { kind: 'design:rename', name: opts.rename } as object,
+        },
+      })
+    }
     await db.designEvent.create({
       data: {
         designId,
         actorId: NAIXTE_AGENT_ACTOR,
         kind: 'pages:replace',
-        payload: { kind: 'pages:replace', pages } as object,
+        payload: {
+          kind: 'pages:replace',
+          pages: stamped,
+          ...(typeof opts?.width === 'number' ? { width: opts.width } : {}),
+          ...(typeof opts?.height === 'number' ? { height: opts.height } : {}),
+        } as object,
       },
     })
   } catch {
-    // non-fatal — DB design state is already persisted
+    // non-fatal — DB design state is persisted separately
   }
+  return stamped
 }
 
 /**
- * Streams a live build onto an open canvas step-by-step (delete extra pages -> clear old elements ->
- * set background -> add elements in visible waves) so the user watches AI assemble the slide in real time.
+ * Streams a live build onto an open canvas step-by-step for small builds (<=3 slides & <=45 elements).
+ * Larger multi-slide decks emit a single HLC-stamped `pages:replace` to prevent serverless 504 timeouts.
+ * Returns the exact HLC-stamped pages so Postgres and live SSE never diverge.
  */
 async function emitLiveProgressiveBuild(
   designId: string,
@@ -332,35 +415,43 @@ async function emitLiveProgressiveBuild(
   newPages: PageData[],
   width: number,
   height: number
-) {
+): Promise<PageData[]> {
+  const totalEls = newPages.reduce((sum, p) => sum + (p.elements?.length ?? 0), 0)
+  if (newPages.length > 3 || totalEls > 45) {
+    return emitLivePagesReplace(designId, newPages, { prevPages: oldPages, width, height })
+  }
+
+  const finalStamped: PageData[] = []
   try {
     // 1. Delete any extra old pages beyond newPages.length
-    for (let i = newPages.length; i < oldPages.length; i++) {
-      const removedId = oldPages[i]?.id
-      if (!removedId) continue
-      await db.designEvent.create({
-        data: {
-          designId,
-          actorId: NAIXTE_AGENT_ACTOR,
-          kind: 'page:delete',
-          payload: { kind: 'page:delete', pageId: removedId } as object,
-        },
-      })
+    const nextIds = new Set(newPages.map((p) => p.id))
+    for (const old of oldPages) {
+      if (old?.id && !nextIds.has(old.id)) {
+        await db.designEvent.create({
+          data: {
+            designId,
+            actorId: NAIXTE_AGENT_ACTOR,
+            kind: 'page:delete',
+            payload: { kind: 'page:delete', pageId: old.id } as object,
+          },
+        })
+      }
     }
 
-    // 2. Clear old elements on reused pages and set new background
-    const stampBase = `${Date.now().toString(36)}`
+    // 2. Clear old elements on reused pages and set new background with valid HLC tombstones
+    const clearStamp = nextServerHlc()
+    const bgStamp = nextServerHlc()
     const emptyShells: PageData[] = newPages.map((np, idx) => {
       const old = oldPages[idx]
       const tombstones: Record<string, string> = { ...(old?.tombstones ?? {}) }
       for (const el of old?.elements ?? []) {
-        tombstones[el.id] = `w:${stampBase}:0:${NAIXTE_AGENT_ACTOR}`
+        tombstones[el.id] = clearStamp
       }
       return {
         ...np,
         elements: [],
         tombstones,
-        _pm: `w:${stampBase}:1:${NAIXTE_AGENT_ACTOR}`,
+        _pm: bgStamp,
       }
     })
 
@@ -373,17 +464,17 @@ async function emitLiveProgressiveBuild(
       },
     })
 
-    // 3. Stream elements in visible waves on each page (2 elements per wave, 180ms cadence)
-    let seq = 2
-    for (const page of newPages) {
+    // 3. Stream elements in visible waves on each page (valid HLC stamps, capped cadence)
+    for (let pi = 0; pi < newPages.length; pi++) {
+      const page = newPages[pi]
+      const shell = emptyShells[pi]
       const els = page.elements ?? []
-      const chunkSize = els.length > 10 ? 3 : 2
+      const chunkSize = els.length > 10 ? 4 : 2
+      const stampedEls: AnyElement[] = []
       for (let i = 0; i < els.length; i += chunkSize) {
-        await sleep(180)
-        const batch = els.slice(i, i + chunkSize).map((el) => ({
-          ...el,
-          _m: `w:${stampBase}:${seq++}:${NAIXTE_AGENT_ACTOR}`,
-        }))
+        await sleep(120)
+        const batch = els.slice(i, i + chunkSize).map((el) => stampElementDeep(el, nextServerHlc()))
+        stampedEls.push(...batch)
         await db.designEvent.create({
           data: {
             designId,
@@ -393,9 +484,18 @@ async function emitLiveProgressiveBuild(
           },
         })
       }
+      const nextTombs = { ...(shell.tombstones ?? {}) }
+      for (const se of stampedEls) delete nextTombs[se.id]
+      finalStamped.push({
+        ...page,
+        _pm: shell._pm,
+        elements: stampedEls,
+        ...(Object.keys(nextTombs).length > 0 ? { tombstones: nextTombs } : {}),
+      })
     }
+    return finalStamped
   } catch {
-    // fallback: DB design state is already persisted
+    return stampPagesWithDiff(oldPages, newPages, nextServerHlc())
   }
 }
 
@@ -403,16 +503,18 @@ export async function getActiveWorksheetForAuth(auth: NaixteMcpAuth) {
   const res =
     auth.kind === 'user' && auth.userId
       ? await naixteQuery<{ user_id: string; design_id: string; design_title: string; slide_count: number; updated_at: string }>(
-          `SELECT user_id, design_id, design_title, slide_count, updated_at
-           FROM naixte.active_worksheets
-           WHERE user_id = $1
+          `SELECT aw.user_id, aw.design_id, aw.design_title, aw.slide_count, aw.updated_at
+           FROM naixte.active_worksheets aw
+           JOIN "Design" d ON d.id = aw.design_id AND d."deletedAt" IS NULL
+           WHERE aw.user_id = $1
            LIMIT 1`,
           [auth.userId]
         )
       : await naixteQuery<{ user_id: string; design_id: string; design_title: string; slide_count: number; updated_at: string }>(
-          `SELECT user_id, design_id, design_title, slide_count, updated_at
-           FROM naixte.active_worksheets
-           ORDER BY updated_at DESC
+          `SELECT aw.user_id, aw.design_id, aw.design_title, aw.slide_count, aw.updated_at
+           FROM naixte.active_worksheets aw
+           JOIN "Design" d ON d.id = aw.design_id AND d."deletedAt" IS NULL
+           ORDER BY aw.updated_at DESC
            LIMIT 1`
         )
   return res.rows[0] ?? null
@@ -641,6 +743,13 @@ export function buildNaixteTools(): NaixteToolDef[] {
         }
 
         if (scope === 'all' || scope === 'brands') {
+          const bParams: unknown[] = [auth.userId]
+          let bWhere = `(owner_id IS NULL OR owner_id = $1)`
+          if (q) {
+            bParams.push(`%${q}%`)
+            bWhere += ` AND (id ILIKE $${bParams.length} OR name ILIKE $${bParams.length} OR description ILIKE $${bParams.length})`
+          }
+          bParams.push(limit)
           const brandRes = await naixteQuery<{
             id: string
             name: string
@@ -652,10 +761,10 @@ export function buildNaixteTools(): NaixteToolDef[] {
           }>(
             `SELECT id, name, description, palette, fonts, default_width, default_height
              FROM naixte.brand_profiles
-             WHERE owner_id IS NULL OR owner_id = $1
+             WHERE ${bWhere}
              ORDER BY (owner_id IS NOT NULL) DESC, id ASC
-             LIMIT 20`,
-            [auth.userId]
+             LIMIT $${bParams.length}`,
+            bParams
           )
           out.brands = brandRes.rows.map((b) => ({
             id: b.id,
@@ -687,34 +796,39 @@ export function buildNaixteTools(): NaixteToolDef[] {
         const q = typeof args.query === 'string' ? args.query.trim() : ''
         const limit = Math.min(50, Math.max(1, Number(args.limit) || 20))
 
-        const where: Record<string, unknown> = { deletedAt: null }
-        if (auth.kind === 'user') where.ownerId = auth.userId
-        if (q) where.name = { contains: q, mode: 'insensitive' }
-
-        const rows = await db.design.findMany({
-          where,
-          orderBy: { updatedAt: 'desc' },
-          take: limit,
-          select: {
-            id: true,
-            name: true,
-            width: true,
-            height: true,
-            pages: true,
-            updatedAt: true,
-            ownerId: true,
-          },
-        })
+        const params: unknown[] = []
+        const conds: string[] = [`"deletedAt" IS NULL`]
+        if (auth.kind === 'user') {
+          params.push(auth.userId)
+          conds.push(`"ownerId" = $${params.length}`)
+        }
+        if (q) {
+          params.push(`%${q}%`)
+          conds.push(`name ILIKE $${params.length}`)
+        }
+        params.push(limit)
+        const rows = await db.$queryRawUnsafe<
+          { id: string; name: string; width: number; height: number; slide_count: number; updatedAt: Date }[]
+        >(
+          `SELECT id, name, width, height,
+                  CASE WHEN jsonb_typeof(pages::jsonb) = 'array' THEN jsonb_array_length(pages::jsonb) ELSE 0 END::int AS slide_count,
+                  "updatedAt"
+           FROM "Design"
+           WHERE ${conds.join(' AND ')}
+           ORDER BY "updatedAt" DESC
+           LIMIT $${params.length}`,
+          ...params
+        )
 
         return okJson({
           count: rows.length,
           decks: rows.map((d) => ({
             id: d.id,
             title: d.name,
-            slides: Array.isArray(d.pages) ? d.pages.length : 0,
+            slides: Number(d.slide_count) || 0,
             size: `${d.width}x${d.height}`,
             url: `/design/${d.id}`,
-            updatedAt: d.updatedAt.toISOString(),
+            updatedAt: new Date(d.updatedAt).toISOString(),
           })),
         })
       },
@@ -1150,18 +1264,18 @@ export function buildNaixteTools(): NaixteToolDef[] {
             },
           })
 
+          const stampedPages = await emitLiveProgressiveBuild(existing.id, oldPages, alignedPages, width, height)
           await db.design.update({
             where: { id: existing.id },
             data: {
               name: title,
               width,
               height,
-              pages: alignedPages as unknown as object,
+              pages: stampedPages as unknown as object,
             },
           })
 
-          await emitLiveProgressiveBuild(existing.id, oldPages, alignedPages, width, height)
-          await syncDeckIndex(existing.id, existing.ownerId, title, width, height, alignedPages, brand.id, tags)
+          await syncDeckIndex(existing.id, existing.ownerId, title, width, height, stampedPages, brand.id, tags)
           await logAudit(auth, 'naixte_build_deck_batch', existing.id, preSnap.id, `Live-updated ${alignedPages.length} slides on "${title}"`)
 
           return okJson({
@@ -1244,6 +1358,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
                     'update_element',
                     'delete_element',
                     'reorder_element',
+                    'add_element',
+                    'update_table_cell',
                   ],
                 },
                 slide: { type: 'number', description: '1-based slide index (alias: slide_number)' },
@@ -1255,10 +1371,18 @@ export function buildNaixteTools(): NaixteToolDef[] {
                 notes: { type: 'string' },
                 title: { type: 'string' },
                 slide_spec: { type: 'object', description: 'SlideBuildSpec for append_slide' },
+                element: {
+                  type: 'object',
+                  description:
+                    'For add_element: { type: "text"|"rect"|"ellipse"|"line"|"image"|"table"|"chart", x, y, width, height, text?, fill?, stroke?, strokeWidth?, cornerRadius?, fontFamily?, fontSize?, bold?, align?, src?, name?, header?, rows?, cols?, kind?, labels?, series? }',
+                },
+                row: { type: 'number', description: 'For update_table_cell: 0-based row index' },
+                col: { type: 'number', description: 'For update_table_cell: 0-based column index' },
+                cell_index: { type: 'number', description: 'For update_table_cell: flat 0-based cell index (alternative to row/col)' },
                 patch: {
                   type: 'object',
                   description:
-                    'For update_element (alias: props): { x?, y?, width?, height?, rotation?, opacity?, visible?, fill?, stroke?, strokeWidth?, fontFamily?, fontSize?, bold?, italic?, align?, lineHeight?, letterSpacing?, autoFit?, text? }',
+                    'For update_element (alias: props): { x?, y?, width?, height?, rotation?, opacity?, visible?, fill?, fillGradient?, stroke?, strokeWidth?, cornerRadius?, shadow?, fontFamily?, fontSize?, bold?, italic?, align?, lineHeight?, letterSpacing?, autoFit?, text?, cells? }',
                 },
                 props: { type: 'object', description: 'Alias for patch in update_element' },
                 direction: {
@@ -1283,26 +1407,15 @@ export function buildNaixteTools(): NaixteToolDef[] {
         const design = await loadOwnedDesign(designId, auth)
         if (!design) return errText(`Design not found or access denied: ${designId}`)
 
-        const currentPages = JSON.parse(JSON.stringify(Array.isArray(design.pages) ? design.pages : [])) as PageData[]
-
-        // Auto-snapshot before mutation for 1-click rollback
-        const snap = await db.designVersion.create({
-          data: {
-            designId: design.id,
-            label: `Pre-MCP Patch (${new Date().toISOString().slice(0, 16)})`,
-            name: design.name,
-            width: design.width,
-            height: design.height,
-            pages: currentPages as unknown as object,
-          },
-        })
+        const prevPages = JSON.parse(JSON.stringify(Array.isArray(design.pages) ? design.pages : [])) as PageData[]
+        const currentPages = JSON.parse(JSON.stringify(prevPages)) as PageData[]
 
         let nextName = design.name
-        const brand = await resolveBrandProfile(
-          typeof args.brand_id === 'string' ? args.brand_id : undefined,
-          auth.userId
-        )
+        const explicitBrandId = typeof args.brand_id === 'string' && args.brand_id.trim() ? args.brand_id.trim() : undefined
+        const brand = await resolveBrandProfile(explicitBrandId, auth.userId)
         let applied = 0
+        let slidesTopologyChanged = false
+        const addedElementIds: string[] = []
         const warnings: string[] = []
 
         const resolveSlideIndex = (op: Record<string, unknown>): number => {
@@ -1329,6 +1442,37 @@ export function buildNaixteTools(): NaixteToolDef[] {
           }
           return undefined
         }
+        const deleteElementDeep = (els: AnyElement[], op: Record<string, unknown>): boolean => {
+          const idx = els.findIndex((e) => matchTarget(e, op))
+          if (idx >= 0) {
+            els.splice(idx, 1)
+            return true
+          }
+          for (const e of els) {
+            if (e.type === 'group' && Array.isArray(e.children) && deleteElementDeep(e.children, op)) {
+              return true
+            }
+          }
+          return false
+        }
+        const reorderElementDeep = (els: AnyElement[], op: Record<string, unknown>, dir: string): boolean => {
+          const idx = els.findIndex((e) => matchTarget(e, op))
+          if (idx >= 0) {
+            const [item] = els.splice(idx, 1)
+            if (dir === 'bring_to_front') els.push(item)
+            else if (dir === 'send_to_back') els.unshift(item)
+            else if (dir === 'move_up') els.splice(Math.min(els.length, idx + 1), 0, item)
+            else if (dir === 'move_down') els.splice(Math.max(0, idx - 1), 0, item)
+            else els.splice(idx, 0, item)
+            return true
+          }
+          for (const e of els) {
+            if (e.type === 'group' && Array.isArray(e.children) && reorderElementDeep(e.children, op, dir)) {
+              return true
+            }
+          }
+          return false
+        }
 
         for (let oi = 0; oi < ops.length; oi++) {
           const op = ops[oi]
@@ -1351,8 +1495,11 @@ export function buildNaixteTools(): NaixteToolDef[] {
               }
               te.text = op.text
               applied++
+            } else if (el && (el.type === 'rect' || el.type === 'ellipse' || el.type === 'triangle' || el.type === 'star' || el.type === 'polygon' || el.type === 'path')) {
+              ;(el as ShapeElement).text = op.text
+              applied++
             } else {
-              warnings.push(`op[${oi}] replace_text: text element "${String(op.element_id || op.element_name || op.slot || '?')}" not found on slide ${slideIdx + 1}`)
+              warnings.push(`op[${oi}] replace_text: text/shape element "${String(op.element_id || op.element_name || op.slot || '?')}" not found on slide ${slideIdx + 1}`)
             }
           } else if (kind === 'set_notes' && typeof op.notes === 'string') {
             const slideIdx = resolveSlideIndex(op)
@@ -1374,14 +1521,162 @@ export function buildNaixteTools(): NaixteToolDef[] {
               auth.userId
             )
             currentPages.push(page)
+            slidesTopologyChanged = true
             applied++
           } else if (kind === 'delete_slide') {
             const slideIdx = resolveSlideIndex(op)
             if (currentPages.length > 1 && slideIdx >= 0 && slideIdx < currentPages.length) {
               currentPages.splice(slideIdx, 1)
+              slidesTopologyChanged = true
               applied++
             } else {
               warnings.push(`op[${oi}] delete_slide: slide ${slideIdx + 1} invalid or last remaining slide`)
+            }
+          } else if (kind === 'update_table_cell') {
+            const slideIdx = resolveSlideIndex(op)
+            const page = currentPages[slideIdx]
+            if (!page) {
+              warnings.push(`op[${oi}] update_table_cell: slide ${String(op.slide ?? op.slide_number ?? '?')} not found`)
+              continue
+            }
+            const el = findElementDeep(page.elements, op)
+            if (!el || el.type !== 'table') {
+              warnings.push(`op[${oi}] update_table_cell: table "${String(op.element_id || op.element_name || '?')}" not found on slide ${slideIdx + 1}`)
+              continue
+            }
+            const idx =
+              typeof op.cell_index === 'number' && Number.isFinite(op.cell_index)
+                ? Math.floor(op.cell_index)
+                : typeof op.row === 'number' && typeof op.col === 'number' && Number.isFinite(op.row) && Number.isFinite(op.col)
+                  ? Math.floor(op.row) * el.cols + Math.floor(op.col)
+                  : -1
+            if (idx < 0 || idx >= el.cells.length) {
+              warnings.push(`op[${oi}] update_table_cell: cell index ${idx} out of range (0..${el.cells.length - 1})`)
+              continue
+            }
+            const cell = { ...(el.cells[idx] ?? { text: '' }) }
+            if (typeof op.text === 'string') cell.text = op.text
+            const patchObj = (op.patch && typeof op.patch === 'object' ? op.patch : null) as Record<string, unknown> | null
+            if (patchObj) {
+              if (typeof patchObj.text === 'string') cell.text = patchObj.text
+              if (typeof patchObj.fill === 'string') cell.fill = patchObj.fill
+              if (typeof patchObj.bold === 'boolean') cell.bold = patchObj.bold
+            }
+            el.cells[idx] = cell
+            applied++
+          } else if (kind === 'add_element') {
+            const slideIdx = resolveSlideIndex(op)
+            const page = currentPages[slideIdx]
+            const spec = (op.element && typeof op.element === 'object' ? op.element : null) as Record<string, unknown> | null
+            if (!page || !spec) {
+              warnings.push(`op[${oi}] add_element: valid slide and element object required`)
+              continue
+            }
+            const et = String(spec.type ?? 'text').toLowerCase()
+            const ex = typeof spec.x === 'number' && Number.isFinite(spec.x) ? spec.x : Math.round(design.width * 0.1)
+            const ey = typeof spec.y === 'number' && Number.isFinite(spec.y) ? spec.y : Math.round(design.height * 0.15)
+            const ew = typeof spec.width === 'number' && Number.isFinite(spec.width) && spec.width >= 4 ? spec.width : 360
+            const eh = typeof spec.height === 'number' && Number.isFinite(spec.height) && spec.height >= 0 ? spec.height : 120
+            const ename = typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim().slice(0, 80) : undefined
+            let createdEl: AnyElement | null = null
+            if (et === 'text') {
+              createdEl = createTextElement({
+                x: ex,
+                y: ey,
+                width: ew,
+                height: eh,
+                text: String(spec.text ?? 'New text'),
+                fontFamily: typeof spec.fontFamily === 'string' && spec.fontFamily.trim() ? spec.fontFamily.trim() : brand.fonts.body,
+                fontSize: typeof spec.fontSize === 'number' && Number.isFinite(spec.fontSize) ? Math.max(8, Math.min(300, spec.fontSize)) : 28,
+                bold: Boolean(spec.bold),
+                italic: Boolean(spec.italic),
+                fill: typeof spec.fill === 'string' ? spec.fill : brand.palette.text,
+                align: spec.align === 'center' || spec.align === 'right' || spec.align === 'justify' ? spec.align : 'left',
+                ...(ename ? { name: ename } : {}),
+              })
+            } else if (et === 'rect' || et === 'ellipse' || et === 'triangle' || et === 'star' || et === 'polygon') {
+              createdEl = createShapeElement(et, {
+                x: ex,
+                y: ey,
+                width: ew,
+                height: Math.max(4, eh),
+                fill: typeof spec.fill === 'string' ? spec.fill : brand.palette.primary,
+                stroke: typeof spec.stroke === 'string' ? spec.stroke : 'transparent',
+                strokeWidth: typeof spec.strokeWidth === 'number' && Number.isFinite(spec.strokeWidth) ? Math.max(0, spec.strokeWidth) : 0,
+                ...(typeof spec.cornerRadius === 'number' && Number.isFinite(spec.cornerRadius) ? { cornerRadius: Math.max(0, spec.cornerRadius) } : {}),
+                ...(typeof spec.text === 'string' ? { text: spec.text } : {}),
+                ...(ename ? { name: ename } : {}),
+              })
+            } else if (et === 'line') {
+              createdEl = createLineElement({
+                x: ex,
+                y: ey,
+                width: ew,
+                height: 0,
+                stroke: typeof spec.stroke === 'string' ? spec.stroke : brand.palette.primary,
+                strokeWidth: typeof spec.strokeWidth === 'number' && Number.isFinite(spec.strokeWidth) ? Math.max(1, spec.strokeWidth) : 4,
+                dashed: Boolean(spec.dashed),
+                arrowStart: Boolean(spec.arrowStart),
+                arrowEnd: Boolean(spec.arrowEnd),
+                ...(ename ? { name: ename } : {}),
+              })
+            } else if (et === 'image' && typeof spec.src === 'string' && spec.src.trim()) {
+              const s = spec.src.trim()
+              const okSrc =
+                /^\/api\/media\/[a-zA-Z0-9_-]{1,64}$/.test(s) ||
+                /^\/photos\/[a-zA-Z0-9._/-]+$/.test(s) ||
+                (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s) && s.length <= 8 * 1024 * 1024)
+              if (!okSrc) {
+                warnings.push(`op[${oi}] add_element image: src must be /api/media/<id>, /photos/..., or raster data URL`)
+                continue
+              }
+              createdEl = createImageElement(s, Math.round(ew), Math.max(16, Math.round(eh)), {
+                x: ex,
+                y: ey,
+                width: ew,
+                height: Math.max(16, eh),
+                ...(ename ? { name: ename } : {}),
+              })
+            } else if (et === 'table') {
+              const header = Array.isArray(spec.header) ? spec.header.map((c) => String(c).slice(0, 80)).slice(0, 10) : ['Column 1', 'Column 2', 'Column 3']
+              const cols = Math.max(1, header.length)
+              const rows = typeof spec.rows === 'number' && Number.isFinite(spec.rows) ? Math.max(2, Math.min(20, Math.round(spec.rows))) : 4
+              createdEl = createTableElement({
+                x: ex,
+                y: ey,
+                width: ew,
+                rows,
+                cols,
+                header,
+                ...(ename ? { name: ename } : {}),
+              })
+            } else if (et === 'chart') {
+              const cKind: ChartKind =
+                spec.kind === 'line' || spec.kind === 'donut' || spec.kind === 'scatter' ? spec.kind : 'bar'
+              createdEl = createChartElement(cKind, {
+                x: ex,
+                y: ey,
+                width: ew,
+                height: Math.max(160, eh),
+                ...(Array.isArray(spec.labels) ? { labels: spec.labels.map(String) } : {}),
+                ...(Array.isArray(spec.series)
+                  ? {
+                      series: (spec.series as Record<string, unknown>[]).map((sr, si) => ({
+                        name: String(sr.name ?? `Series ${si + 1}`),
+                        color: typeof sr.color === 'string' ? sr.color : brand.palette.primary,
+                        values: Array.isArray(sr.values) ? sr.values.map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0)) : [10, 20, 30],
+                      })),
+                    }
+                  : {}),
+                ...(ename ? { name: ename } : {}),
+              })
+            }
+            if (createdEl) {
+              page.elements.push(createdEl)
+              addedElementIds.push(createdEl.id)
+              applied++
+            } else {
+              warnings.push(`op[${oi}] add_element: unsupported element type "${et}"`)
             }
           } else if (kind === 'update_element') {
             const patchObj =
@@ -1412,8 +1707,12 @@ export function buildNaixteTools(): NaixteToolDef[] {
               if (typeof p.rotation === 'number' && Number.isFinite(p.rotation)) el.rotation = p.rotation
               if (typeof p.opacity === 'number' && Number.isFinite(p.opacity)) el.opacity = Math.min(1, Math.max(0, p.opacity))
               if (typeof p.visible === 'boolean') el.visible = p.visible
+              if (typeof p.locked === 'boolean') el.locked = p.locked
               if (typeof p.fill === 'string' && 'fill' in el) {
-                ;(el as { fill: string }).fill = p.fill
+                ;(el as { fill: string; fillGradient?: GradientFill | null }).fill = p.fill
+                if (p.fillGradient === undefined) {
+                  ;(el as { fillGradient?: GradientFill | null }).fillGradient = null
+                }
               }
               if (typeof p.stroke === 'string' && 'stroke' in el) {
                 ;(el as { stroke: string }).stroke = p.stroke
@@ -1421,7 +1720,12 @@ export function buildNaixteTools(): NaixteToolDef[] {
               if (typeof p.strokeWidth === 'number' && Number.isFinite(p.strokeWidth) && 'strokeWidth' in el) {
                 ;(el as { strokeWidth: number }).strokeWidth = Math.max(0, p.strokeWidth)
               }
-              if (p.fillGradient && typeof p.fillGradient === 'object' && 'fill' in el) {
+              if (typeof p.cornerRadius === 'number' && Number.isFinite(p.cornerRadius) && 'cornerRadius' in el) {
+                ;(el as { cornerRadius: number }).cornerRadius = Math.max(0, p.cornerRadius)
+              }
+              if (p.fillGradient === null && 'fill' in el) {
+                ;(el as { fillGradient?: GradientFill | null }).fillGradient = null
+              } else if (p.fillGradient && typeof p.fillGradient === 'object' && 'fill' in el) {
                 const fg = p.fillGradient as Record<string, unknown>
                 if (typeof fg.from === 'string' && typeof fg.to === 'string') {
                   ;(el as { fillGradient?: GradientFill | null }).fillGradient = {
@@ -1432,7 +1736,9 @@ export function buildNaixteTools(): NaixteToolDef[] {
                   }
                 }
               }
-              if (p.shadow && typeof p.shadow === 'object') {
+              if (p.shadow === null) {
+                el.shadow = { enabled: false, color: '#000000', blur: 0, offsetX: 0, offsetY: 0 }
+              } else if (p.shadow && typeof p.shadow === 'object') {
                 const sh = p.shadow as Record<string, unknown>
                 el.shadow = {
                   enabled: sh.enabled !== false,
@@ -1459,13 +1765,28 @@ export function buildNaixteTools(): NaixteToolDef[] {
                 if (typeof p.letterSpacing === 'number' && Number.isFinite(p.letterSpacing)) te.letterSpacing = p.letterSpacing
                 if (typeof p.lineHeight === 'number' && Number.isFinite(p.lineHeight)) te.lineHeight = p.lineHeight
                 if (p.align === 'left' || p.align === 'center' || p.align === 'right' || p.align === 'justify') te.align = p.align
+              } else if (el.type === 'rect' || el.type === 'ellipse' || el.type === 'triangle' || el.type === 'star' || el.type === 'polygon' || el.type === 'path') {
+                const se = el as ShapeElement
+                if (typeof p.text === 'string') se.text = p.text
+                if (typeof p.fontFamily === 'string' && p.fontFamily.trim()) se.fontFamily = p.fontFamily.trim()
+                if (typeof p.fontSize === 'number' && Number.isFinite(p.fontSize)) se.fontSize = Math.max(6, p.fontSize)
+                if (typeof p.bold === 'boolean') se.bold = p.bold
+              } else if (el.type === 'table') {
+                if (Array.isArray(p.cells)) {
+                  el.cells = (p.cells as Record<string, unknown>[]).slice(0, el.rows * el.cols).map((c) => ({
+                    text: String(c?.text ?? ''),
+                    ...(typeof c?.fill === 'string' ? { fill: c.fill } : {}),
+                    ...(typeof c?.textColor === 'string' ? { textColor: c.textColor } : {}),
+                    ...(typeof c?.bold === 'boolean' ? { bold: c.bold } : {}),
+                  }))
+                }
               } else if (el.type === 'image') {
                 const im = el as ImageElement
-                if (typeof p.brightness === 'number') im.brightness = Math.min(100, Math.max(-100, p.brightness))
-                if (typeof p.contrast === 'number') im.contrast = Math.min(100, Math.max(-100, p.contrast))
-                if (typeof p.saturation === 'number') im.saturation = Math.min(100, Math.max(-100, p.saturation))
+                if (typeof p.brightness === 'number' && Number.isFinite(p.brightness)) im.brightness = Math.min(100, Math.max(-100, p.brightness))
+                if (typeof p.contrast === 'number' && Number.isFinite(p.contrast)) im.contrast = Math.min(100, Math.max(-100, p.contrast))
+                if (typeof p.saturation === 'number' && Number.isFinite(p.saturation)) im.saturation = Math.min(100, Math.max(-100, p.saturation))
                 if (typeof p.filter === 'string') im.filter = p.filter
-                if (typeof p.filterIntensity === 'number') im.filterIntensity = Math.min(100, Math.max(0, p.filterIntensity))
+                if (typeof p.filterIntensity === 'number' && Number.isFinite(p.filterIntensity)) im.filterIntensity = Math.min(100, Math.max(0, p.filterIntensity))
                 if (typeof p.flipH === 'boolean') im.flipH = p.flipH
                 if (typeof p.flipV === 'boolean') im.flipV = p.flipV
                 if (typeof p.maskShape === 'string') im.maskShape = p.maskShape
@@ -1487,9 +1808,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
               warnings.push(`op[${oi}] delete_element: slide ${String(op.slide ?? op.slide_number ?? '?')} not found`)
               continue
             }
-            const idx = page.elements.findIndex((e) => matchTarget(e, op))
-            if (idx >= 0) {
-              page.elements.splice(idx, 1)
+            if (deleteElementDeep(page.elements, op)) {
               applied++
             } else {
               warnings.push(`op[${oi}] delete_element: element "${String(op.element_id || op.element_name || op.slot || '?')}" not found on slide ${slideIdx + 1}`)
@@ -1501,15 +1820,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
               warnings.push(`op[${oi}] reorder_element: slide ${String(op.slide ?? op.slide_number ?? '?')} not found`)
               continue
             }
-            const idx = page.elements.findIndex((e) => matchTarget(e, op))
-            if (idx >= 0) {
-              const dir = String(op.direction ?? '')
-              const [item] = page.elements.splice(idx, 1)
-              if (dir === 'bring_to_front') page.elements.push(item)
-              else if (dir === 'send_to_back') page.elements.unshift(item)
-              else if (dir === 'move_up') page.elements.splice(Math.min(page.elements.length, idx + 1), 0, item)
-              else if (dir === 'move_down') page.elements.splice(Math.max(0, idx - 1), 0, item)
-              else page.elements.splice(idx, 0, item)
+            const dir = String(op.direction ?? '')
+            if (reorderElementDeep(page.elements, op, dir)) {
               applied++
             } else {
               warnings.push(`op[${oi}] reorder_element: element "${String(op.element_id || op.element_name || op.slot || '?')}" not found on slide ${slideIdx + 1}`)
@@ -1519,24 +1831,63 @@ export function buildNaixteTools(): NaixteToolDef[] {
           }
         }
 
+        if (applied === 0) {
+          return okJson({
+            ok: false,
+            design_id: design.id,
+            title: nextName,
+            slides: currentPages.length,
+            applied_ops: 0,
+            warnings,
+            rollback_version_id: null,
+          })
+        }
+
+        const finalPages = slidesTopologyChanged ? refreshDeckSlideNumbers(currentPages) : currentPages
+
+        // Only create rollback snapshot + persist + emit SSE when at least 1 op succeeded
+        const snap = await db.designVersion.create({
+          data: {
+            designId: design.id,
+            label: `Pre-MCP Patch (${new Date().toISOString().slice(0, 16)})`,
+            name: design.name,
+            width: design.width,
+            height: design.height,
+            pages: prevPages as unknown as object,
+          },
+        })
+
+        const stampedPages = await emitLivePagesReplace(design.id, finalPages, {
+          prevPages,
+          rename: nextName !== design.name ? nextName : undefined,
+        })
+
         await db.design.update({
           where: { id: design.id },
           data: {
             name: nextName,
-            pages: currentPages as unknown as object,
+            pages: stampedPages as unknown as object,
           },
         })
 
-        await emitLivePagesReplace(design.id, currentPages)
-        await syncDeckIndex(design.id, design.ownerId, nextName, design.width, design.height, currentPages, brand.id)
+        await syncDeckIndex(
+          design.id,
+          design.ownerId,
+          nextName,
+          design.width,
+          design.height,
+          stampedPages,
+          explicitBrandId ? brand.id : null
+        )
         await logAudit(auth, 'naixte_patch_slides', design.id, snap.id, `Applied ${applied}/${ops.length} patch ops`)
 
         return okJson({
           ok: true,
           design_id: design.id,
           title: nextName,
-          slides: currentPages.length,
+          slides: stampedPages.length,
           applied_ops: applied,
+          ...(addedElementIds.length > 0 ? { added_element_ids: addedElementIds } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
           rollback_version_id: snap.id,
         })
@@ -1565,19 +1916,26 @@ export function buildNaixteTools(): NaixteToolDef[] {
         const version = await db.designVersion.findUnique({ where: { id: versionId } })
         if (!version || version.designId !== design.id) return errText(`Version not found: ${versionId}`)
 
+        const prevPages = (Array.isArray(design.pages) ? design.pages : []) as unknown as PageData[]
+        const restoredRaw = (Array.isArray(version.pages) ? version.pages : []) as unknown as PageData[]
+        const stampedPages = await emitLivePagesReplace(design.id, restoredRaw, {
+          prevPages,
+          width: version.width,
+          height: version.height,
+          rename: version.name !== design.name ? version.name : undefined,
+        })
+
         await db.design.update({
           where: { id: design.id },
           data: {
             name: version.name,
             width: version.width,
             height: version.height,
-            pages: version.pages as object,
+            pages: stampedPages as unknown as object,
           },
         })
 
-        const pages = (Array.isArray(version.pages) ? version.pages : []) as unknown as PageData[]
-        await emitLivePagesReplace(design.id, pages)
-        await syncDeckIndex(design.id, design.ownerId, version.name, version.width, version.height, pages, null)
+        await syncDeckIndex(design.id, design.ownerId, version.name, version.width, version.height, stampedPages, null)
         await logAudit(auth, 'naixte_rollback_deck', design.id, version.id, `Rolled back to "${version.label}"`)
 
         return okJson({
@@ -1585,7 +1943,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
           design_id: design.id,
           restored_version_id: version.id,
           restored_label: version.label,
-          slides: pages.length,
+          slides: stampedPages.length,
         })
       },
     },
@@ -1602,7 +1960,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
           asset_type: { type: 'string', enum: ['illustration', 'icon', 'photo', 'logo'], description: 'Default: illustration' },
           tags: { type: 'array', items: { type: 'string' } },
           svg: { type: 'string', description: 'Raw <svg>...</svg> markup (sanitized and stored as transparent data URL)' },
-          url: { type: 'string', description: 'Alternative image URL (/photos/... or https://...)' },
+          url: { type: 'string', description: 'Alternative image URL (/photos/..., /api/media/..., https://..., or safe raster data URL)' },
           private: { type: 'boolean', description: 'Keep private to caller account (non-admins are always private)' },
         },
       },
@@ -1628,10 +1986,47 @@ export function buildNaixteTools(): NaixteToolDef[] {
           }
           sourceRef = `data:image/svg+xml;base64,${Buffer.from(checked.svg, 'utf8').toString('base64')}`
         } else if (rawUrl) {
-          if (!rawUrl.startsWith('/photos/') && !rawUrl.startsWith('https://') && !rawUrl.startsWith('data:image/')) {
-            return errText('url must start with /photos/, https://, or data:image/')
+          if (/^\/photos\/[a-zA-Z0-9._/-]+$/.test(rawUrl) && !rawUrl.includes('..')) {
+            sourceRef = rawUrl
+          } else if (/^\/api\/media\/([a-zA-Z0-9_-]{1,64})$/.test(rawUrl)) {
+            const mediaId = rawUrl.slice('/api/media/'.length)
+            const rows =
+              auth.kind === 'user' && auth.userId
+                ? await db.$queryRawUnsafe<{ id: string }[]>(
+                    `SELECT id FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL AND ("ownerId" = $2 OR "ownerId" IS NULL) LIMIT 1`,
+                    mediaId,
+                    auth.userId
+                  )
+                : await db.$queryRawUnsafe<{ id: string }[]>(
+                    `SELECT id FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL LIMIT 1`,
+                    mediaId
+                  )
+            if (!rows[0]) return errText('Media not found or access denied')
+            sourceRef = rawUrl
+          } else if (rawUrl.startsWith('data:image/svg+xml')) {
+            // Decode & sanitize inline SVG data URLs instead of trusting raw bytes
+            const m = rawUrl.match(/^data:image\/svg\+xml(;base64)?,(.+)$/i)
+            if (!m) return errText('Malformed SVG data URL')
+            const decoded = m[1] ? Buffer.from(m[2], 'base64').toString('utf8') : decodeURIComponent(m[2])
+            if (decoded.length > 250_000) return errText('SVG data URL exceeds 250 KB')
+            const checked = sanitizePluginSvg(decoded)
+            if (!checked.ok) return errText(`Unsafe SVG rejected: ${checked.error}`)
+            sourceRef = `data:image/svg+xml;base64,${Buffer.from(checked.svg, 'utf8').toString('base64')}`
+          } else if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawUrl)) {
+            if (rawUrl.length > 8 * 1024 * 1024) return errText('Image data URL exceeds 8 MB limit')
+            sourceRef = rawUrl
+          } else if (rawUrl.startsWith('https://')) {
+            try {
+              const parsed = parseHttpUrl(rawUrl)
+              if (parsed.protocol !== 'https:') return errText('Only https:// URLs are allowed')
+              await assertPublicHost(parsed.hostname)
+            } catch (err) {
+              return errText(`Blocked remote image URL: ${err instanceof Error ? err.message : 'unsafe host'}`)
+            }
+            sourceRef = rawUrl
+          } else {
+            return errText('url must be /photos/..., /api/media/<id>, public https://..., or safe raster/SVG data URL')
           }
-          sourceRef = rawUrl
         } else {
           return errText('Either svg or url is required')
         }
@@ -1980,10 +2375,11 @@ export function buildNaixteTools(): NaixteToolDef[] {
         const defaultBgColor = typeof args.background === 'string' && args.background.trim() ? args.background.trim() : '#FFFFFF'
         const NO_SHADOW = { enabled: false, color: '#000000', blur: 0, offsetX: 0, offsetY: 0 }
 
-        // Resolve all asset_id / icon references across ALL slides in one DB round-trip
+        // Resolve all asset_id / icon references across ALL slides (including stack.children) in one DB round-trip
+        const mediaOwnerScope = auth.kind === 'user' ? auth.userId : null
         const allRawEls = slideInputs.flatMap((s) => (Array.isArray(s.elements) ? (s.elements as Record<string, unknown>[]) : []))
-        const assetIds = allRawEls
-          .flatMap((e) => {
+        const collectAssetIds = (els: Record<string, unknown>[]): string[] =>
+          els.flatMap((e) => {
             const ids: string[] = []
             if (typeof e.asset_id === 'string' && e.asset_id.trim()) ids.push(e.asset_id.trim())
             if (e.type === 'icon' && typeof e.icon === 'string' && e.icon.trim()) {
@@ -1991,9 +2387,12 @@ export function buildNaixteTools(): NaixteToolDef[] {
               ids.push(rawIcon)
               if (!rawIcon.startsWith('icon-')) ids.push(`icon-${rawIcon}`)
             }
+            if (Array.isArray(e.children)) {
+              ids.push(...collectAssetIds(e.children as Record<string, unknown>[]))
+            }
             return ids
           })
-          .filter(Boolean)
+        const assetIds = [...new Set(collectAssetIds(allRawEls).filter(Boolean))]
         const assetMap = new Map<string, string>()
         if (assetIds.length > 0) {
           const aRes = await naixteQuery<{ id: string; source_ref: string }>(
@@ -2135,7 +2534,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
             }
             const page = deck.pages[Math.max(0, Math.min(deck.pages.length - 1, Math.round(slideNum) - 1))]
             if (!page) return null
-            const rendered = await renderSlideToPng(page, deck.width, deck.height, renderW)
+            const rendered = await renderSlideToPng(page, deck.width, deck.height, renderW, mediaOwnerScope)
             return { bytes: rendered.pngBytes, width: rendered.width, height: rendered.height }
           }
 
@@ -2191,6 +2590,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
               for (const de of diagEls) {
                 de.x += common.x
                 de.y += common.y
+                if (de.type === 'group') shiftGroupChildrenInPlace(de, common.x, common.y)
               }
             }
             built.push(...diagEls)
@@ -2367,7 +2767,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
                 (typeof raw.src === 'string' ? raw.src.trim() : '')
               if (resolvedSrc) {
                 try {
-                  screenBytes = (await loadImageSourceBytes(resolvedSrc)).bytes
+                  screenBytes = (await loadImageSourceBytes(resolvedSrc, mediaOwnerScope)).bytes
                 } catch {
                   screenBytes = null
                 }
@@ -2402,7 +2802,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
               (typeof raw.src === 'string' ? raw.src.trim() : '')
             if (resolvedSrc) {
               try {
-                const loaded = await loadImageSourceBytes(resolvedSrc)
+                const loaded = await loadImageSourceBytes(resolvedSrc, mediaOwnerScope)
                 const maskH = common.height || common.width
                 const rendered = await renderMaskedPhotoPng({
                   width: common.width,
@@ -2538,7 +2938,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
                   natH = cropped.height
                 }
               } else {
-                const probed = await probeImageDimensions(resolvedSrc)
+                const probed = await probeImageDimensions(resolvedSrc, mediaOwnerScope)
                 if (probed) {
                   natW = probed.width
                   natH = probed.height
@@ -2637,6 +3037,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
                     ...(typeof sp.underline === 'boolean' ? { underline: sp.underline } : {}),
                     ...(typeof sp.strike === 'boolean' ? { strike: sp.strike } : {}),
                     ...(typeof sp.color === 'string' ? { color: sp.color } : {}),
+                    ...(typeof sp.link === 'string' && /^https?:\/\//i.test(sp.link.trim()) ? { link: sp.link.trim() } : {}),
                   }))
               : undefined
             const fullText = spans && spans.length > 0 ? spans.map((s) => s.text).join('') : String(raw.text ?? '')
@@ -2753,7 +3154,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
 
             if (bgSrc) {
               try {
-                const loaded = await loadImageSourceBytes(bgSrc)
+                const loaded = await loadImageSourceBytes(bgSrc, mediaOwnerScope)
                 // Normalize background to canvas dimensions first so crop coordinates align 1:1
                 const resizedBg = await processImageSharp({
                   bytes: loaded.bytes,
@@ -3361,16 +3762,15 @@ export function buildNaixteTools(): NaixteToolDef[] {
               pages: oldPages as unknown as object,
             },
           })
+          const stampedAligned =
+            alignedPages.length === 1
+              ? await emitLiveProgressiveBuild(existing.id, oldPages, alignedPages, width, height)
+              : await emitLivePagesReplace(existing.id, alignedPages, { prevPages: oldPages, width, height, rename: title !== existing.name ? title : undefined })
           await db.design.update({
             where: { id: existing.id },
-            data: { name: title, width, height, pages: alignedPages as unknown as object },
+            data: { name: title, width, height, pages: stampedAligned as unknown as object },
           })
-          if (alignedPages.length === 1) {
-            await emitLiveProgressiveBuild(existing.id, oldPages, alignedPages, width, height)
-          } else {
-            await emitLivePagesReplace(existing.id, alignedPages)
-          }
-          await syncDeckIndex(existing.id, existing.ownerId, title, width, height, alignedPages, null, ['freeform', builtPages.length > 1 ? 'presentation' : 'poster'])
+          await syncDeckIndex(existing.id, existing.ownerId, title, width, height, stampedAligned, null, ['freeform', builtPages.length > 1 ? 'presentation' : 'poster'])
           await logAudit(auth, 'naixte_compose_freeform', existing.id, preSnap.id, `Composed "${title}" (${alignedPages.length} slides, ${totalElements} layers)`)
 
           return okJson({
@@ -3501,16 +3901,40 @@ export function buildNaixteTools(): NaixteToolDef[] {
               'split_hero',
               'metrics_chart',
               'comparison_matrix',
+              'waterfall_bridge',
+              'radar_chart',
+              'golden_circle',
             ],
           },
           brand_id: { type: 'string', description: 'Optional brand profile ID (defaults to current deck brand)' },
         },
       },
       handler: async (args, auth) => {
+        const VALID_LAYOUTS = new Set([
+          'cover',
+          'agenda',
+          'kpi_grid',
+          'bullets',
+          'two_column',
+          'table',
+          'chart_bar',
+          'timeline',
+          'quote',
+          'closing',
+          'bento_grid',
+          'split_hero',
+          'metrics_chart',
+          'comparison_matrix',
+          'waterfall_bridge',
+          'radar_chart',
+          'golden_circle',
+        ])
         const designId = String(args.design_id ?? '').trim()
         const slideNum = Math.max(1, Math.round(Number(args.slide) || 1))
         const targetLayout = String(args.target_layout ?? '').trim() as SlideLayoutPreset
-        if (!designId || !targetLayout) return errText('design_id, slide, and target_layout are required')
+        if (!designId || !targetLayout || !VALID_LAYOUTS.has(targetLayout)) {
+          return errText(`design_id, slide, and valid target_layout are required (got "${targetLayout}")`)
+        }
 
         const design = await loadOwnedDesign(designId, auth)
         if (!design) return errText(`Design not found or access denied: ${designId}`)
@@ -3543,7 +3967,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
           },
         })
 
-        const stamp = `w:${Date.now().toString(36)}:rf:naixte-mcp-agent`
+        const stamp = nextServerHlc()
         const oldTarget = oldPages[idx]
         const tombstones: Record<string, string> = { ...(oldTarget.tombstones ?? {}) }
         for (const el of oldTarget.elements ?? []) tombstones[el.id] = stamp
@@ -3563,7 +3987,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
           data: { pages: nextPages as unknown as object },
         })
 
-        await emitLivePagesReplace(design.id, nextPages)
+        await emitLivePagesReplace(design.id, nextPages, { alreadyStamped: true })
         await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, nextPages, brand.id)
         await logAudit(auth, 'naixte_reflow_slide', design.id, preSnap.id, `Reflowed slide ${slideNum} to "${targetLayout}"`)
 
@@ -3850,6 +4274,24 @@ export function buildNaixteTools(): NaixteToolDef[] {
           `Inspected ${report.slides.length} slide(s): score ${report.overallScore}/100, ${report.totalIssues} issue(s), autoFixes=${totalFixes}`
         )
 
+        const mediaOwnerScope = auth.kind === 'user' ? auth.userId : null
+        const elementsMap = report.slides.map((sl) => {
+          const targetPage = pages[sl.slide - 1]
+          return {
+            slide: sl.slide,
+            elements: (targetPage?.elements ?? []).slice(0, 80).map((el) => ({
+              id: el.id,
+              ...(el.name ? { name: el.name } : {}),
+              type: el.type,
+              x: Math.round(el.x),
+              y: Math.round(el.y),
+              w: Math.round(el.width),
+              h: Math.round(el.height),
+              ...(el.type === 'text' ? { text: el.text.slice(0, 60) } : {}),
+            })),
+          }
+        })
+
         const content: NaixteContentBlock[] = [
           {
             type: 'text',
@@ -3859,17 +4301,18 @@ export function buildNaixteTools(): NaixteToolDef[] {
               design_name: design.name,
               ...(totalFixes > 0 ? { fixes_applied: totalFixes, rollback_version_id: rollbackVersionId } : {}),
               report,
+              elements_map: elementsMap,
             }),
           },
         ]
 
         if (args.include_png === true) {
           const maxW = Math.min(1600, Math.max(320, Number(args.png_width) || 800))
-          for (const sl of report.slides.slice(0, 3)) {
+          for (const sl of report.slides.slice(0, 6)) {
             const targetPage = pages[sl.slide - 1]
             if (!targetPage) continue
             try {
-              const png = await renderSlideToPng(targetPage, design.width, design.height, maxW)
+              const png = await renderSlideToPng(targetPage, design.width, design.height, maxW, mediaOwnerScope)
               content.push({ type: 'image', data: png.base64, mimeType: 'image/png' })
             } catch {
               // non-fatal PNG render fallback
@@ -4127,9 +4570,10 @@ export function buildNaixteTools(): NaixteToolDef[] {
           ttlSeconds: 1800,
         })
 
+        const mediaOwnerScope = auth.kind === 'user' ? auth.userId : null
         if (format === 'png') {
           const idx = slideNum ?? 1
-          const rendered = await renderSlideToPng(allPages[idx - 1], design.width, design.height, Math.min(1920, design.width))
+          const rendered = await renderSlideToPng(allPages[idx - 1], design.width, design.height, Math.min(1920, design.width), mediaOwnerScope)
           await logAudit(
             auth,
             'naixte_export_deck',
@@ -4167,6 +4611,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
             designWidth: design.width,
             designHeight: design.height,
             pages: targetPages,
+            ownerId: mediaOwnerScope,
           })
 
           await logAudit(
@@ -4191,10 +4636,11 @@ export function buildNaixteTools(): NaixteToolDef[] {
           })
         }
 
+        const svgPages = args.include_inline_svg === true ? await inlineServerMediaForPages(allPages, mediaOwnerScope) : allPages
         const svgRes = exportDesignHeadlessSvg({
           designWidth: design.width,
           designHeight: design.height,
-          pages: allPages,
+          pages: svgPages,
           slideNumber: slideNum,
         })
 
@@ -4224,7 +4670,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
     {
       name: 'naixte_deck_manage',
       description:
-        'Operational deck & folder management for AI agents: copy/duplicate a deck, merge multiple decks into one, reorder slides, insert specific slides from another deck without wiping existing slides, delete slides, or manage folders (list_folders, create_folder, move_to_folder). Omit design_id to act on the active worksheet.',
+        'Operational deck, Slide Master & folder management for AI agents: copy/duplicate a deck, merge decks, reorder/duplicate/delete slides, insert slides from another deck, apply/remove dynamic Slide Master page numbers or footers, copy an element to all slides, set slide metadata (title, locked, hidden, duration), or manage folders. Omit design_id to act on the active worksheet.',
       inputSchema: {
         type: 'object',
         required: ['action'],
@@ -4236,31 +4682,48 @@ export function buildNaixteTools(): NaixteToolDef[] {
               'merge',
               'reorder_slides',
               'insert_slide_from',
+              'duplicate_slides',
               'delete_slides',
               'delete_deck',
               'list_slides_grid',
               'set_page_meta',
+              'slide_numbers',
+              'deck_footer',
+              'copy_element_to_all_slides',
               'list_folders',
               'create_folder',
               'move_to_folder',
             ],
           },
           design_id: { type: 'string', description: 'Target deck ID (defaults to active worksheet when applicable)' },
-          slide_number: { type: 'number', description: 'For set_page_meta: 1-based slide index' },
+          slide_number: { type: 'number', description: 'For set_page_meta or copy_element_to_all_slides: 1-based slide index' },
           page_title: { type: 'string', description: 'For set_page_meta: human-readable slide title (empty clears)' },
           page_locked: { type: 'boolean', description: 'For set_page_meta: lock/unlock slide against accidental edits' },
+          page_hidden: { type: 'boolean', description: 'For set_page_meta: hide/show slide in Presenter mode' },
+          page_duration: { type: 'number', description: 'For set_page_meta: auto-advance playback duration in seconds (0 clears)' },
           page_meta: {
             type: 'array',
-            description: 'For set_page_meta batch: [{ slide_number, title?, locked? }]',
+            description: 'For set_page_meta batch: [{ slide_number, title?, locked?, hidden?, duration? }]',
             items: {
               type: 'object',
               properties: {
                 slide_number: { type: 'number' },
                 title: { type: 'string' },
                 locked: { type: 'boolean' },
+                hidden: { type: 'boolean' },
+                duration: { type: 'number' },
               },
             },
           },
+          mode: { type: 'string', enum: ['apply', 'remove'], description: 'For slide_numbers or deck_footer (default apply)' },
+          format: { type: 'string', enum: ['number', 'current_total', 'slide_n'], description: 'For slide_numbers (default current_total)' },
+          position: { type: 'string', enum: ['bottom-right', 'bottom-center', 'bottom-left', 'top-right'], description: 'For slide_numbers / deck_footer' },
+          skip_first: { type: 'boolean', description: 'Skip cover slide #1 (default true)' },
+          color: { type: 'string', description: 'Text hex color for slide_numbers / deck_footer' },
+          font_size: { type: 'number', description: 'Optional font size for slide_numbers / deck_footer' },
+          font_family: { type: 'string', description: 'Optional font family for slide_numbers / deck_footer' },
+          footer_text: { type: 'string', description: 'For deck_footer: footer text (e.g. "Confidential — Q4 Review")' },
+          element_id: { type: 'string', description: 'For copy_element_to_all_slides: source element ID on slide_number' },
           new_name: { type: 'string', description: 'For copy or merge (new deck title)' },
           source_design_ids: {
             type: 'array',
@@ -4510,6 +4973,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
               page_id: p.id,
               title: p.title ?? null,
               locked: p.locked === true,
+              hidden: p.hidden === true,
+              duration: p.duration ?? null,
               elements: p.elements.length,
               background: p.background.type === 'solid' ? p.background.color : p.background.type,
               has_notes: Boolean(p.notes?.trim()),
@@ -4517,6 +4982,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
           })
         }
 
+        const prevPagesSnapshot = JSON.parse(JSON.stringify(pages)) as PageData[]
         const snap = await db.designVersion.create({
           data: {
             designId: design.id,
@@ -4524,19 +4990,21 @@ export function buildNaixteTools(): NaixteToolDef[] {
             name: design.name,
             width: design.width,
             height: design.height,
-            pages: pages as unknown as object,
+            pages: prevPagesSnapshot as unknown as object,
           },
         })
 
         if (action === 'set_page_meta') {
           let nextPages = pages
           const batch = Array.isArray(args.page_meta)
-            ? (args.page_meta as Array<{ slide_number?: number; title?: string; locked?: boolean }>)
+            ? (args.page_meta as Array<{ slide_number?: number; title?: string; locked?: boolean; hidden?: boolean; duration?: number | null }>)
             : [
                 {
                   slide_number: typeof args.slide_number === 'number' ? args.slide_number : 1,
                   title: typeof args.page_title === 'string' ? args.page_title : undefined,
                   locked: typeof args.page_locked === 'boolean' ? args.page_locked : undefined,
+                  hidden: typeof args.page_hidden === 'boolean' ? args.page_hidden : undefined,
+                  duration: typeof args.page_duration === 'number' ? (args.page_duration > 0 ? args.page_duration : null) : undefined,
                 },
               ]
           const updatedSlides: number[] = []
@@ -4546,12 +5014,14 @@ export function buildNaixteTools(): NaixteToolDef[] {
             nextPages = updatePageMeta(nextPages, idx, {
               ...(item.title !== undefined ? { title: item.title } : {}),
               ...(item.locked !== undefined ? { locked: item.locked } : {}),
+              ...(item.hidden !== undefined ? { hidden: item.hidden } : {}),
+              ...(item.duration !== undefined ? { duration: item.duration && item.duration > 0 ? item.duration : null } : {}),
             })
             updatedSlides.push(idx + 1)
           }
           if (!updatedSlides.length) return errText('No valid slide_number provided for set_page_meta')
-          await db.design.update({ where: { id: design.id }, data: { pages: nextPages as unknown as object } })
-          await emitLivePagesReplace(design.id, nextPages)
+          const stamped = await emitLivePagesReplace(design.id, nextPages, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
           await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `Updated page meta on slide(s) ${updatedSlides.join(',')}`)
           return okJson({
             ok: true,
@@ -4560,6 +5030,118 @@ export function buildNaixteTools(): NaixteToolDef[] {
             slides_updated: updatedSlides,
             rollback_version_id: snap.id,
           })
+        }
+
+        if (action === 'slide_numbers') {
+          const mode = args.mode === 'remove' ? 'remove' : 'apply'
+          let nextPages: PageData[]
+          let count = 0
+          if (mode === 'remove') {
+            const res = removeDeckSlideNumbers(pages)
+            nextPages = res.pages
+            count = res.removed
+          } else {
+            const format =
+              args.format === 'number' || args.format === 'current_only'
+                ? 'current_only'
+                : args.format === 'slide_n' || args.format === 'slide_label'
+                  ? 'slide_label'
+                  : 'current_total'
+            const position =
+              args.position === 'bottom-center' || args.position === 'bottom-left' || args.position === 'top-right' || args.position === 'bottom-right'
+                ? args.position
+                : 'bottom-right'
+            const res = applyDeckSlideNumbers(pages, design.width, design.height, {
+              format,
+              position,
+              skipFirst: args.skip_first !== false,
+              ...(typeof args.color === 'string' && args.color.trim() ? { color: args.color.trim() } : {}),
+              ...(typeof args.font_size === 'number' && Number.isFinite(args.font_size) ? { fontSize: args.font_size } : {}),
+              ...(typeof args.font_family === 'string' && args.font_family.trim() ? { fontFamily: args.font_family.trim() } : {}),
+            })
+            nextPages = res.pages
+            count = res.count
+          }
+          const stamped = await emitLivePagesReplace(design.id, nextPages, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `${mode === 'remove' ? 'Removed' : 'Applied'} slide numbers (${count} slides)`)
+          return okJson({ ok: true, action, mode, design_id: design.id, affected_slides: count, rollback_version_id: snap.id })
+        }
+
+        if (action === 'deck_footer') {
+          const mode = args.mode === 'remove' ? 'remove' : 'apply'
+          let nextPages: PageData[]
+          let count = 0
+          if (mode === 'remove') {
+            const res = removeDeckFooter(pages)
+            nextPages = res.pages
+            count = res.removed
+          } else {
+            const footerText = String(args.footer_text ?? args.page_title ?? '').trim()
+            if (!footerText) return errText('footer_text is required for deck_footer mode="apply"')
+            const position =
+              args.position === 'bottom-center' || args.position === 'bottom-right' || args.position === 'bottom-left'
+                ? args.position
+                : 'bottom-left'
+            const res = applyDeckFooter(pages, design.width, design.height, {
+              text: footerText,
+              position,
+              skipFirst: args.skip_first !== false,
+              ...(typeof args.color === 'string' && args.color.trim() ? { color: args.color.trim() } : {}),
+              ...(typeof args.font_size === 'number' && Number.isFinite(args.font_size) ? { fontSize: args.font_size } : {}),
+              ...(typeof args.font_family === 'string' && args.font_family.trim() ? { fontFamily: args.font_family.trim() } : {}),
+            })
+            nextPages = res.pages
+            count = res.count
+          }
+          const stamped = await emitLivePagesReplace(design.id, nextPages, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `${mode === 'remove' ? 'Removed' : 'Applied'} deck footer (${count} slides)`)
+          return okJson({ ok: true, action, mode, design_id: design.id, affected_slides: count, rollback_version_id: snap.id })
+        }
+
+        if (action === 'duplicate_slides') {
+          const nums = Array.isArray(args.slide_numbers)
+            ? [...new Set(args.slide_numbers.map((n) => Math.floor(Number(n))).filter((n) => n >= 1 && n <= pages.length))].sort((a, b) => a - b)
+            : []
+          if (!nums.length) return errText('slide_numbers[] is required for duplicate_slides')
+          if (pages.length + nums.length > 60) return errText('Deck cannot exceed 60 slides')
+          const nextPages: PageData[] = []
+          const dupSet = new Set(nums)
+          for (let i = 0; i < pages.length; i++) {
+            nextPages.push(pages[i])
+            if (dupSet.has(i + 1)) {
+              nextPages.push(clonePageWithFreshIds(pages[i]))
+            }
+          }
+          const refreshed = refreshDeckSlideNumbers(nextPages)
+          const stamped = await emitLivePagesReplace(design.id, refreshed, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, stamped, null)
+          await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `Duplicated slides [${nums.join(',')}] -> ${stamped.length} total`)
+          return okJson({ ok: true, action, design_id: design.id, duplicated: nums.length, slides: stamped.length, rollback_version_id: snap.id })
+        }
+
+        if (action === 'copy_element_to_all_slides') {
+          const srcSlide = Math.floor(Number(args.slide_number ?? 1)) - 1
+          const elId = String(args.element_id ?? '').trim()
+          if (srcSlide < 0 || srcSlide >= pages.length || !elId) {
+            return errText('valid slide_number and element_id are required for copy_element_to_all_slides')
+          }
+          const sourceEl = pages[srcSlide].elements.find((e) => e.id === elId)
+          if (!sourceEl) return errText(`Element ${elId} not found on slide ${srcSlide + 1}`)
+          const skipFirst = args.skip_first === true
+          let copied = 0
+          const nextPages = pages.map((p, idx) => {
+            if (idx === srcSlide || p.locked) return p
+            if (skipFirst && idx === 0) return p
+            copied++
+            return { ...p, elements: [...p.elements, cloneElementFresh(sourceEl, 0, 0)] }
+          })
+          const stamped = await emitLivePagesReplace(design.id, nextPages, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `Copied element ${elId} to ${copied} slide(s)`)
+          return okJson({ ok: true, action, design_id: design.id, copied_to_slides: copied, rollback_version_id: snap.id })
         }
 
         if (action === 'reorder_slides') {
@@ -4576,11 +5158,12 @@ export function buildNaixteTools(): NaixteToolDef[] {
             seen.add(num)
             reordered.push(pages[num - 1])
           }
-          await db.design.update({ where: { id: design.id }, data: { pages: reordered as unknown as object } })
-          await emitLivePagesReplace(design.id, reordered)
-          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, reordered, null)
+          const refreshed = refreshDeckSlideNumbers(reordered)
+          const stamped = await emitLivePagesReplace(design.id, refreshed, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, stamped, null)
           await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `Reordered slides: [${order.join(',')}]`)
-          return okJson({ ok: true, action, design_id: design.id, slides: reordered.length, rollback_version_id: snap.id })
+          return okJson({ ok: true, action, design_id: design.id, slides: stamped.length, rollback_version_id: snap.id })
         }
 
         if (action === 'insert_slide_from') {
@@ -4606,16 +5189,17 @@ export function buildNaixteTools(): NaixteToolDef[] {
               : pages.length
           pages.splice(insertIdx, 0, ...normalized)
 
-          await db.design.update({ where: { id: design.id }, data: { pages: pages as unknown as object } })
-          await emitLivePagesReplace(design.id, pages)
-          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, pages, null)
+          const refreshed = refreshDeckSlideNumbers(pages)
+          const stamped = await emitLivePagesReplace(design.id, refreshed, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, stamped, null)
           await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `Inserted ${normalized.length} slide(s) from ${srcId} at #${insertIdx + 1}`)
           return okJson({
             ok: true,
             action,
             design_id: design.id,
             inserted: normalized.length,
-            slides: pages.length,
+            slides: stamped.length,
             rollback_version_id: snap.id,
           })
         }
@@ -4628,18 +5212,18 @@ export function buildNaixteTools(): NaixteToolDef[] {
           if (nums.length >= pages.length) return errText('Cannot delete all slides; at least 1 slide must remain')
 
           const removeSet = new Set(nums)
-          const remaining = pages.filter((_, idx) => !removeSet.has(idx + 1))
+          const remaining = refreshDeckSlideNumbers(pages.filter((_, idx) => !removeSet.has(idx + 1)))
 
-          await db.design.update({ where: { id: design.id }, data: { pages: remaining as unknown as object } })
-          await emitLivePagesReplace(design.id, remaining)
-          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, remaining, null)
+          const stamped = await emitLivePagesReplace(design.id, remaining, { prevPages: prevPagesSnapshot })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, stamped, null)
           await logAudit(auth, 'naixte_deck_manage', design.id, snap.id, `Deleted slides [${nums.join(',')}]`)
           return okJson({
             ok: true,
             action,
             design_id: design.id,
             deleted: nums.length,
-            slides: remaining.length,
+            slides: stamped.length,
             rollback_version_id: snap.id,
           })
         }
@@ -4807,7 +5391,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
           height = src.height
           templatePages = (Array.isArray(src.pages) ? src.pages : []) as unknown as PageData[]
         } else {
-          // Check static TEMPLATES, then public."Template", then naixte.slide_templates
+          // Check static TEMPLATES first, then verify naixte.slide_templates ownership BEFORE reading global db.template
+          // so a private template owned by another user can never be read cross-tenant.
           const builtIn = TEMPLATES.find((t) => t.slug === slug)
           if (builtIn) {
             baseName = builtIn.name
@@ -4815,26 +5400,40 @@ export function buildNaixteTools(): NaixteToolDef[] {
             height = builtIn.height
             templatePages = builtIn.pages
           } else {
-            const dbTpl = await db.template.findUnique({ where: { slug } })
-            if (dbTpl) {
-              baseName = dbTpl.name
-              width = dbTpl.width
-              height = dbTpl.height
-              templatePages = (Array.isArray(dbTpl.pages) ? dbTpl.pages : []) as unknown as PageData[]
-            } else {
-              const stRes = await naixteQuery<{ title: string; width: number; height: number; canvix_template_slug: string | null }>(
-                `SELECT title, width, height, canvix_template_slug FROM naixte.slide_templates WHERE (code = $1 OR canvix_template_slug = $1) AND (owner_id IS NULL OR owner_id = $2) LIMIT 1`,
-                [slug, auth.userId]
-              )
-              const row = stRes.rows[0]
-              if (row?.canvix_template_slug) {
-                const linked = await db.template.findUnique({ where: { slug: row.canvix_template_slug } })
+            const stOwnerCheck = await naixteQuery<{
+              title: string
+              width: number
+              height: number
+              owner_id: string | null
+              canvix_template_slug: string | null
+            }>(
+              `SELECT title, width, height, owner_id, canvix_template_slug
+               FROM naixte.slide_templates
+               WHERE code = $1 OR canvix_template_slug = $1
+               LIMIT 1`,
+              [slug]
+            )
+            const stRow = stOwnerCheck.rows[0]
+            if (stRow) {
+              if (auth.kind === 'user' && stRow.owner_id && stRow.owner_id !== auth.userId) {
+                return errText(`Template access denied: ${slug}`)
+              }
+              if (stRow.canvix_template_slug) {
+                const linked = await db.template.findUnique({ where: { slug: stRow.canvix_template_slug } })
                 if (linked) {
-                  baseName = row.title
+                  baseName = stRow.title
                   width = linked.width
                   height = linked.height
                   templatePages = (Array.isArray(linked.pages) ? linked.pages : []) as unknown as PageData[]
                 }
+              }
+            } else {
+              const dbTpl = await db.template.findUnique({ where: { slug } })
+              if (dbTpl) {
+                baseName = dbTpl.name
+                width = dbTpl.width
+                height = dbTpl.height
+                templatePages = (Array.isArray(dbTpl.pages) ? dbTpl.pages : []) as unknown as PageData[]
               }
             }
           }
@@ -5292,7 +5891,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
         }
 
         try {
-          const loaded = await loadImageSourceBytes(source)
+          const loaded = await loadImageSourceBytes(source, auth.kind === 'user' ? auth.userId : null)
           const processed = await processImageSharp({
             bytes: loaded.bytes,
             ...(args.crop && typeof args.crop === 'object'
@@ -5430,7 +6029,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
         if (!prompt) return errText('prompt is required for mode="edit"')
 
         try {
-          const loaded = await loadImageSourceBytes(source)
+          const loaded = await loadImageSourceBytes(source, auth.kind === 'user' ? auth.userId : null)
           const dataUrl = `data:${loaded.mime};base64,${loaded.bytes.toString('base64')}`
           const size = typeof args.size === 'string' && args.size.includes('x') ? args.size : '1024x1024'
 
@@ -5889,19 +6488,21 @@ export function buildNaixteTools(): NaixteToolDef[] {
     {
       name: 'naixte_color_ops',
       description:
-        'Document Colors + Canva "Change All" color swap for AI agents. Use action="list_colors" to inspect every active hex color sorted by usage frequency, or action="change_all" to swap one color to another across the whole deck (or selected slides) live on canvas.',
+        'Document Colors & Typography Global Swap for AI agents. Use action="list_colors" to inspect active hex colors, action="change_all" to swap one color (or to_color="transparent") across the deck, action="list_fonts" to inspect active font families, or action="replace_font" to globally replace a font family across slides live on canvas.',
       inputSchema: {
         type: 'object',
         required: ['action'],
         properties: {
           design_id: { type: 'string', description: 'Target deck ID (omit to use active worksheet)' },
-          action: { type: 'string', enum: ['list_colors', 'change_all'] },
+          action: { type: 'string', enum: ['list_colors', 'change_all', 'list_fonts', 'replace_font'] },
           from_color: { type: 'string', description: 'For change_all: source hex color (e.g. "#1D4ED8")' },
-          to_color: { type: 'string', description: 'For change_all: destination hex color (e.g. "#7630D7")' },
+          to_color: { type: 'string', description: 'For change_all: destination hex color (e.g. "#7630D7") or "transparent"' },
+          from_font: { type: 'string', description: 'For replace_font: current font family name (e.g. "Inter")' },
+          to_font: { type: 'string', description: 'For replace_font: replacement font family name (e.g. "Plus Jakarta Sans")' },
           slide_numbers: {
             type: 'array',
             items: { type: 'number' },
-            description: 'Optional 1-based slide numbers to restrict change_all scope (omit = entire deck)',
+            description: 'Optional 1-based slide numbers to restrict scope (omit = entire deck)',
           },
           include_backgrounds: { type: 'boolean', description: 'Include slide backgrounds (default true)' },
           include_strokes: { type: 'boolean', description: 'Include strokes & borders (default true)' },
@@ -5929,6 +6530,58 @@ export function buildNaixteTools(): NaixteToolDef[] {
             design_id: design.id,
             unique_colors: colors.length,
             colors,
+          })
+        }
+
+        if (action === 'list_fonts') {
+          const fonts = extractDocumentFonts(pages)
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            unique_fonts: fonts.length,
+            fonts,
+          })
+        }
+
+        if (action === 'replace_font') {
+          const fromFont = String(args.from_font ?? '').trim()
+          const toFont = String(args.to_font ?? '').trim()
+          if (!fromFont || !toFont) return errText('from_font and to_font are required for replace_font')
+          const pageIndices = Array.isArray(args.slide_numbers)
+            ? (args.slide_numbers as unknown[]).map((n) => Math.floor(Number(n)) - 1).filter((i) => i >= 0 && i < pages.length)
+            : undefined
+
+          const res = replaceFontInPages(pages, fromFont, toFont, {
+            ...(pageIndices && pageIndices.length ? { pageIndices } : {}),
+          })
+
+          let snapId: string | null = null
+          if (res.changes > 0) {
+            const snap = await db.designVersion.create({
+              data: {
+                designId: design.id,
+                label: `Pre-font-swap (${fromFont} -> ${toFont})`,
+                name: design.name,
+                width: design.width,
+                height: design.height,
+                pages: pages as unknown as object,
+              },
+            })
+            snapId = snap.id
+            const stamped = await emitLivePagesReplace(design.id, res.pages, { prevPages: pages })
+            await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+            await logAudit(auth, 'naixte_color_ops', design.id, snap.id, `Replaced font "${fromFont}" -> "${toFont}" (${res.changes} hits)`)
+          }
+
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            from_font: fromFont,
+            to_font: toFont,
+            changes: res.changes,
+            rollback_version_id: snapId,
           })
         }
 
@@ -5960,8 +6613,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
               },
             })
             snapId = snap.id
-            await db.design.update({ where: { id: design.id }, data: { pages: res.pages as unknown as object } })
-            await emitLivePagesReplace(design.id, res.pages)
+            const stamped = await emitLivePagesReplace(design.id, res.pages, { prevPages: pages })
+            await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
             await logAudit(auth, 'naixte_color_ops', design.id, snap.id, `Changed color ${fromColor} -> ${toColor} (${res.changes} hits)`)
           }
 
@@ -5984,7 +6637,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
     {
       name: 'naixte_power_edit',
       description:
-        'Canva-parity precision canvas power tools for AI agents: batch_style (multi-element color/font/size/opacity/border/shadow), quick_insert (18 presets: heading, card, arrow, table, chart, fishbone/timeline/hierarchy/decision-tree), layers_inspect (search + overlapping filter), reorder_layer (z-index), tidy_up (1-click auto row/column/grid align + equal spacing), edit_group_child (edit child inside Group without ungrouping), and style_image (flipH/flipV, radius, borderColor/borderWidth, tintColor/tintOpacity, shadow).',
+        'Canva-parity precision canvas power tools for AI agents: batch_style, quick_insert (18 presets), layers_inspect, reorder_layer, tidy_up, align_elements, distribute_elements, group_elements, ungroup_elements, set_lock, edit_group_child (edit child inside Group without ungrouping), style_image, powerclip_shape, crop_image, and update_chart (labels, series, kind, slice_colors, hole, tooltip).',
       inputSchema: {
         type: 'object',
         required: ['action'],
@@ -5999,6 +6652,11 @@ export function buildNaixteTools(): NaixteToolDef[] {
               'layers_inspect',
               'reorder_layer',
               'tidy_up',
+              'align_elements',
+              'distribute_elements',
+              'group_elements',
+              'ungroup_elements',
+              'set_lock',
               'edit_group_child',
               'style_image',
               'powerclip_shape',
@@ -6006,11 +6664,39 @@ export function buildNaixteTools(): NaixteToolDef[] {
               'update_chart',
             ],
           },
-          // batch_style & tidy_up
+          // batch_style, tidy_up, align/distribute/group/lock
           element_ids: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Target element IDs (for batch_style or tidy_up)',
+            description: 'Target element IDs (for batch_style, tidy_up, align_elements, distribute_elements, group_elements, set_lock)',
+          },
+          alignment: {
+            type: 'string',
+            enum: ['left', 'center', 'right', 'top', 'middle', 'bottom'],
+            description: 'For align_elements: alignment edge/axis',
+          },
+          axis: {
+            type: 'string',
+            enum: ['horizontal', 'vertical'],
+            description: 'For distribute_elements: distribution axis',
+          },
+          locked: {
+            type: 'boolean',
+            description: 'For set_lock: true to lock elements, false to unlock',
+          },
+          group_name: {
+            type: 'string',
+            description: 'For group_elements: optional name for the created group',
+          },
+          chart_kind: {
+            type: 'string',
+            enum: ['bar', 'line', 'donut', 'scatter'],
+            description: 'For update_chart: optional new chart kind',
+          },
+          series: {
+            type: 'array',
+            description: 'For update_chart: array of { name, color, values[] } series',
+            items: { type: 'object' },
           },
           element_type: { type: 'string', description: 'Optional filter for batch_style when element_ids omitted (e.g. "text", "rect", "line")' },
           style: {
@@ -6133,6 +6819,8 @@ export function buildNaixteTools(): NaixteToolDef[] {
         }
 
         // Mutating actions take a snapshot first
+        const prevPagesSnap = JSON.parse(JSON.stringify(pages)) as PageData[]
+        const mediaOwnerScope = auth.kind === 'user' ? auth.userId : null
         const snap = await db.designVersion.create({
           data: {
             designId: design.id,
@@ -6140,7 +6828,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
             name: design.name,
             width: design.width,
             height: design.height,
-            pages: pages as unknown as object,
+            pages: prevPagesSnap as unknown as object,
           },
         })
 
@@ -6202,18 +6890,132 @@ export function buildNaixteTools(): NaixteToolDef[] {
           })
           summary = `Tidied up ${patches.length} element(s) (mode=${mode}) on slide ${slideNum}`
           details = { elements_tidied: patches.length, mode }
+        } else if (action === 'align_elements') {
+          const alignment = String(args.alignment ?? '').trim()
+          if (!['left', 'center', 'right', 'top', 'middle', 'bottom'].includes(alignment)) {
+            return errText('alignment must be one of left|center|right|top|middle|bottom')
+          }
+          const idList = Array.isArray(args.element_ids) ? (args.element_ids as unknown[]).map(String) : []
+          const targets = idList.length > 0 ? page.elements.filter((e) => idList.includes(e.id) && !e.locked) : []
+          if (targets.length === 0) return errText('Provide at least 1 unlocked element_id in element_ids[] for align_elements')
+          const useCanvas = targets.length === 1
+          const minX = useCanvas ? 0 : Math.min(...targets.map((t) => t.x))
+          const maxX = useCanvas ? pw : Math.max(...targets.map((t) => t.x + t.width))
+          const minY = useCanvas ? 0 : Math.min(...targets.map((t) => t.y))
+          const maxY = useCanvas ? ph : Math.max(...targets.map((t) => t.y + t.height))
+          const centerX = (minX + maxX) / 2
+          const centerY = (minY + maxY) / 2
+          const targetSet = new Set(targets.map((t) => t.id))
+          page.elements = page.elements.map((el) => {
+            if (!targetSet.has(el.id)) return el
+            let nx = el.x
+            let ny = el.y
+            if (alignment === 'left') nx = minX
+            else if (alignment === 'center') nx = Math.round(centerX - el.width / 2)
+            else if (alignment === 'right') nx = Math.round(maxX - el.width)
+            else if (alignment === 'top') ny = minY
+            else if (alignment === 'middle') ny = Math.round(centerY - el.height / 2)
+            else if (alignment === 'bottom') ny = Math.round(maxY - el.height)
+            return shiftElementTree(el, nx - el.x, ny - el.y)
+          })
+          summary = `Aligned ${targets.length} element(s) (${alignment}) on slide ${slideNum}`
+          details = { aligned: targets.length, alignment }
+        } else if (action === 'distribute_elements') {
+          const axis = args.axis === 'vertical' ? 'vertical' : 'horizontal'
+          const idList = Array.isArray(args.element_ids) ? (args.element_ids as unknown[]).map(String) : []
+          const targets = page.elements.filter((e) => idList.includes(e.id) && !e.locked)
+          if (targets.length < 3) return errText('distribute_elements requires at least 3 unlocked element_ids')
+          const sorted = [...targets].sort((a, b) => (axis === 'horizontal' ? a.x - b.x : a.y - b.y))
+          const first = sorted[0]
+          const last = sorted[sorted.length - 1]
+          const span =
+            axis === 'horizontal'
+              ? last.x + last.width - first.x - sorted.reduce((s, e) => s + e.width, 0)
+              : last.y + last.height - first.y - sorted.reduce((s, e) => s + e.height, 0)
+          const gap = span / (sorted.length - 1)
+          const moveMap = new Map<string, { dx: number; dy: number }>()
+          let cursor = axis === 'horizontal' ? first.x : first.y
+          for (const el of sorted) {
+            if (axis === 'horizontal') {
+              moveMap.set(el.id, { dx: Math.round(cursor) - el.x, dy: 0 })
+              cursor += el.width + gap
+            } else {
+              moveMap.set(el.id, { dx: 0, dy: Math.round(cursor) - el.y })
+              cursor += el.height + gap
+            }
+          }
+          page.elements = page.elements.map((el) => {
+            const mv = moveMap.get(el.id)
+            return mv ? shiftElementTree(el, mv.dx, mv.dy) : el
+          })
+          summary = `Distributed ${sorted.length} elements (${axis}) on slide ${slideNum}`
+          details = { distributed: sorted.length, axis }
+        } else if (action === 'group_elements') {
+          const idList = Array.isArray(args.element_ids) ? (args.element_ids as unknown[]).map(String) : []
+          const idSet = new Set(idList)
+          const picked = page.elements.filter((e) => idSet.has(e.id))
+          if (picked.length < 2) return errText('group_elements requires at least 2 valid element_ids on the slide')
+          const firstIdx = page.elements.findIndex((e) => idSet.has(e.id))
+          const grp = createGroupElement(picked)
+          if (typeof args.group_name === 'string' && args.group_name.trim()) grp.name = args.group_name.trim().slice(0, 80)
+          const remaining = page.elements.filter((e) => !idSet.has(e.id))
+          remaining.splice(Math.max(0, Math.min(remaining.length, firstIdx)), 0, grp)
+          page.elements = remaining
+          summary = `Grouped ${picked.length} elements into ${grp.id} on slide ${slideNum}`
+          details = { group_id: grp.id, child_count: picked.length }
+        } else if (action === 'ungroup_elements') {
+          const groupId = String(args.group_id ?? args.element_id ?? '').trim()
+          const idx = page.elements.findIndex((e) => e.id === groupId && e.type === 'group')
+          if (idx < 0) return errText(`Group not found on slide ${slideNum}: ${groupId}`)
+          const grp = page.elements[idx]
+          if (grp.type !== 'group') return errText(`Element is not a group: ${groupId}`)
+          const children = grp.children ?? []
+          page.elements.splice(idx, 1, ...children)
+          summary = `Ungrouped ${groupId} into ${children.length} elements on slide ${slideNum}`
+          details = { ungrouped_id: groupId, child_ids: children.map((c) => c.id) }
+        } else if (action === 'set_lock') {
+          const idList = Array.isArray(args.element_ids)
+            ? (args.element_ids as unknown[]).map(String)
+            : typeof args.element_id === 'string' && args.element_id.trim()
+              ? [args.element_id.trim()]
+              : []
+          if (!idList.length) return errText('element_ids[] or element_id is required for set_lock')
+          const lockVal = args.locked !== false
+          const idSet = new Set(idList)
+          let changed = 0
+          page.elements = page.elements.map((el) => {
+            if (!idSet.has(el.id)) return el
+            changed++
+            return { ...el, locked: lockVal }
+          })
+          summary = `${lockVal ? 'Locked' : 'Unlocked'} ${changed} element(s) on slide ${slideNum}`
+          details = { locked: lockVal, elements_updated: changed }
         } else if (action === 'edit_group_child') {
           const groupId = String(args.group_id ?? '').trim()
           if (!groupId) return errText('group_id is required for edit_group_child')
-          const patch = args.delete_child === true ? null : ((args.child_patch ?? {}) as Partial<Record<string, unknown>>)
+          let safePatch: Partial<Record<string, unknown>> | null = null
+          if (args.delete_child !== true) {
+            const rawP = (args.child_patch && typeof args.child_patch === 'object' ? args.child_patch : {}) as Record<string, unknown>
+            const p: Record<string, unknown> = {}
+            for (const nk of ['x', 'y', 'width', 'height', 'rotation', 'opacity', 'fontSize', 'strokeWidth', 'cornerRadius', 'lineHeight', 'letterSpacing'] as const) {
+              if (typeof rawP[nk] === 'number' && Number.isFinite(rawP[nk])) p[nk] = rawP[nk]
+            }
+            for (const sk of ['text', 'fill', 'stroke', 'fontFamily', 'align', 'name'] as const) {
+              if (typeof rawP[sk] === 'string') p[sk] = rawP[sk]
+            }
+            for (const bk of ['bold', 'italic', 'underline', 'visible', 'locked'] as const) {
+              if (typeof rawP[bk] === 'boolean') p[bk] = rawP[bk]
+            }
+            safePatch = p
+          }
           const res = updateGroupChildInElements(
             page.elements,
             groupId,
             {
               ...(typeof args.child_id === 'string' && args.child_id.trim() ? { childId: args.child_id.trim() } : {}),
-              ...(typeof args.child_index === 'number' ? { childIndex: Math.floor(args.child_index) } : {}),
+              ...(typeof args.child_index === 'number' && Number.isFinite(args.child_index) ? { childIndex: Math.floor(args.child_index) } : {}),
             },
-            patch,
+            safePatch,
           )
           if (!res.updated) return errText(`Group or child not found on slide ${slideNum}`)
           page.elements = res.elements
@@ -6246,7 +7048,7 @@ export function buildNaixteTools(): NaixteToolDef[] {
             let natH = target.imageFill?.naturalHeight ?? Math.round(target.height)
             if (typeof args.image_src === 'string' && args.image_src.trim()) {
               try {
-                const probed = await probeImageDimensions(src)
+                const probed = await probeImageDimensions(src, mediaOwnerScope)
                 if (probed && probed.width > 0 && probed.height > 0) {
                   natW = probed.width
                   natH = probed.height
@@ -6257,14 +7059,14 @@ export function buildNaixteTools(): NaixteToolDef[] {
               src,
               naturalWidth: natW,
               naturalHeight: natH,
-              ...(typeof args.scale === 'number' ? { scale: args.scale } : {}),
-              ...(typeof args.scale_x === 'number' ? { scaleX: args.scale_x } : {}),
-              ...(typeof args.scale_y === 'number' ? { scaleY: args.scale_y } : {}),
-              ...(typeof args.offset_x === 'number' ? { offsetX: args.offset_x } : {}),
-              ...(typeof args.offset_y === 'number' ? { offsetY: args.offset_y } : {}),
+              ...(typeof args.scale === 'number' && Number.isFinite(args.scale) ? { scale: args.scale } : {}),
+              ...(typeof args.scale_x === 'number' && Number.isFinite(args.scale_x) ? { scaleX: args.scale_x } : {}),
+              ...(typeof args.scale_y === 'number' && Number.isFinite(args.scale_y) ? { scaleY: args.scale_y } : {}),
+              ...(typeof args.offset_x === 'number' && Number.isFinite(args.offset_x) ? { offsetX: args.offset_x } : {}),
+              ...(typeof args.offset_y === 'number' && Number.isFinite(args.offset_y) ? { offsetY: args.offset_y } : {}),
               ...(typeof args.flip_h === 'boolean' ? { flipH: args.flip_h } : {}),
               ...(typeof args.flip_v === 'boolean' ? { flipV: args.flip_v } : {}),
-              ...(typeof args.rotation === 'number' ? { rotation: args.rotation } : {}),
+              ...(typeof args.rotation === 'number' && Number.isFinite(args.rotation) ? { rotation: args.rotation } : {}),
             })
             page.elements = page.elements.map((e) => (e.id === elId ? clipped : e))
             summary = `Applied CorelDRAW PowerClip image to shape ${elId} on slide ${slideNum}`
@@ -6285,9 +7087,9 @@ export function buildNaixteTools(): NaixteToolDef[] {
             fh?: number
           }
           const srcToCrop = isImg ? (rawTarget as ImageElement).src : (rawTarget as ShapeElement).imageFill!.src
-          const loaded = await loadImageSourceBytes(srcToCrop)
+          const loaded = await loadImageSourceBytes(srcToCrop, mediaOwnerScope)
           if (!loaded) return errText(`Could not load source image bytes for ${elId}`)
-          const probed = await probeImageDimensions(srcToCrop)
+          const probed = await probeImageDimensions(srcToCrop, mediaOwnerScope)
           const refEl = isImg
             ? (rawTarget as ImageElement)
             : {
@@ -6354,24 +7156,39 @@ export function buildNaixteTools(): NaixteToolDef[] {
           const elId = String(args.element_id ?? '').trim()
           const target = page.elements.find((e) => e.id === elId && e.type === 'chart')
           if (!target || target.type !== 'chart') return errText(`Chart element not found on slide ${slideNum}: ${elId}`)
+          const validKind =
+            args.chart_kind === 'bar' || args.chart_kind === 'line' || args.chart_kind === 'donut' || args.chart_kind === 'scatter'
+              ? (args.chart_kind as ChartKind)
+              : undefined
+          const cleanSeries = Array.isArray(args.series)
+            ? (args.series as Record<string, unknown>[]).slice(0, 8).map((sr, si) => ({
+                name: String(sr?.name ?? `Series ${si + 1}`).slice(0, 60),
+                color: typeof sr?.color === 'string' && sr.color.trim() ? sr.color.trim() : target.series[si]?.color ?? '#3B82F6',
+                values: Array.isArray(sr?.values)
+                  ? sr.values.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : Number.isFinite(Number(v)) ? Number(v) : 0))
+                  : target.series[si]?.values ?? [],
+              }))
+            : undefined
           const updatedChart = {
             ...target,
+            ...(validKind ? { kind: validKind } : {}),
             ...(Array.isArray(args.slice_colors) ? { sliceColors: (args.slice_colors as unknown[]).map(String) } : {}),
             ...(typeof args.interactive_tooltip === 'boolean' ? { interactiveTooltip: args.interactive_tooltip } : {}),
             ...(Array.isArray(args.labels) ? { labels: (args.labels as unknown[]).map(String) } : {}),
-            ...(typeof args.hole === 'number' ? { hole: Math.max(0, Math.min(0.85, args.hole)) } : {}),
+            ...(cleanSeries && cleanSeries.length > 0 ? { series: cleanSeries } : {}),
+            ...(typeof args.hole === 'number' && Number.isFinite(args.hole) ? { hole: Math.max(0, Math.min(0.85, args.hole)) } : {}),
             ...(typeof args.show_values === 'boolean' ? { showValues: args.show_values } : {}),
             ...(typeof args.show_legend === 'boolean' ? { showLegend: args.show_legend } : {}),
           }
           page.elements = page.elements.map((e) => (e.id === elId ? updatedChart : e))
           summary = `Updated interactive chart ${elId} on slide ${slideNum}`
-          details = { element_id: elId, interactive_tooltip: updatedChart.interactiveTooltip !== false }
+          details = { element_id: elId, kind: updatedChart.kind, interactive_tooltip: updatedChart.interactiveTooltip !== false }
         } else {
           return errText(`Unknown action for naixte_power_edit: ${action}`)
         }
 
-        await db.design.update({ where: { id: design.id }, data: { pages: pages as unknown as object } })
-        await emitLivePagesReplace(design.id, pages)
+        const stampedPages = await emitLivePagesReplace(design.id, pages, { prevPages: prevPagesSnap })
+        await db.design.update({ where: { id: design.id }, data: { pages: stampedPages as unknown as object } })
         await logAudit(auth, 'naixte_power_edit', design.id, snap.id, summary)
 
         return okJson({
@@ -6585,6 +7402,367 @@ export function buildNaixteTools(): NaixteToolDef[] {
           fixed_contrast_texts: fixedContrastTexts,
           rollback_version_id: rollbackVersionId,
         })
+      },
+    },
+
+    {
+      name: 'naixte_ai_deck_assist',
+      description:
+        'High-leverage AI Deck Assistant (1-shot whole-deck operations): extract_deck_texts (compact text map across all slides/shapes/tables/notes for 1-shot translation or copywriting), batch_apply_texts (apply bulk text replacements atomically preserving rich-text spans + live HLC sync), generate_speaker_notes (auto-generate executive presenter notes for all/selected slides via configured AI provider with deterministic offline fallback), and audit_deck (deck-wide layout + brand QA report with optional auto_fix_all=true). Omit design_id to act on the active worksheet.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          design_id: { type: 'string', description: 'Target deck ID (omit to use active worksheet)' },
+          action: {
+            type: 'string',
+            enum: ['extract_deck_texts', 'batch_apply_texts', 'generate_speaker_notes', 'audit_deck'],
+          },
+          slide_numbers: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Optional 1-based slide numbers to restrict scope (omit = all slides)',
+          },
+          updates: {
+            type: 'array',
+            description:
+              'For batch_apply_texts: [{ slide: 1, element_id?, cell_index?, field?: "text"|"notes", text: "..." }]',
+            items: {
+              type: 'object',
+              properties: {
+                slide: { type: 'number' },
+                element_id: { type: 'string' },
+                cell_index: { type: 'number' },
+                field: { type: 'string', enum: ['text', 'notes'] },
+                text: { type: 'string' },
+              },
+            },
+          },
+          language: { type: 'string', description: 'For generate_speaker_notes: target language (e.g. "Indonesian", "English")' },
+          tone: { type: 'string', description: 'For generate_speaker_notes: tone (e.g. "executive", "persuasive", "technical")' },
+          overwrite_existing: { type: 'boolean', description: 'For generate_speaker_notes: overwrite slides that already have notes (default false)' },
+          auto_fix_all: { type: 'boolean', description: 'For audit_deck: automatically repair layout issues across all slides atomically' },
+          brand_id: { type: 'string', description: 'For audit_deck: optional brand profile ID for compliance check' },
+        },
+      },
+      handler: async (args, auth) => {
+        const action = String(args.action ?? '').trim()
+        let designId = typeof args.design_id === 'string' ? args.design_id.trim() : ''
+        if (!designId) {
+          const active = await getActiveWorksheetForAuth(auth)
+          if (active?.design_id) designId = active.design_id
+        }
+        if (!designId) return errText('design_id is required (no active worksheet found)')
+        const design = await loadOwnedDesign(designId, auth)
+        if (!design) return errText(`Design not found or access denied: ${designId}`)
+
+        const prevPages = JSON.parse(JSON.stringify(Array.isArray(design.pages) ? design.pages : [])) as PageData[]
+        const pages = JSON.parse(JSON.stringify(prevPages)) as PageData[]
+        const targetSet =
+          Array.isArray(args.slide_numbers) && args.slide_numbers.length > 0
+            ? new Set(args.slide_numbers.map((n) => Math.floor(Number(n)) - 1).filter((i) => i >= 0 && i < pages.length))
+            : null
+
+        const collectPageTextItems = (els: AnyElement[], slideNum: number, out: Array<Record<string, unknown>>) => {
+          for (const el of els) {
+            if (el.type === 'text' && el.text.trim()) {
+              out.push({ slide: slideNum, element_id: el.id, ...(el.name ? { name: el.name } : {}), type: 'text', text: el.text })
+            } else if (
+              (el.type === 'rect' || el.type === 'ellipse' || el.type === 'triangle' || el.type === 'star' || el.type === 'polygon' || el.type === 'path') &&
+              typeof el.text === 'string' &&
+              el.text.trim()
+            ) {
+              out.push({ slide: slideNum, element_id: el.id, ...(el.name ? { name: el.name } : {}), type: 'shape_text', text: el.text })
+            } else if (el.type === 'table') {
+              el.cells.forEach((cell, ci) => {
+                if (cell?.text?.trim()) {
+                  out.push({ slide: slideNum, element_id: el.id, cell_index: ci, type: 'table_cell', text: cell.text })
+                }
+              })
+            } else if (el.type === 'group' && Array.isArray(el.children)) {
+              collectPageTextItems(el.children, slideNum, out)
+            }
+          }
+        }
+
+        if (action === 'extract_deck_texts') {
+          const slidesOut: Array<{ slide: number; title: string | null; items: Array<Record<string, unknown>>; notes: string | null }> = []
+          let totalItems = 0
+          pages.forEach((p, idx) => {
+            if (targetSet && !targetSet.has(idx)) return
+            const items: Array<Record<string, unknown>> = []
+            collectPageTextItems(p.elements ?? [], idx + 1, items)
+            totalItems += items.length
+            slidesOut.push({
+              slide: idx + 1,
+              title: p.title ?? null,
+              items,
+              notes: p.notes?.trim() ? p.notes : null,
+            })
+          })
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            title: design.name,
+            total_slides: slidesOut.length,
+            total_text_items: totalItems,
+            slides: slidesOut,
+          })
+        }
+
+        if (action === 'batch_apply_texts') {
+          const updates = Array.isArray(args.updates) ? (args.updates as Record<string, unknown>[]) : []
+          if (!updates.length) return errText('updates[] array is required for batch_apply_texts')
+          const findById = (els: AnyElement[], id: string): AnyElement | undefined => {
+            for (const el of els) {
+              if (el.id === id) return el
+              if (el.type === 'group' && Array.isArray(el.children)) {
+                const hit = findById(el.children, id)
+                if (hit) return hit
+              }
+            }
+            return undefined
+          }
+
+          let applied = 0
+          const warnings: string[] = []
+          for (let ui = 0; ui < updates.length; ui++) {
+            const u = updates[ui]
+            const slideIdx = Math.floor(Number(u.slide ?? u.slide_number ?? 0)) - 1
+            const nextText = typeof u.text === 'string' ? u.text : null
+            if (slideIdx < 0 || slideIdx >= pages.length || nextText === null) {
+              warnings.push(`updates[${ui}]: invalid slide or missing text`)
+              continue
+            }
+            const page = pages[slideIdx]
+            if (u.field === 'notes') {
+              page.notes = nextText
+              applied++
+              continue
+            }
+            const elId = typeof u.element_id === 'string' ? u.element_id.trim() : ''
+            if (!elId) {
+              warnings.push(`updates[${ui}]: element_id required`)
+              continue
+            }
+            const el = findById(page.elements ?? [], elId)
+            if (!el) {
+              warnings.push(`updates[${ui}]: element ${elId} not found on slide ${slideIdx + 1}`)
+              continue
+            }
+            if (el.type === 'text') {
+              if (Array.isArray(el.spans) && el.spans.length) {
+                el.spans = reconcileSpans(el.spans, el.text, nextText) ?? undefined
+              }
+              el.text = nextText
+              applied++
+            } else if (el.type === 'rect' || el.type === 'ellipse' || el.type === 'triangle' || el.type === 'star' || el.type === 'polygon' || el.type === 'path') {
+              el.text = nextText
+              applied++
+            } else if (el.type === 'table') {
+              const ci = typeof u.cell_index === 'number' && Number.isFinite(u.cell_index) ? Math.floor(u.cell_index) : -1
+              if (ci < 0 || ci >= el.cells.length) {
+                warnings.push(`updates[${ui}]: cell_index ${ci} out of range for table ${elId}`)
+                continue
+              }
+              el.cells[ci] = { ...(el.cells[ci] ?? { text: '' }), text: nextText }
+              applied++
+            } else {
+              warnings.push(`updates[${ui}]: element ${elId} (${el.type}) does not hold text`)
+            }
+          }
+
+          if (applied === 0) {
+            return okJson({ ok: false, action, design_id: design.id, applied: 0, warnings, rollback_version_id: null })
+          }
+
+          const snap = await db.designVersion.create({
+            data: {
+              designId: design.id,
+              label: `Pre-Batch-Text (${applied} edits)`,
+              name: design.name,
+              width: design.width,
+              height: design.height,
+              pages: prevPages as unknown as object,
+            },
+          })
+          const stamped = await emitLivePagesReplace(design.id, pages, { prevPages })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await syncDeckIndex(design.id, design.ownerId, design.name, design.width, design.height, stamped, null)
+          await logAudit(auth, 'naixte_ai_deck_assist', design.id, snap.id, `Batch-applied ${applied} text updates`)
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            applied,
+            ...(warnings.length ? { warnings } : {}),
+            rollback_version_id: snap.id,
+          })
+        }
+
+        if (action === 'generate_speaker_notes') {
+          const lang = typeof args.language === 'string' && args.language.trim() ? args.language.trim() : 'Indonesian'
+          const tone = typeof args.tone === 'string' && args.tone.trim() ? args.tone.trim() : 'executive'
+          const overwrite = args.overwrite_existing === true
+
+          const slidesToDraft: Array<{ idx: number; slideNum: number; summaryText: string }> = []
+          pages.forEach((p, idx) => {
+            if (targetSet && !targetSet.has(idx)) return
+            if (!overwrite && p.notes?.trim()) return
+            const items: Array<Record<string, unknown>> = []
+            collectPageTextItems(p.elements ?? [], idx + 1, items)
+            const joined = items.map((it) => String(it.text ?? '')).join(' | ').slice(0, 600)
+            slidesToDraft.push({ idx, slideNum: idx + 1, summaryText: joined || p.title || `Slide ${idx + 1}` })
+          })
+
+          if (!slidesToDraft.length) {
+            return okJson({ ok: true, action, design_id: design.id, notes_generated: 0, mode: 'skipped_existing' })
+          }
+
+          let notesMap: Record<string, string> = {}
+          let engine: 'ai_provider' | 'deterministic_fallback' = 'deterministic_fallback'
+
+          try {
+            const slot = await getClientForSlotForUser('text', auth.userId)
+            if (slot?.zai) {
+              const prompt = [
+                `Write concise, practical presenter speaker notes (2-4 spoken sentences per slide, ${tone} tone, in ${lang}) for the presentation "${design.name}".`,
+                'Return ONLY JSON mapping slide number strings to note text: {"1": "...", "2": "..."}.',
+                'Slides:',
+                ...slidesToDraft.map((s) => `Slide ${s.slideNum}: ${s.summaryText}`),
+              ].join('\n')
+              const rawCreate = slot.zai.chat.completions.create as unknown as (
+                b: Record<string, unknown>
+              ) => Promise<{ choices?: { message?: { content?: unknown } }[] }>
+              const completion = await rawCreate({
+                ...(slot.model ? { model: slot.model } : {}),
+                messages: [
+                  { role: 'system', content: 'You are an executive presentation coach. Output valid JSON only.' },
+                  { role: 'user', content: prompt },
+                ],
+                thinking: { type: 'disabled' },
+              })
+              const raw = String(completion.choices?.[0]?.message?.content ?? '')
+              const s = raw.indexOf('{')
+              const e = raw.lastIndexOf('}')
+              if (s >= 0 && e > s) {
+                const parsed = JSON.parse(raw.slice(s, e + 1)) as Record<string, unknown>
+                for (const sl of slidesToDraft) {
+                  const val = parsed[String(sl.slideNum)]
+                  if (typeof val === 'string' && val.trim()) {
+                    notesMap[String(sl.slideNum)] = val.trim().slice(0, 1200)
+                  }
+                }
+                if (Object.keys(notesMap).length > 0) engine = 'ai_provider'
+              }
+            }
+          } catch {
+            // Fall through to deterministic speaker-notes builder so MCP works offline too
+            notesMap = {}
+          }
+
+          let updatedCount = 0
+          for (const sl of slidesToDraft) {
+            const generated =
+              notesMap[String(sl.slideNum)] ||
+              `[Slide ${sl.slideNum}/${pages.length}] Fokus utama: ${sl.summaryText.slice(0, 260)}. Tekankan dampak keputusan bisnis dan langkah tindak lanjut sebelum berpindah ke slide berikutnya.`
+            pages[sl.idx].notes = generated
+            updatedCount++
+          }
+
+          const snap = await db.designVersion.create({
+            data: {
+              designId: design.id,
+              label: `Pre-Speaker-Notes (${updatedCount} slides)`,
+              name: design.name,
+              width: design.width,
+              height: design.height,
+              pages: prevPages as unknown as object,
+            },
+          })
+          const stamped = await emitLivePagesReplace(design.id, pages, { prevPages })
+          await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+          await logAudit(auth, 'naixte_ai_deck_assist', design.id, snap.id, `Generated speaker notes for ${updatedCount} slide(s) via ${engine}`)
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            engine,
+            notes_generated: updatedCount,
+            slides_updated: slidesToDraft.map((s) => s.slideNum),
+            rollback_version_id: snap.id,
+          })
+        }
+
+        if (action === 'audit_deck') {
+          let totalFixes = 0
+          let rollbackVersionId: string | null = null
+          if (args.auto_fix_all === true) {
+            const fixedPages = pages.map((p, idx) => {
+              if (targetSet && !targetSet.has(idx)) return p
+              const res = autoFixSlidePage(p, design.width, design.height)
+              totalFixes += res.fixesApplied
+              return res.page
+            })
+            if (totalFixes > 0) {
+              const snap = await db.designVersion.create({
+                data: {
+                  designId: design.id,
+                  label: `Pre-Deck-Audit-Fix (${totalFixes} fixes)`,
+                  name: design.name,
+                  width: design.width,
+                  height: design.height,
+                  pages: prevPages as unknown as object,
+                },
+              })
+              rollbackVersionId = snap.id
+              const stamped = await emitLivePagesReplace(design.id, fixedPages, { prevPages })
+              await db.design.update({ where: { id: design.id }, data: { pages: stamped as unknown as object } })
+              for (let i = 0; i < stamped.length; i++) pages[i] = stamped[i]
+              await logAudit(auth, 'naixte_ai_deck_assist', design.id, snap.id, `Deck-wide auto-fix applied ${totalFixes} layout fixes`)
+            }
+          }
+
+          const slideNums = targetSet ? [...targetSet].map((i) => i + 1) : undefined
+          const layoutReport = inspectDeckLayout(pages, design.width, design.height, { slideNumbers: slideNums })
+          let brandAudit: { brand_id: string; score: number; compliant: boolean; issue_count: number } | null = null
+          try {
+            let brandId = typeof args.brand_id === 'string' && args.brand_id.trim() ? args.brand_id.trim() : undefined
+            if (!brandId) {
+              const idxRow = await naixteQuery<{ brand_profile_id: string | null }>(
+                `SELECT brand_profile_id FROM naixte.deck_index WHERE canvix_design_id = $1 LIMIT 1`,
+                [design.id]
+              )
+              brandId = idxRow.rows[0]?.brand_profile_id ?? undefined
+            }
+            const brand = await resolveBrandProfile(brandId, auth.userId)
+            const ba = auditBrandCompliance(pages, brand)
+            brandAudit = { brand_id: brand.id, score: ba.score, compliant: ba.compliant, issue_count: ba.issueCount }
+          } catch {
+            brandAudit = null
+          }
+
+          const worstSlides = [...layoutReport.slides]
+            .sort((a, b) => a.score - b.score)
+            .slice(0, 5)
+            .map((s) => ({ slide: s.slide, score: s.score, issues: s.issues.length }))
+
+          return okJson({
+            ok: true,
+            action,
+            design_id: design.id,
+            title: design.name,
+            slides_audited: layoutReport.slides.length,
+            overall_layout_score: layoutReport.overallScore,
+            total_layout_issues: layoutReport.totalIssues,
+            worst_slides: worstSlides,
+            ...(brandAudit ? { brand_audit: brandAudit } : {}),
+            ...(totalFixes > 0 ? { fixes_applied: totalFixes, rollback_version_id: rollbackVersionId } : {}),
+          })
+        }
+
+        return errText(`Unknown action for naixte_ai_deck_assist: ${action}`)
       },
     },
   ]

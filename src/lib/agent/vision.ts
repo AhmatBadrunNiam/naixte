@@ -71,7 +71,11 @@ export async function critiqueWithVision(
   try {
     const completion = await vision.chat.completions.create({
       ...(opts.model ? { model: opts.model } : {}),
-      messages: [{ role: 'user', content }],
+      messages: [
+        { role: 'system', content: VISION_CRITIQUE_SYSTEM },
+        { role: 'user', content },
+      ],
+      thinking: { type: 'disabled' },
     })
     const raw = String(completion.choices?.[0]?.message?.content ?? '')
     const cleaned = raw.replace(/```(?:json)?/gi, '').trim()

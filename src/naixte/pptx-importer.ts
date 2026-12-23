@@ -1,4 +1,5 @@
 import { inflateRawSync } from 'node:zlib'
+import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
 import {
   createImageElement,
   createPage,
@@ -36,8 +37,14 @@ function unzipBuffer(buf: Buffer): Map<string, Buffer> {
   if (eocdOffset < 0) throw new Error('Invalid PPTX file (ZIP EOCD signature not found)')
 
   const totalEntries = buf.readUInt16LE(eocdOffset + 10)
+  const MAX_ZIP_ENTRIES = 500
+  const MAX_TOTAL_UNCOMPRESSED = 64 * 1024 * 1024
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new Error(`PPTX archive has too many entries (${totalEntries} > ${MAX_ZIP_ENTRIES})`)
+  }
   const cdOffset = buf.readUInt32LE(eocdOffset + 16)
   let pos = cdOffset
+  let totalDecompressed = 0
 
   for (let i = 0; i < totalEntries; i++) {
     if (pos + 46 > buf.length || buf.readUInt32LE(pos) !== 0x02014b50) break
@@ -55,14 +62,24 @@ function unzipBuffer(buf: Buffer): Map<string, Buffer> {
     const localNameLen = buf.readUInt16LE(localOffset + 26)
     const localExtraLen = buf.readUInt16LE(localOffset + 28)
     const dataStart = localOffset + 30 + localNameLen + localExtraLen
+    if (dataStart < 0 || dataStart + compSize > buf.length) continue
     const slice = buf.subarray(dataStart, dataStart + compSize)
 
     if (compression === 0) {
+      if (totalDecompressed + slice.length > MAX_TOTAL_UNCOMPRESSED) {
+        throw new Error('PPTX archive exceeds maximum uncompressed size limit (64 MB)')
+      }
+      totalDecompressed += slice.length
       entries.set(name, Buffer.from(slice))
     } else if (compression === 8) {
       try {
-        entries.set(name, inflateRawSync(slice, { maxOutputLength: 16 * 1024 * 1024 }))
-      } catch {
+        const remaining = MAX_TOTAL_UNCOMPRESSED - totalDecompressed
+        if (remaining <= 0) throw new Error('PPTX archive exceeds maximum uncompressed size limit (64 MB)')
+        const inflated = inflateRawSync(slice, { maxOutputLength: Math.min(16 * 1024 * 1024, remaining) })
+        totalDecompressed += inflated.length
+        entries.set(name, inflated)
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('maximum uncompressed')) throw err
         // skip corrupted or oversized compressed entry
       }
     }
@@ -79,8 +96,14 @@ function decodeXmlEntities(s: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const cp = Number(n)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h) => {
+      const cp = parseInt(h, 16)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
 }
 
 function attr(tag: string, name: string): string | null {
@@ -163,9 +186,12 @@ function parseRels(xml: string): Map<string, string> {
 }
 
 function resolveZipTarget(baseDir: string, target: string): string {
-  const clean = target.replace(/^\/+/, '')
-  if (!clean.startsWith('..')) return `${baseDir}${clean}`
-  const parts = `${baseDir}${clean}`.split('/')
+  // Leading "/" in OOXML relationships is package-root relative (e.g. "/ppt/media/image1.png")
+  if (target.startsWith('/')) {
+    return target.replace(/^\/+/, '')
+  }
+  if (!target.startsWith('..')) return `${baseDir}${target}`
+  const parts = `${baseDir}${target}`.split('/')
   const out: string[] = []
   for (const part of parts) {
     if (!part || part === '.') continue
@@ -250,7 +276,13 @@ export function parsePptxToNaixte(buffer: Buffer): ExtractedPptxResult {
 
         const mime = mimeFromExt(mediaPath)
         if (!mime.startsWith('image/')) continue
-        const dataUrl = `data:${mime};base64,${mediaBuf.toString('base64')}`
+        let safeMediaBuf = mediaBuf
+        if (mime === 'image/svg+xml') {
+          const sanitized = sanitizePluginSvg(mediaBuf.toString('utf8'))
+          if (!sanitized.ok) continue
+          safeMediaBuf = Buffer.from(sanitized.svg, 'utf8')
+        }
+        const dataUrl = `data:${mime};base64,${safeMediaBuf.toString('base64')}`
         const fileName = mediaPath.split('/').pop() || `image-${summary.images + 1}`
 
         if (!seenAssets.has(mediaPath)) {
@@ -324,17 +356,25 @@ export function parsePptxToNaixte(buffer: Buffer): ExtractedPptxResult {
         const box = parseXfrm(block, scaleX, scaleY)
         if (!box) continue
 
-        // Extract shape geometry + fill if present
+        // Extract shape geometry + fill if present (strip <a:ln> and <a:effectLst>
+        // before inspecting shape fill so borderless shapes carrying <a:ln><a:noFill/></a:ln>
+        // are not mistakenly treated as noFill and dropped!)
         const spPr = block.match(/<p:spPr>([\s\S]*?)<\/p:spPr>/)?.[1] ?? ''
         const prstGeom = spPr.match(/<a:prstGeom\b[^>]*\bprst="([^"]+)"/)?.[1] ?? 'rect'
-        const solidFill = spPr.match(/<a:solidFill>([\s\S]*?)<\/a:solidFill>/)
         const lnBlock = spPr.match(/<a:ln\b([^>]*)>([\s\S]*?)<\/a:ln>/)
-        const hasNoFill = /<a:noFill\s*\/>/.test(spPr)
+        const spPrFillScope = spPr
+          .replace(/<a:ln\b[^>]*>[\s\S]*?<\/a:ln>/g, '')
+          .replace(/<a:effectLst\b[^>]*>[\s\S]*?<\/a:effectLst>/g, '')
+        const solidFill = spPrFillScope.match(/<a:solidFill>([\s\S]*?)<\/a:solidFill>/)
+        const hasNoFill = /<a:noFill\s*\/>/.test(spPrFillScope)
+        const stroke = lnBlock && !/<a:noFill\s*\/>/.test(lnBlock[2]) ? extractColor(lnBlock[2], 'transparent') : 'transparent'
+        const strokeW =
+          stroke !== 'transparent' && lnBlock
+            ? Math.max(1, Math.round((Number(attr(lnBlock[1], 'w')) || 12700) * scaleX))
+            : 0
 
-        if (solidFill && !hasNoFill) {
-          const fill = extractColor(solidFill[1], '#E2E8F0')
-          const stroke = lnBlock ? extractColor(lnBlock[2], 'transparent') : 'transparent'
-          const strokeW = lnBlock ? Math.max(0, Math.round(((Number(attr(lnBlock[1], 'w')) || 0) * scaleX))) : 0
+        if ((solidFill && !hasNoFill) || (stroke !== 'transparent' && strokeW > 0)) {
+          const fill = solidFill && !hasNoFill ? extractColor(solidFill[1], '#E2E8F0') : 'transparent'
           const shapeKind =
             prstGeom === 'ellipse'
               ? 'ellipse'

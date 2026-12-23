@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getClientForSlotForUser } from '@/lib/ai/provider'
+import { getClientForSlotForUser, rateLimit, recordUsage } from '@/lib/ai/provider'
+import { aiFeatureEnabled } from '@/lib/admin/config'
+import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { withLogging } from '@/lib/observability'
 import { getSessionUser } from '@/lib/auth/session'
 import { critiqueWithVision } from '@/lib/agent/vision'
@@ -32,6 +34,17 @@ interface VisionBody {
 
 
 async function __naixte_post(req: NextRequest) {
+  if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
+  if (!(await aiFeatureEnabled('assistant'))) {
+    return NextResponse.json({ available: false, error: 'AI assistant is disabled by the administrator.' }, { status: 503 })
+  }
+  const rl = rateLimit('vision', req, 20, 60)
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: `Too many requests — retry in ${rl.retryAfterSec}s.` },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } },
+    )
+  }
   const body = (await req.json().catch(() => ({}))) as VisionBody
   const image = (body.image ?? '').trim()
   if (!image.startsWith('data:image/')) {
@@ -71,6 +84,7 @@ async function __naixte_post(req: NextRequest) {
   // v0.29.3: the critique engine lives in src/lib/agent/vision.ts and is
   // shared with the agent LOOP (pre-completion round) — one prompt, one
   // honesty contract, no drift between the two paths.
+  const t0 = Date.now()
   try {
     const client = vision.zai as unknown as Parameters<typeof critiqueWithVision>[0]
     const result = await critiqueWithVision(client, image, {
@@ -79,11 +93,14 @@ async function __naixte_post(req: NextRequest) {
       model: vision.model,
     })
     if (!result) {
+      void recordUsage('vision', vision.source ?? 'vision', false, { model: vision.model, durationMs: Date.now() - t0, error: 'unparseable' })
       return NextResponse.json({ error: 'The vision model returned no parseable critique.' }, { status: 502 })
     }
+    void recordUsage('vision', vision.source ?? 'vision', true, { model: vision.model, durationMs: Date.now() - t0 })
     return NextResponse.json({ available: true, findings: result.findings.slice(0, 12), overall: result.note })
   } catch (err) {
     const message = err instanceof Error ? err.message.slice(0, 150) : 'vision call failed'
+    void recordUsage('vision', vision.source ?? 'vision', false, { model: vision.model, durationMs: Date.now() - t0, error: message })
     return NextResponse.json({ error: `Visual critique failed: ${message}` }, { status: 502 })
   }
 }

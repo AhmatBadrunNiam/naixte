@@ -8,6 +8,7 @@ import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { withLogging } from '@/lib/observability'
 import { claimAnonMedia } from '@/lib/auth/claim-media'
 import { claimAnonFolders } from '@/lib/auth/claim-folders'
+import { isAdminUser } from '@/lib/admin/guard'
 
 // POST /api/auth/login — exchange username + password for a session cookie.
 // One deliberately generic error message: never reveal whether the
@@ -41,7 +42,9 @@ async function __naixte_post(req: NextRequest) {
     await claimAnonMedia(req, user.id)
     // v0.14 (D6): so does its folder organization
     await claimAnonFolders(req, user.id)
-    const res = NextResponse.json({ user: { id: user.id, username: user.username, createdAt: user.createdAt } })
+    const res = NextResponse.json({
+      user: { id: user.id, username: user.username, createdAt: user.createdAt, admin: isAdminUser(user) },
+    })
     await createSession(user.id, res)
     return res
   } catch (error) {

@@ -36,7 +36,7 @@ async function __naixte_post(req: NextRequest) {
       model: ctx.model,
       messages: [
         {
-          role: 'assistant',
+          role: 'system',
           content:
             'You are a senior brand copywriter for a design tool. Return EXACTLY 3 numbered options, one per line, ' +
             'no extra commentary, no quotes. Each option is ' +

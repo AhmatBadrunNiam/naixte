@@ -171,6 +171,7 @@ export function NaixteAuthGate({ children }: { children: ReactNode }) {
           setError(data.error || (mode === 'login' ? 'Login gagal. Cek username & password.' : 'Gagal membuat akun.'))
           return
         }
+        invalidateAuthCache(data.user)
         setUser(data.user)
         setPassword('')
         await openAfterAuth()

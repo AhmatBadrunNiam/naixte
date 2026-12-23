@@ -384,7 +384,7 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
           <NotebookPen size={15} />
         </button>
         {notesOpen && page && (
-          <div className="absolute bottom-11 left-0 w-72 rounded-xl bg-[#16181D] border border-white/10 shadow-2xl p-3" data-testid="notes-popover">
+          <div className="absolute bottom-11 right-0 w-72 rounded-xl bg-[#16181D] border border-white/10 shadow-2xl p-3" data-testid="notes-popover">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-white/50 mb-2">
               Notes — page {currentPage + 1}
             </div>
@@ -412,9 +412,11 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
               className="w-full h-28 resize-none rounded-lg bg-black/30 border border-white/10 px-2.5 py-2 text-[13px] text-white/85 placeholder:text-white/30 focus:outline-none focus:border-[#02C0CC]"
             />
             {/* v0.19 (Wave 4): AI notes generation (review gate inside) */}
-            <div className="mt-1.5">
-              <NotesAIGenerator />
-            </div>
+            {!isReadOnly && (
+              <div className="mt-1.5" onMouseDown={focusThisPane}>
+                <NotesAIGenerator />
+              </div>
+            )}
             <div className="text-[11px] text-white/40 mt-1.5">
               Shown in presenter view — never on the canvas or in exports.
             </div>
@@ -445,7 +447,7 @@ export function PageBar({ pane }: { pane?: 1 | 2 } = {}) {
           {page?.width && page?.height ? <span className="w-1.5 h-1.5 rounded-full bg-[#FFB84C]" title="Custom page size" /> : null}
         </button>
         {resizeOpen && sizeDraft && page && (
-          <div className="absolute bottom-11 left-0 w-72 rounded-xl bg-[#16181D] border border-white/10 shadow-2xl p-3" data-testid="page-size-popover">
+          <div className="absolute bottom-11 right-0 w-72 rounded-xl bg-[#16181D] border border-white/10 shadow-2xl p-3" data-testid="page-size-popover">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-white/50 mb-2">
               Page {currentPage + 1} size
             </div>

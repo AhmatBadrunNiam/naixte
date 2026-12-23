@@ -231,6 +231,11 @@ function preprocessPageForHeadlessPptx(page: PageData): PageData {
 class HeadlessMediaBag implements PptxMediaBag {
   private parts = new Map<string, { name: string; bytes: Uint8Array }>()
   private counter = 0
+  private readonly ownerId: string | null
+
+  constructor(ownerId?: string | null) {
+    this.ownerId = ownerId ?? null
+  }
 
   private async resolveImageBytes(src: string): Promise<{ bytes: Uint8Array; ext: 'png' | 'jpeg' } | null> {
     if (!src) return null
@@ -259,14 +264,20 @@ class HeadlessMediaBag implements PptxMediaBag {
       }
     }
 
-    // 3. First-party /api/media/<id> stored in DB
+    // 3. First-party /api/media/<id> stored in DB (enforces finalizedAt & optional ownerId)
     const mediaMatch = src.match(/^\/api\/media\/([a-zA-Z0-9_-]+)/)
     if (mediaMatch) {
       try {
-        const rows = await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
-          `SELECT mime, bytes FROM "Media" WHERE id = $1 LIMIT 1`,
-          mediaMatch[1]
-        )
+        const rows = this.ownerId
+          ? await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
+              `SELECT mime, bytes FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL AND ("ownerId" = $2 OR "ownerId" IS NULL) LIMIT 1`,
+              mediaMatch[1],
+              this.ownerId
+            )
+          : await db.$queryRawUnsafe<{ mime: string; bytes: Buffer }[]>(
+              `SELECT mime, bytes FROM "Media" WHERE id = $1 AND "finalizedAt" IS NOT NULL LIMIT 1`,
+              mediaMatch[1]
+            )
         const asset = rows[0]
         if (asset?.bytes && (asset.mime === 'image/png' || asset.mime === 'image/jpeg')) {
           return {
@@ -312,12 +323,13 @@ export async function exportDesignHeadlessPptx(opts: {
   designWidth: number
   designHeight: number
   pages: PageData[]
+  ownerId?: string | null
 }): Promise<HeadlessPptxResult> {
   const pages = opts.pages.map(preprocessPageForHeadlessPptx)
   const n = pages.length
   if (!n) throw new Error('Design has no pages to export.')
 
-  const media = new HeadlessMediaBag()
+  const media = new HeadlessMediaBag(opts.ownerId)
   let idCounter = 1
   const ctx: SlideMapContext = {
     images: new Map(),
@@ -392,7 +404,7 @@ export async function exportDesignHeadlessPptx(opts: {
 }
 
 /** Resolve relative `/api/media/<id>` URLs in pages to self-contained data URLs on the server. */
-export async function inlineServerMediaForPages(pages: PageData[]): Promise<PageData[]> {
+export async function inlineServerMediaForPages(pages: PageData[], ownerId?: string | null): Promise<PageData[]> {
   const ids = new Set<string>()
   const scan = (val: unknown): void => {
     if (!val || typeof val !== 'object') return
@@ -418,10 +430,16 @@ export async function inlineServerMediaForPages(pages: PageData[]): Promise<Page
   const dataMap = new Map<string, string>()
   try {
     const idList = [...ids]
-    const rows = await db.$queryRawUnsafe<{ id: string; mime: string; bytes: Buffer }[]>(
-      `SELECT id, mime, bytes FROM "Media" WHERE id = ANY($1::text[])`,
-      idList
-    )
+    const rows = ownerId
+      ? await db.$queryRawUnsafe<{ id: string; mime: string; bytes: Buffer }[]>(
+          `SELECT id, mime, bytes FROM "Media" WHERE id = ANY($1::text[]) AND "finalizedAt" IS NOT NULL AND ("ownerId" = $2 OR "ownerId" IS NULL)`,
+          idList,
+          ownerId
+        )
+      : await db.$queryRawUnsafe<{ id: string; mime: string; bytes: Buffer }[]>(
+          `SELECT id, mime, bytes FROM "Media" WHERE id = ANY($1::text[]) AND "finalizedAt" IS NOT NULL`,
+          idList
+        )
     for (const asset of rows) {
       if (asset?.bytes && asset.bytes.length <= 12 * 1024 * 1024) {
         const mime = asset.mime || 'image/png'
@@ -511,6 +529,8 @@ export function verifyExportSignature(params: {
   if (!Number.isFinite(expNum) || expNum < Math.floor(Date.now() / 1000)) return false
   const payload = `${params.designId}|${params.format}|${params.slide ?? ''}|${expNum}`
   const expected = crypto.createHmac('sha256', exportSigningSecret()).update(payload).digest('hex').slice(0, 32)
-  if (params.sig.length !== expected.length) return false
-  return crypto.timingSafeEqual(Buffer.from(params.sig), Buffer.from(expected))
+  const providedBuf = Buffer.from(params.sig)
+  const expectedBuf = Buffer.from(expected)
+  if (providedBuf.length !== expectedBuf.length) return false
+  return crypto.timingSafeEqual(providedBuf, expectedBuf)
 }

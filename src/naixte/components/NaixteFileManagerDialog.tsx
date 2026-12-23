@@ -883,7 +883,7 @@ export function NaixteFileManagerDialog() {
                           <div className="text-xs font-semibold text-white truncate">{d.name}</div>
                           <div className="text-[10px] text-white/45">{d.width}×{d.height}</div>
                         </div>
-                        {viewMode === 'active' && (
+                        {viewMode === 'active' ? (
                           <div className="flex items-center gap-1 pt-1 border-t border-white/10">
                             <button
                               type="button"
@@ -909,6 +909,35 @@ export function NaixteFileManagerDialog() {
                               title="Duplikat"
                             >
                               <Copy size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || isTab1 || isTab2}
+                              onClick={() => void trashOrDeleteFile(d, false)}
+                              className="p-1.5 rounded hover:bg-rose-500/20 text-white/60 hover:text-rose-300 disabled:opacity-25 cursor-pointer"
+                              title={isTab1 ? 'Aktif di Tab 1' : isTab2 ? 'Aktif di Tab 2' : 'Pindah ke Sampah'}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1 pt-1 border-t border-white/10">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void restoreFile(d)}
+                              className="flex-1 inline-flex items-center justify-center gap-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 py-1 text-[10.5px] font-semibold text-emerald-200 cursor-pointer"
+                            >
+                              <RotateCcw size={10} /> Pulihkan
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void trashOrDeleteFile(d, true)}
+                              className="p-1.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 cursor-pointer"
+                              title="Hapus Permanen"
+                            >
+                              <Trash2 size={11} />
                             </button>
                           </div>
                         )}
@@ -1035,10 +1064,10 @@ export function NaixteFileManagerDialog() {
                             </button>
                             <button
                               type="button"
-                              disabled={busy || isTab1}
+                              disabled={busy || isTab1 || isTab2}
                               onClick={() => void trashOrDeleteFile(d, false)}
                               className="p-1.5 rounded-md text-white/60 hover:text-rose-400 hover:bg-rose-500/15 disabled:opacity-25 cursor-pointer"
-                              title={isTab1 ? 'File aktif di Tab 1' : 'Pindah ke Sampah'}
+                              title={isTab1 ? 'File aktif di Tab 1' : isTab2 ? 'File aktif di Tab 2' : 'Pindah ke Sampah'}
                             >
                               <Trash2 size={12} />
                             </button>

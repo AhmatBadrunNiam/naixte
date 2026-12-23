@@ -6,6 +6,7 @@
 // 202 Accepted, and does not offer the optional SSE stream.
 // ─────────────────────────────────────────────────────────────
 
+import crypto from 'node:crypto'
 import type { NextRequest } from 'next/server'
 import { buildTools, SERVER_VERSION, type ToolResult, type ToolDef } from './tools'
 import { rateLimit } from '@/lib/ai/provider'
@@ -58,10 +59,10 @@ function tokenMatches(expected: string, provided: string): boolean {
   const b = Buffer.from(provided)
   if (a.length !== b.length) {
     // still burn a comparison to keep timing uniform
-    a.compare(Buffer.alloc(a.length))
+    crypto.timingSafeEqual(a, Buffer.alloc(a.length))
     return false
   }
-  return a.compare(b) === 0
+  return crypto.timingSafeEqual(a, b)
 }
 
 export function mcpTokenConfigured(): boolean {
@@ -96,7 +97,8 @@ export interface McpAuth {
 export function checkAuth(req: NextRequest): JsonRpcResponse | null {
   const expected = process.env.NAIXTE_MCP_TOKEN ?? ''
   const header = req.headers.get('authorization') ?? ''
-  const bearer = header.replace(/^Bearer\s+/i, '').trim()
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(header.trim())
+  const bearer = bearerMatch ? bearerMatch[1].trim() : ''
   if (expected) {
     if (tokenMatches(expected, bearer)) return originGuard(req)
   } else if (!bearer) {
@@ -165,10 +167,17 @@ function originGuard(req: NextRequest): JsonRpcResponse | null {
  */
 export async function resolveMcpAuth(req: NextRequest): Promise<McpAuth | JsonRpcResponse | null> {
   const header = req.headers.get('authorization') ?? ''
-  const bearer = header.replace(/^Bearer\s+/i, '').trim()
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(header.trim())
+  const bearer = bearerMatch ? bearerMatch[1].trim() : ''
   if (!bearer.startsWith('cvx_')) return null // operator rail — nothing to resolve
   const auth = await authenticateApiKey(req, db)
-  if (!auth) return null
+  if (!auth) {
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: UNAUTHORIZED, message: 'Malformed API key authorization header.' },
+    }
+  }
   if (!auth.ok) {
     return {
       jsonrpc: '2.0',
@@ -341,22 +350,28 @@ export async function handleMcpText(text: string, req: McpRequestContext, auth: 
 
   const responses: JsonRpcResponse[] = []
   for (const msg of messages) {
-    if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') {
-      // malformed entry — respond as an error if it looks like a request, else drop
-      if (msg && typeof msg === 'object' && 'id' in (msg as object)) {
-        responses.push(errorResponse((msg as JsonRpcRequest).id ?? null, INVALID_REQUEST, 'Invalid JSON-RPC message.'))
-      }
+    if (!msg || typeof msg !== 'object') {
       continue
     }
 
     // notifications & client responses → accepted, nothing to answer
-    if (isNotification(msg) || isClientResponse(msg)) continue
+    if (isClientResponse(msg) || isNotification(msg)) continue
+
+    if (typeof msg.method !== 'string') {
+      if ('id' in (msg as object)) {
+        responses.push(errorResponse((msg as JsonRpcRequest).id ?? null, INVALID_REQUEST, 'Invalid JSON-RPC message.'))
+      }
+      continue
+    }
 
     switch (msg.method) {
       case 'initialize':
         responses.push(handleInitialize(msg, auth))
         break
       case 'ping':
+        responses.push({ jsonrpc: '2.0', id: msg.id ?? null, result: {} })
+        break
+      case 'logging/setLevel':
         responses.push({ jsonrpc: '2.0', id: msg.id ?? null, result: {} })
         break
       case 'tools/list':
@@ -401,6 +416,13 @@ export async function handleMcpText(text: string, req: McpRequestContext, auth: 
  * shapes before we get here.
  */
 export async function handleMcpRequest(req: NextRequest): Promise<McpOutcome> {
+  // Resolve auth BEFORE reading up to 1 MB body so unauthenticated cvx_ tokens cannot DoS memory.
+  const userAuth = await resolveMcpAuth(req)
+  if (userAuth && 'error' in userAuth && typeof (userAuth as JsonRpcResponse).error?.code === 'number') {
+    const errRes = userAuth as JsonRpcResponse
+    const status = errRes.error?.code === INVALID_REQUEST ? 403 : 401
+    return { status, body: errRes }
+  }
   let text: string
   try {
     text = await readBodyCapped(req)
@@ -409,10 +431,6 @@ export async function handleMcpRequest(req: NextRequest): Promise<McpOutcome> {
       return { status: 413, body: errorResponse(null, REQUEST_TOO_LARGE, err.message) }
     }
     throw err
-  }
-  const userAuth = await resolveMcpAuth(req)
-  if (userAuth && 'error' in userAuth && typeof (userAuth as JsonRpcResponse).error?.code === 'number') {
-    return { status: 401, body: userAuth as JsonRpcResponse }
   }
   return handleMcpText(text, req, (userAuth as McpAuth | null) ?? OPERATOR_AUTH)
 }

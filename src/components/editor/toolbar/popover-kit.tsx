@@ -107,8 +107,10 @@ export function SliderRow({
   void defaultValue
   // Capture pre-drag value so committing restores it briefly before pushing Undo history.
   const startValRef = useRef<number | null>(null)
+  const dirtyRef = useRef(false)
   const commitFromStart = (finalVal: number) => {
-    if (!onCommit) return
+    if (!onCommit || !dirtyRef.current) return
+    dirtyRef.current = false
     const startVal = startValRef.current
     startValRef.current = null
     if (startVal !== null && startVal === finalVal) return
@@ -131,6 +133,7 @@ export function SliderRow({
           }}
           onChange={(e) => {
             if (startValRef.current === null) startValRef.current = value
+            dirtyRef.current = true
             const v = Number(e.target.value)
             if (!Number.isNaN(v)) onChange(v)
           }}
@@ -155,6 +158,7 @@ export function SliderRow({
         }}
         onChange={(e) => {
           if (startValRef.current === null) startValRef.current = value
+          dirtyRef.current = true
           onChange(Number(e.target.value))
         }}
         onPointerUp={(e) => commitFromStart(Number((e.target as HTMLInputElement).value))}

@@ -46,11 +46,74 @@ export function naixteMcpRateLimit(req: NextRequest): boolean {
   return rateLimit('naixte-mcp', req, 120, 60).ok
 }
 
+const MAX_MCP_BODY_BYTES = 12_000_000
+
+class BodyTooLargeError extends Error {
+  constructor(limit: number) {
+    super(`Request body exceeds ${Math.round(limit / 1_000_000)} MB limit`)
+  }
+}
+
+async function readBodyCapped(req: NextRequest, limit: number): Promise<{ raw: string; bytes: number }> {
+  const cl = Number(req.headers.get('content-length'))
+  if (Number.isFinite(cl) && cl > limit) throw new BodyTooLargeError(limit)
+  if (!req.body) return { raw: '', bytes: 0 }
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > limit) {
+        await reader.cancel().catch(() => {})
+        throw new BodyTooLargeError(limit)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const merged = Buffer.concat(chunks)
+  return { raw: merged.toString('utf8'), bytes: total }
+}
+
+/** DNS-rebinding guard for cross-origin browser requests. */
+function originGuard(req: NextRequest): JsonRpcResponse | null {
+  const origin = req.headers.get('origin')
+  if (!origin) return null
+  try {
+    const originHost = new URL(origin).host
+    const rawHost = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? ''
+    const host = rawHost.split(',')[0].trim()
+    if (originHost && host && originHost !== host) {
+      return {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Cross-origin requests are not accepted by the NAIXTE MCP endpoint.' },
+      }
+    }
+    return null
+  } catch {
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Origin header.' },
+    }
+  }
+}
+
 async function resolveAuth(
   req: NextRequest
 ): Promise<{ ok: true; auth: NaixteMcpAuth } | { ok: false; status: number; body: JsonRpcResponse }> {
+  const guard = originGuard(req)
+  if (guard) return { ok: false, status: 403, body: guard }
+
   const header = req.headers.get('authorization') ?? ''
-  const bearer = header.replace(/^Bearer\s+/i, '').trim()
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(header.trim())
+  const bearer = bearerMatch ? bearerMatch[1].trim() : ''
   const expected = operatorToken()
 
   if (expected && tokenMatches(expected, bearer)) {
@@ -90,13 +153,13 @@ async function resolveAuth(
   if (!expected && !bearer) {
     return {
       ok: false,
-      status: 503,
+      status: 401,
       body: {
         jsonrpc: '2.0',
         id: null,
         error: {
-          code: -32000,
-          message: 'NAIXTE MCP requires NAIXTE_MCP_TOKEN or a personal cvx_ API key with "mcp" scope.',
+          code: -32001,
+          message: 'Unauthorized: NAIXTE MCP requires NAIXTE_MCP_TOKEN or a personal cvx_ API key with "mcp" scope.',
         },
       },
     }
@@ -110,8 +173,10 @@ async function resolveAuth(
 }
 
 function requestEndpointUrl(req: NextRequest): string {
-  const proto = req.headers.get('x-forwarded-proto') || 'http'
-  const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || 'localhost:3000'
+  const rawProto = (req.headers.get('x-forwarded-proto') || 'http').split(',')[0].trim().toLowerCase()
+  const proto = rawProto === 'https' ? 'https' : 'http'
+  const rawHost = (req.headers.get('x-forwarded-host') || req.headers.get('host') || 'localhost:3000').split(',')[0].trim()
+  const host = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : 'localhost:3000'
   return `${proto}://${host}/api/naixte/mcp`
 }
 
@@ -131,9 +196,11 @@ export async function handleNaixteMcpRequest(req: NextRequest): Promise<{ status
   let payload: JsonRpcRequest
   let rawBytes = 0
   try {
-    const raw = await req.text()
-    rawBytes = Buffer.byteLength(raw, 'utf8')
-    if (rawBytes > 12_000_000) {
+    const { raw, bytes } = await readBodyCapped(req, MAX_MCP_BODY_BYTES)
+    rawBytes = bytes
+    payload = JSON.parse(raw) as JsonRpcRequest
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
       return {
         status: 413,
         body: {
@@ -141,13 +208,11 @@ export async function handleNaixteMcpRequest(req: NextRequest): Promise<{ status
           id: null,
           error: {
             code: -32002,
-            message: 'Request body exceeds 12 MB limit',
+            message: err.message,
           },
         },
       }
     }
-    payload = JSON.parse(raw) as JsonRpcRequest
-  } catch {
     return {
       status: 400,
       body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: invalid JSON' } },
@@ -406,7 +471,14 @@ export async function handleNaixteMcpRequest(req: NextRequest): Promise<{ status
         body: { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${name}` } },
       }
     }
-    const args = (payload.params?.arguments as Record<string, unknown>) ?? {}
+    const rawArgs = payload.params?.arguments
+    if (rawArgs !== undefined && (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))) {
+      return {
+        status: 200,
+        body: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: arguments must be a JSON object' } },
+      }
+    }
+    const args = (rawArgs as Record<string, unknown>) ?? {}
     try {
       const result = await tool.handler(args, authRes.auth)
       if (isNotification) return { status: 202 }

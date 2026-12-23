@@ -47,7 +47,9 @@ export function LeftRail({ vertical = true }: { vertical?: boolean }) {
     <nav
       className={cn(
         'bg-[#1D1F26] shrink-0 z-30 border-r border-white/[0.06]',
-        vertical ? 'w-[72px] flex flex-col items-center pt-1 gap-0.5' : 'flex items-center justify-around px-2 h-14 overflow-x-auto cv-scroll-dark'
+        vertical
+          ? 'w-[72px] flex flex-col items-center pt-1 pb-2 gap-0.5 overflow-y-auto overflow-x-hidden cv-scroll-dark'
+          : 'flex items-center justify-around px-2 h-14 overflow-x-auto cv-scroll-dark'
       )}
       aria-label="Editor tools"
     >
@@ -58,8 +60,8 @@ export function LeftRail({ vertical = true }: { vertical?: boolean }) {
             <button
               onClick={() => setPanel(p.id)}
               className={cn(
-                'flex flex-col items-center justify-center gap-1 transition-colors text-white/60 hover:text-white',
-                vertical ? 'w-[72px] h-[72px] rounded-2xl' : 'w-16 h-11 shrink-0 rounded-xl',
+                'flex flex-col items-center justify-center gap-1 transition-colors text-white/60 hover:text-white shrink-0',
+                vertical ? 'w-[64px] h-[58px] rounded-xl' : 'w-16 h-11 rounded-xl',
                 active && 'bg-[#2A2C35] text-white'
               )}
               aria-label={p.label}

@@ -9,6 +9,7 @@ import { withLogging } from '@/lib/observability'
 import { claimAnonMedia } from '@/lib/auth/claim-media'
 import { claimAnonFolders } from '@/lib/auth/claim-folders'
 import { getSettings } from '@/lib/admin/config'
+import { isAdminUser } from '@/lib/admin/guard'
 
 // POST /api/auth/register — create an account (username + password).
 // Free forever: no email, no verification, no external provider — a
@@ -44,9 +45,15 @@ async function __naixte_post(req: NextRequest) {
     if (existing) return NextResponse.json({ error: 'That username is already taken.' }, { status: 409 })
 
     const passwordHash = await hashPassword(String(body.password))
-    const user = await db.user.create({ data: { username, passwordHash }, select: { id: true, username: true, createdAt: true } })
+    const user = await db.user.create({
+      data: { username, passwordHash },
+      select: { id: true, username: true, role: true, createdAt: true },
+    })
 
-    const res = NextResponse.json({ user }, { status: 201 })
+    const res = NextResponse.json(
+      { user: { id: user.id, username: user.username, createdAt: user.createdAt, admin: isAdminUser(user) } },
+      { status: 201 }
+    )
     // v0.14 (D1): this browser's anonymous uploads follow the account
     await claimAnonMedia(req, user.id)
     // v0.14 (D6): so does its folder organization
@@ -54,6 +61,9 @@ async function __naixte_post(req: NextRequest) {
     await createSession(user.id, res)
     return res
   } catch (error) {
+    if ((error as { code?: string })?.code === 'P2002') {
+      return NextResponse.json({ error: 'That username is already taken.' }, { status: 409 })
+    }
     console.error('POST /api/auth/register failed', error)
     return NextResponse.json({ error: 'Could not create the account. Please try again.' }, { status: 500 })
   }

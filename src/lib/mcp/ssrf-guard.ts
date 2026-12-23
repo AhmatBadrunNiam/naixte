@@ -168,22 +168,76 @@ export function isPrivateV4(ip: string): boolean {
 
 // ── IPv6 dangerous ranges ────────────────────────────────────
 
-export function isPrivateV6(ip: string): boolean {
-  const addr = ip.toLowerCase().split('%')[0] // drop zone index (fe80::1%eth0)
-  if (addr === '::' || addr === '::1') return true // unspecified / loopback
-  // v4-mapped (::ffff:a.b.c.d) and v4-compatible (::a.b.c.d)
-  const mapped = addr.match(/^::(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/)
-  if (mapped) return isPrivateV4(mapped[1])
-  if (addr.startsWith('64:ff9b:')) return true // NAT64 prefix → reaches IPv4 space
-  const head = addr.split(':')[0]
-  const first = head === '' ? 0 : parseInt(head, 16)
-  if (Number.isNaN(first)) return true
-  if ((first & 0xfe00) === 0xfc00) return true // fc00::/7 unique-local
-  if ((first & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
-  // 2001:db8::/32 documentation range (top 32 bits are 2001:0db8)
-  if (first === 0x2001 && (parseInt(addr.split(':')[1] ?? '0', 16) & 0xfff0) === 0x0db0) {
-    return true
+function parseIpv6Groups(raw: string): number[] | null {
+  const addr = raw.toLowerCase().split('%')[0]
+  if (!addr) return null
+  // Handle embedded IPv4 tail (e.g. ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1)
+  let work = addr
+  const lastColon = addr.lastIndexOf(':')
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
+    const v4Part = addr.slice(lastColon + 1)
+    if (isIpLiteral(v4Part) !== 4) return null
+    const n = v4ToLong(v4Part)
+    const hi = ((n >>> 16) & 0xffff).toString(16)
+    const lo = (n & 0xffff).toString(16)
+    work = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`
   }
+
+  const parts = work.split('::')
+  if (parts.length > 2) return null
+  const left = parts[0] ? parts[0].split(':') : []
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : []
+  const missing = 8 - (left.length + right.length)
+  if (parts.length === 1 ? missing !== 0 : missing < 0) return null
+
+  const full = parts.length === 2
+    ? [...left, ...Array<string>(missing).fill('0'), ...right]
+    : left
+  if (full.length !== 8) return null
+
+  const groups: number[] = []
+  for (const g of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null
+    groups.push(parseInt(g, 16))
+  }
+  return groups
+}
+
+function groupsToV4(hi: number, lo: number): string {
+  return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`
+}
+
+export function isPrivateV6(ip: string): boolean {
+  const g = parseIpv6Groups(ip)
+  if (!g) return true // unparseable IPv6 → fail closed
+
+  const allZeroPrefix6 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0
+  // ::/128 (unspecified) and ::1/128 (loopback)
+  if (allZeroPrefix6 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true
+  // ::/96 (IPv4-compatible, deprecated)
+  if (allZeroPrefix6) return isPrivateV4(groupsToV4(g[6], g[7]))
+  // ::ffff:0:0/96 (IPv4-mapped IPv6, both dotted and hex-normalized forms)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+    return isPrivateV4(groupsToV4(g[6], g[7]))
+  }
+  // ::ffff:0:0:0/96 (IPv4-translated / SIIT)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return isPrivateV4(groupsToV4(g[6], g[7]))
+  }
+  // 64:ff9b::/96 & 64:ff9b:1::/48 (NAT64 → reaches IPv4 space)
+  if (g[0] === 0x0064 && g[1] === 0xff9b) return true
+  // 100::/64 (discard-only)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true
+  // 2001::/32 (Teredo) and 2001:db8::/32 (documentation)
+  if (g[0] === 0x2001 && (g[1] === 0x0000 || g[1] === 0x0db8)) return true
+  // 2002::/16 (6to4 embeds IPv4 in g[1], g[2])
+  if (g[0] === 0x2002) return isPrivateV4(groupsToV4(g[1], g[2]))
+  // fc00::/7 (unique-local)
+  if ((g[0] & 0xfe00) === 0xfc00) return true
+  // fe80::/10 (link-local)
+  if ((g[0] & 0xffc0) === 0xfe80) return true
+  // ff00::/8 (multicast)
+  if ((g[0] & 0xff00) === 0xff00) return true
   return false
 }
 

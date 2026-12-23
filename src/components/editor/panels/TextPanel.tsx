@@ -1,25 +1,28 @@
 'use client'
 
 import { useState } from 'react'
-import { Heading1, Heading2, Type as TypeIcon, Plus, Sparkles, BookMarked } from 'lucide-react'
+import { Heading1, Heading2, Type as TypeIcon, Plus, Sparkles, BookMarked, Loader2, Replace } from 'lucide-react'
 import { addText, addTextStyled } from '../add-element'
-import { FONT_STYLES, TEXT_LOCKUPS, type StyledTextLockup } from '@/lib/editor-utils'
-import { createGroupElement, createTextElement, type AnyElement } from '@/lib/types'
+import { FONT_STYLES, pageSize, TEXT_LOCKUPS, type StyledTextLockup } from '@/lib/editor-utils'
+import { createGroupElement, createTextElement, type AnyElement, type TextElement } from '@/lib/types'
 import { useEditorStore } from '@/store/editor-store'
 import { useT } from '@/lib/i18n'
+import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { PanelShell } from './panel-shell'
 
 /** Insert a multi-line typographic lockup cleanly stacked (zero overlap) and grouped in 1 Undo step. */
 function insertStackedLockup(lines: StyledTextLockup['lines']) {
   const s = useEditorStore.getState()
-  if (s.readOnly) return
-  const boxW = Math.min(760, Math.round(s.width * 0.72))
-  const startX = Math.round((s.width - boxW) / 2)
+  const curPage = s.pages[s.currentPage]
+  if (s.readOnly || s.editingMode === 'viewing' || curPage?.locked) return
+  const ps = pageSize(curPage, s.width, s.height)
+  const boxW = Math.min(760, Math.round(ps.width * 0.72))
+  const startX = Math.round((ps.width - boxW) / 2)
   const heights = lines.map((l) => Math.max(44, Math.round(l.fontSize * (l.curve ? 1.75 : 1.25))))
   const gap = 14
   const totalH = heights.reduce((a, b) => a + b, 0) + gap * Math.max(0, lines.length - 1)
-  let curY = Math.round((s.height - totalH) / 2)
+  let curY = Math.round((ps.height - totalH) / 2)
 
   const children: AnyElement[] = lines.map((l, idx) => {
     const h = heights[idx]
@@ -55,9 +58,51 @@ function insertStackedLockup(lines: StyledTextLockup['lines']) {
 
 export function TextPanel() {
   const brand = useEditorStore((s) => s.brand)
-  const readOnly = useEditorStore((s) => s.readOnly)
+  const storeReadOnly = useEditorStore((s) => s.readOnly)
+  const editingMode = useEditorStore((s) => s.editingMode)
+  const pages = useEditorStore((s) => s.pages)
+  const currentPage = useEditorStore((s) => s.currentPage)
+  const selectedIds = useEditorStore((s) => s.selectedIds)
+  const updateElements = useEditorStore((s) => s.updateElements)
+  const readOnly = storeReadOnly || editingMode === 'viewing' || Boolean(pages[currentPage]?.locked)
   const t = useT()
   const [lockupCat, setLockupCat] = useState<'All' | StyledTextLockup['category']>('All')
+  const [magicOpen, setMagicOpen] = useState(false)
+  const [magicPrompt, setMagicPrompt] = useState('')
+  const [magicKind, setMagicKind] = useState<'headline' | 'tagline' | 'body' | 'social'>('headline')
+  const [magicTone, setMagicTone] = useState<'bold' | 'corporate' | 'minimal' | 'elegant' | 'playful' | 'warm'>('corporate')
+  const [magicBusy, setMagicBusy] = useState(false)
+  const [magicOptions, setMagicOptions] = useState<string[]>([])
+
+  const selectedTextEl = pages[currentPage]?.elements.find(
+    (e): e is TextElement => selectedIds.includes(e.id) && e.type === 'text' && !e.locked
+  )
+
+  const runMagicWrite = async () => {
+    const prompt = magicPrompt.trim()
+    if (!prompt || magicBusy || readOnly) return
+    setMagicBusy(true)
+    try {
+      const res = await fetch('/api/ai/write', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, kind: magicKind, tone: magicTone }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { options?: string[]; error?: string }
+      if (!res.ok || !Array.isArray(data.options) || !data.options.length) {
+        throw new Error(data.error || 'AI provider belum dikonfigurasi atau gagal menghasilkan teks.')
+      }
+      setMagicOptions(data.options)
+    } catch (err) {
+      toast({
+        title: 'Magic Write gagal',
+        description: err instanceof Error ? err.message : 'Cek pengaturan AI di Profile/Admin.',
+        variant: 'destructive',
+      })
+    } finally {
+      setMagicBusy(false)
+    }
+  }
 
   const visibleLockups = lockupCat === 'All' ? TEXT_LOCKUPS : TEXT_LOCKUPS.filter((l) => l.category === lockupCat)
 
@@ -76,13 +121,115 @@ export function TextPanel() {
       <div className="flex gap-2 mt-2">
         <button
           disabled={readOnly}
-          className="flex-1 h-10 rounded-xl border border-white/12 bg-white/[0.05] hover:bg-white/10 disabled:opacity-40 text-[12px] font-semibold flex items-center justify-center gap-1.5 text-white/85 transition-colors cursor-pointer"
-          onClick={() => addTextStyled({ text: 'Draft magic copy with NAIXTE AI…', fontSize: 28, fontFamily: 'Poppins', width: 640 })}
+          className={cn(
+            'flex-1 h-10 rounded-xl border text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40',
+            magicOpen
+              ? 'border-[#02C0CC] bg-[#02C0CC]/15 text-white'
+              : 'border-white/12 bg-white/[0.05] hover:bg-white/10 text-white/85'
+          )}
+          onClick={() => {
+            setMagicOpen((v) => !v)
+            if (!magicPrompt && selectedTextEl?.text) {
+              setMagicPrompt(selectedTextEl.text.slice(0, 180))
+            }
+          }}
+          aria-expanded={magicOpen}
           aria-label={t('Magic Write')}
         >
           <Sparkles size={13} className="text-[#02C0CC]" /> {t('Magic Write')}
         </button>
       </div>
+
+      {magicOpen && (
+        <div className="mt-2.5 rounded-xl border border-[#02C0CC]/35 bg-[#12141B] p-3 space-y-2.5" data-testid="magic-write-box">
+          <div className="text-[11px] font-semibold text-cyan-200 flex items-center gap-1.5">
+            <Sparkles size={12} /> AI Copywriter — 3 variasi siap pakai
+          </div>
+          <textarea
+            value={magicPrompt}
+            onChange={(e) => setMagicPrompt(e.target.value)}
+            rows={2}
+            placeholder="Topik atau teks yang ingin ditulis ulang…"
+            className="w-full rounded-lg bg-black/35 border border-white/12 p-2 text-[12px] text-white placeholder:text-white/35 outline-none focus:border-[#02C0CC] resize-none"
+          />
+          <div className="grid grid-cols-2 gap-1.5">
+            <select
+              value={magicKind}
+              onChange={(e) => setMagicKind(e.target.value as typeof magicKind)}
+              aria-label="Copy type"
+              className="h-8 rounded-lg bg-black/35 border border-white/12 px-2 text-[11px] text-white outline-none"
+            >
+              <option value="headline">Headline</option>
+              <option value="tagline">Tagline</option>
+              <option value="body">Paragraf</option>
+              <option value="social">Caption Sosial</option>
+            </select>
+            <select
+              value={magicTone}
+              onChange={(e) => setMagicTone(e.target.value as typeof magicTone)}
+              aria-label="Copy tone"
+              className="h-8 rounded-lg bg-black/35 border border-white/12 px-2 text-[11px] text-white outline-none"
+            >
+              <option value="corporate">Corporate</option>
+              <option value="bold">Bold</option>
+              <option value="minimal">Minimal</option>
+              <option value="elegant">Elegant</option>
+              <option value="playful">Playful</option>
+              <option value="warm">Warm</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            disabled={magicBusy || !magicPrompt.trim() || readOnly}
+            onClick={() => void runMagicWrite()}
+            className="w-full h-8 rounded-lg bg-gradient-to-r from-[#7630D7] to-[#02C0CC] hover:brightness-110 text-white text-[11.5px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
+          >
+            {magicBusy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+            {magicBusy ? 'Menulis variasi…' : 'Generate 3 Variasi'}
+          </button>
+          {magicOptions.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              {magicOptions.map((opt, idx) => (
+                <div key={idx} className="rounded-lg border border-white/10 bg-white/[0.04] p-2 space-y-1.5">
+                  <p className="text-[11.5px] text-white/90 leading-snug">{opt}</p>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() =>
+                        addTextStyled({
+                          text: opt,
+                          fontSize: magicKind === 'headline' ? 42 : magicKind === 'tagline' ? 28 : 20,
+                          fontFamily: magicKind === 'headline' ? brand.headingFont : brand.bodyFont,
+                          bold: magicKind === 'headline',
+                          width: 720,
+                        })
+                      }
+                      className="flex-1 h-6 rounded bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-white cursor-pointer"
+                    >
+                      + Tambah ke Kanvas
+                    </button>
+                    {selectedTextEl && (
+                      <button
+                        type="button"
+                        disabled={readOnly}
+                        onClick={() => {
+                          updateElements([selectedTextEl.id], { text: opt, spans: null })
+                          toast({ title: 'Teks terpilih diganti' })
+                        }}
+                        className="h-6 px-2 rounded bg-[#02C0CC]/20 hover:bg-[#02C0CC]/35 text-[10px] font-semibold text-cyan-200 flex items-center gap-1 cursor-pointer"
+                        title="Ganti teks elemen yang sedang dipilih"
+                      >
+                        <Replace size={10} /> Ganti
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="space-y-2 mt-4">
         <button

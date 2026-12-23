@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Square, Circle, Triangle, Star, Search, Hexagon, Frame, MapPin, Link2 } from 'lucide-react'
+import { Square, Circle, Triangle, Star, Search, Hexagon, Frame, MapPin, Link2, X } from 'lucide-react'
 import { Youtube } from '@/components/icons/BrandIcons'
 import { GRAPHICS, STICKER_GROUPS } from '@/lib/editor-utils'
 import { EMOJI_STICKERS, STICKER_PACKS, VECTOR_STICKER_COUNT } from '@/lib/stickers'
@@ -172,7 +172,65 @@ export function ElementsPanel() {
     return GRAPHICS.filter((g) => g.name.toLowerCase().includes(q))
   }, [query])
 
-  const searchPlaceholder = 'Search shapes & graphics'
+  const searchResults = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return null
+    const items: Array<{ id: string; label: string; category: string; insert: () => void }> = []
+    for (const s of BASIC_SHAPES) {
+      if (s.label.toLowerCase().includes(q) || s.id.includes(q) || 'shape'.includes(q)) {
+        items.push({ id: `shape-${s.id}`, label: s.label, category: 'Shapes', insert: () => addShape(s.id as 'rect') })
+      }
+    }
+    for (const p of POLY_TILES) {
+      if (p.label.toLowerCase().includes(q) || 'polygon'.includes(q)) {
+        items.push({ id: `poly-${p.sides}`, label: p.label, category: 'Shapes', insert: () => addPolygon(p.sides) })
+      }
+    }
+    for (const st of STAR_TILES) {
+      if (st.label.toLowerCase().includes(q) || 'star'.includes(q)) {
+        items.push({ id: `star-${st.label}`, label: st.label, category: 'Shapes', insert: () => addStarVariant(st.points, st.ratio) })
+      }
+    }
+    const lineOpts = [
+      { id: 'solid', label: 'Solid line' },
+      { id: 'arrow', label: 'Arrow connector' },
+      { id: 'dashed', label: 'Dashed line' },
+      { id: 'dotted', label: 'Dotted line' },
+    ] as const
+    for (const l of lineOpts) {
+      if (l.label.toLowerCase().includes(q) || 'line'.includes(q) || 'connector'.includes(q)) {
+        items.push({ id: `line-${l.id}`, label: l.label, category: 'Lines', insert: () => addLine(l.id) })
+      }
+    }
+    for (const g of GRAPHICS) {
+      if (g.name.toLowerCase().includes(q) || 'graphic'.includes(q) || 'icon'.includes(q)) {
+        items.push({ id: `gfx-${g.id}`, label: g.name, category: 'Graphics', insert: () => addGraphic(g.id) })
+      }
+    }
+    for (const c of CHART_TILES) {
+      if (c.label.toLowerCase().includes(q) || 'chart'.includes(q) || 'graph'.includes(q)) {
+        items.push({ id: `chart-${c.kind}`, label: `${c.label} chart`, category: 'Charts', insert: () => addChart(c.kind) })
+      }
+    }
+    for (const tb of TABLE_STYLES) {
+      if (tb.label.toLowerCase().includes(q) || 'table'.includes(q)) {
+        items.push({ id: `table-${tb.id}`, label: `${tb.label} table`, category: 'Tables', insert: () => addTable(tb.id) })
+      }
+    }
+    for (const [shape, label] of Object.entries(FRAME_SHAPE_LABELS) as [FrameShape, string][]) {
+      if (label.toLowerCase().includes(q) || 'frame'.includes(q)) {
+        items.push({ id: `frame-${shape}`, label: `${label} frame`, category: 'Frames', insert: () => addFrame(shape) })
+      }
+    }
+    for (const gr of PHOTO_GRID_PRESETS) {
+      if (gr.label.toLowerCase().includes(q) || 'grid'.includes(q) || 'collage'.includes(q)) {
+        items.push({ id: `grid-${gr.id}`, label: `${gr.label} grid`, category: 'Grids', insert: () => addPhotoGrid(gr.id, { gap: gridGap, radius: gridRadius }) })
+      }
+    }
+    return items
+  }, [query, gridGap, gridRadius])
+
+  const searchPlaceholder = 'Search shapes, charts, tables, frames…'
 
   return (
     <Tabs value={tab} onValueChange={setTab} className="flex flex-col h-full bg-[#16181D] text-[#EDEEF2]">
@@ -182,29 +240,64 @@ export function ElementsPanel() {
           <Search size={13} className="text-white/40 shrink-0" />
           <input
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value)
-              if (e.target.value) setTab('graphics')
-            }}
+            onChange={(e) => setQuery(e.target.value)}
             className="bg-transparent outline-none text-[12px] text-white w-full placeholder:text-white/35"
             placeholder={searchPlaceholder}
             aria-label={searchPlaceholder}
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="text-white/45 hover:text-white cursor-pointer"
+              aria-label="Clear element search"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
-        {/* v0.11.3: single-row swipeable strip. The old grid-cols-4 wrapped 7 tabs
-            into a second row that painted outside the fixed h-8 bar, over the
-            panel divider and content ("Tables" floating mid-panel on mobile). */}
-        <TabsList
-          aria-label="Element categories"
-          className="cv-tabscroll mt-3 flex h-9 w-full items-center justify-start gap-1 overflow-x-auto rounded-lg bg-white/[0.05] p-1"
-        >
-          {CATEGORY_TABS.map((t) => (
-            <TabsTrigger key={t.value} value={t.value} className={CATEGORY_TAB_CLS}>
-              {t.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        {!searchResults && (
+          <TabsList
+            aria-label="Element categories"
+            className="cv-tabscroll mt-3 flex h-9 w-full items-center justify-start gap-1 overflow-x-auto rounded-lg bg-white/[0.05] p-1"
+          >
+            {CATEGORY_TABS.map((t) => (
+              <TabsTrigger key={t.value} value={t.value} className={CATEGORY_TAB_CLS}>
+                {t.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        )}
       </div>
+
+      {searchResults && (
+        <div className="flex-1 overflow-y-auto cv-scroll-dark p-4 space-y-3" data-testid="elements-unified-search">
+          <div className="text-[11px] text-white/50">
+            {searchResults.length} hasil untuk &ldquo;{query.trim()}&rdquo;
+          </div>
+          {searchResults.length === 0 ? (
+            <div className="text-center text-xs text-white/40 py-8">
+              Tidak ditemukan elemen yang cocok.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              {searchResults.slice(0, 40).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.insert}
+                  className="rounded-xl border border-white/10 bg-white/[0.04] hover:border-[#7630D7] hover:bg-[#7630D7]/15 p-2.5 text-left transition-colors cursor-pointer"
+                >
+                  <div className="text-[12px] font-semibold text-white truncate">{item.label}</div>
+                  <div className="text-[10px] text-white/45 mt-0.5">{item.category}</div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!searchResults && (<>
 
       <TabsContent value="shapes" className="flex-1 overflow-y-auto cv-scroll-dark p-4 mt-0">
         <SectionTitle>Basic shapes</SectionTitle>
@@ -483,6 +576,7 @@ export function ElementsPanel() {
         </p>
         <EmbedComposer />
       </TabsContent>
+      </>)}
     </Tabs>
   )
 }

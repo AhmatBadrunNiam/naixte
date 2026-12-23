@@ -136,17 +136,26 @@ function sanitizeActions(input: unknown): DesignAction[] {
         if (!ids.length) break
         const patch: Record<string, unknown> = {}
         const p = (act.patch ?? {}) as Record<string, unknown>
+        const num = (v: unknown): number | null =>
+          typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null
         if (typeof p.fill === 'string' && HEX.test(p.fill)) patch.fill = p.fill
         if (typeof p.text === 'string' && p.text.length <= 400) patch.text = p.text
-        if (Number.isFinite(Number(p.fontSize))) patch.fontSize = Math.min(300, Math.max(6, Number(p.fontSize)))
+        const fs = num(p.fontSize)
+        if (fs !== null) patch.fontSize = Math.min(300, Math.max(6, fs))
         if (p.bold === true || p.bold === false) patch.bold = p.bold
         if (typeof p.fontFamily === 'string' && p.fontFamily.length <= 60) patch.fontFamily = p.fontFamily
-        if (Number.isFinite(Number(p.x))) patch.x = Number(p.x)
-        if (Number.isFinite(Number(p.y))) patch.y = Number(p.y)
-        if (Number.isFinite(Number(p.width))) patch.width = Math.max(8, Number(p.width))
-        if (Number.isFinite(Number(p.height))) patch.height = Math.max(8, Number(p.height))
-        if (Number.isFinite(Number(p.letterSpacing))) patch.letterSpacing = Number(p.letterSpacing)
-        if (Number.isFinite(Number(p.lineHeight))) patch.lineHeight = Math.min(3, Math.max(0.8, Number(p.lineHeight)))
+        const px = num(p.x)
+        if (px !== null) patch.x = px
+        const py = num(p.y)
+        if (py !== null) patch.y = py
+        const pw = num(p.width)
+        if (pw !== null) patch.width = Math.max(8, pw)
+        const ph = num(p.height)
+        if (ph !== null) patch.height = Math.max(8, ph)
+        const ls = num(p.letterSpacing)
+        if (ls !== null) patch.letterSpacing = ls
+        const lh = num(p.lineHeight)
+        if (lh !== null) patch.lineHeight = Math.min(3, Math.max(0.8, lh))
         if (Object.keys(patch).length) out.push({ type: 'updateElements', ids, patch })
         break
       }
@@ -156,11 +165,13 @@ function sanitizeActions(input: unknown): DesignAction[] {
       case 'moveElements': {
         if (!ids.length) break
         const to = String(act.to ?? '')
+        const num = (v: unknown): number | undefined =>
+          typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined
         out.push({
           type: 'moveElements',
           ids,
-          dx: Number.isFinite(Number(act.dx)) ? Number(act.dx) : undefined,
-          dy: Number.isFinite(Number(act.dy)) ? Number(act.dy) : undefined,
+          dx: num(act.dx),
+          dy: num(act.dy),
           to: ['top', 'middle', 'bottom', 'left', 'center', 'right'].includes(to)
             ? (to as 'top' | 'middle' | 'bottom' | 'left' | 'center' | 'right')
             : undefined,
